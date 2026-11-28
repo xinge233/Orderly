@@ -7,6 +7,7 @@ import {
     EVENT_ORIGIN,
     inferEventOrigin,
     normalizeExecutionRecord,
+    normalizeEvent,
     statusLabel
 } from "../src/models.js";
 import {
@@ -55,6 +56,7 @@ test("feature and execution API calls use the host contract", async () => {
     await api.setPlanningEnabled(true);
     await api.setAiPlanEnabled(false);
     await api.getExecutions();
+    await api.getExecution("execution/a?b");
     await api.rollbackExecution("execution/a?b");
 
     assert.deepEqual(requests.map(({ url }) => url), [
@@ -62,6 +64,7 @@ test("feature and execution API calls use the host contract", async () => {
         "/api/system/features/planning",
         "/api/system/features/ai-plan",
         "/api/executions",
+        "/api/executions/execution%2Fa%3Fb",
         "/api/executions/execution%2Fa%3Fb/rollback"
     ]);
     assert.deepEqual(
@@ -72,6 +75,7 @@ test("feature and execution API calls use the host contract", async () => {
         [
             ["PUT", { enabled: true }],
             ["PUT", { enabled: false }],
+            ["GET", null],
             ["GET", null],
             ["POST", {}]
         ]
@@ -122,6 +126,8 @@ test("event origins are explicit or inferred from legacy type and plan id", () =
     assert.equal(inferEventOrigin({ type: "SYSTEM_FEATURE" }), EVENT_ORIGIN.SYSTEM);
     assert.equal(inferEventOrigin({ planId: "plan-1" }), EVENT_ORIGIN.PLAN);
     assert.equal(inferEventOrigin({}), EVENT_ORIGIN.SYSTEM);
+    assert.equal(inferEventOrigin({ origin: "legacy" }), EVENT_ORIGIN.LEGACY);
+    assert.equal(normalizeEvent({ seq: 1 }).origin, EVENT_ORIGIN.UNKNOWN);
 });
 
 test("execution records preserve rollback identity and availability", () => {
@@ -133,7 +139,10 @@ test("execution records preserve rollback identity and availability", () => {
         stepCount: 2,
         canRollback: true,
         rollbackDisabledReason: "",
-        createdAt: "2026-11-15T10:00:00Z"
+        createdAt: "2026-11-15T10:00:00Z",
+        startedAt: "2026-11-15T10:01:00Z",
+        completedAt: "2026-11-15T10:02:00Z",
+        updatedAt: "2026-11-15T10:03:00Z"
     });
     const partial = normalizeExecutionRecord({
         executionId: "exec-2",
@@ -154,6 +163,9 @@ test("execution records preserve rollback identity and availability", () => {
     assert.equal(completed.goal, "整理待办");
     assert.equal(completed.stepCount, 2);
     assert.equal(completed.canRollback, true);
+    assert.equal(completed.startedAt, "2026-11-15T10:01:00Z");
+    assert.equal(completed.completedAt, "2026-11-15T10:02:00Z");
+    assert.equal(completed.updatedAt, "2026-11-15T10:03:00Z");
     assert.equal(partial.canRollback, true);
     assert.equal(partial.goal, "执行 #exec-2");
     assert.equal(statusLabel(partial.status), "部分回滚");
@@ -198,7 +210,10 @@ test("frontend gates plan surfaces with host state and keeps history independent
     assert.match(app, /const HISTORY_EVENT_LIMIT = 30;/);
     assert.doesNotMatch(app, /ROLLBACK_ORIGINS/);
     assert.match(app, /if \(!run\.canRollback\)/);
-    assert.match(app, /最近 \$\{HISTORY_EVENT_LIMIT\}/);
+    assert.match(app, /state\.historyEventLimit \+= HISTORY_EVENT_LIMIT/);
+    assert.match(app, /显示更多事件/);
+    assert.match(app, /state\.historyRunLimit \+= HISTORY_EVENT_LIMIT/);
+    assert.match(app, /显示更多执行/);
     assert.match(settings, /api\.setPlanningEnabled\(enabled\)/);
     assert.match(settings, /normalizePlanningFeature/);
     assert.match(settings, /input\.checked = previous;/);
@@ -210,8 +225,10 @@ test("frontend gates plan surfaces with host state and keeps history independent
     assert.match(app, /"aiPlanEnabled",\s*"允许 AI 生成计划"/);
     assert.doesNotMatch(app, /api\.rollbackPlan\(/);
     assert.match(app, /api\.rollbackExecution\(/);
-    assert.match(html, /id="history-view-rail"[\s\S]*?data-history-view="timeline"[\s\S]*?data-history-view="summary"/);
-    assert.match(html, /data-history-view="timeline" aria-pressed="true"/);
+    assert.match(app, /rail\.id = "history-view-rail"/);
+    assert.match(app, /\[\"timeline\", \"事件时间线\"\], \[\"summary\", \"运行摘要\"\]/);
+    assert.match(html, /id="history-detail-dialog"/);
+    assert.match(html, /id="history-rollback-dialog"/);
 });
 
 test("motion preview iframes do not hold host event-stream connections", async () => {

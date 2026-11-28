@@ -74,11 +74,6 @@
                 <strong id="mobile-view-title">总览</strong>
             </header>
 
-            <nav class="history-view-rail" id="history-view-rail" aria-label="历史记录视图" hidden>
-                <button type="button" data-history-view="timeline" aria-pressed="true">时间线</button>
-                <button type="button" data-history-view="summary" aria-pressed="false">运行摘要</button>
-            </nav>
-
             <main class="main-content" id="main-content" tabindex="-1" data-motion-scope="main" data-motion-state="loading" data-motion-phase="active">
                 <section class="loading-panel" aria-live="polite">
                     <span class="loading-orbit" aria-hidden="true"></span>
@@ -230,6 +225,45 @@
     <!-- 全局反馈使用状态型 live region；scrim 只承担移动抽屉的视觉阻断。 -->
     <div class="toast" id="toast" role="status" aria-live="polite" data-motion-scope="feedback" data-motion-state="idle" data-motion-phase="idle"></div>
     <div class="scrim" id="mobile-scrim" hidden></div>
+    <dialog class="history-dialog history-detail-dialog" id="history-detail-dialog" aria-labelledby="history-detail-title" data-motion-scope="history-dialog" data-motion-state="closed" data-motion-phase="idle">
+        <div class="history-dialog__frame">
+            <header class="history-dialog__head">
+                <div>
+                    <p class="eyebrow">EXECUTION DETAIL</p>
+                    <h2 id="history-detail-title">执行详情</h2>
+                    <p id="history-detail-subtitle">读取本次执行的步骤和结果摘要。</p>
+                </div>
+                <button class="icon-button" id="close-history-detail" type="button" aria-label="关闭执行详情">
+                    <span data-icon="close" aria-hidden="true"></span>
+                </button>
+            </header>
+            <div class="history-dialog__body" id="history-detail-content"></div>
+        </div>
+    </dialog>
+
+    <dialog class="history-dialog history-rollback-dialog" id="history-rollback-dialog" aria-labelledby="history-rollback-title" data-motion-scope="history-dialog" data-motion-state="closed" data-motion-phase="idle">
+        <div class="history-dialog__frame">
+            <header class="history-dialog__head">
+                <div>
+                    <p class="eyebrow">ROLLBACK</p>
+                    <h2 id="history-rollback-title">确认回滚这次执行？</h2>
+                </div>
+                <button class="icon-button" id="cancel-history-rollback" type="button" aria-label="取消回滚">
+                    <span data-icon="close" aria-hidden="true"></span>
+                </button>
+            </header>
+            <div class="history-dialog__body">
+                <p class="history-rollback-copy" id="history-rollback-copy"></p>
+                <div id="history-rollback-details"></div>
+                <p class="history-rollback-note">回滚会改变本地文件或模块状态；原始事件与审计记录仍会保留。</p>
+            </div>
+            <footer class="history-dialog__actions">
+                <button class="text-button" id="dismiss-history-rollback" type="button">取消</button>
+                <button class="danger-button" id="confirm-history-rollback" type="button">确认回滚</button>
+            </footer>
+        </div>
+    </dialog>
+
 
     <script type="module" src="./src/app.js"></script>
 </body>

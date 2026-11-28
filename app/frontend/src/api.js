@@ -535,6 +535,10 @@ export class OrderlyApi {
         return this.request("/api/executions", options);
     }
 
+    getExecution(executionId, options) {
+        return this.request(`/api/executions/${encodeURIComponent(executionId)}`, options);
+    }
+
     rollbackExecution(executionId, options = {}) {
         return this.request(`/api/executions/${encodeURIComponent(executionId)}/rollback`, {
             ...options,
