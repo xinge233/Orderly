@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
 using System.Text;
 
@@ -16,6 +17,7 @@ namespace Orderly.Desktop
             );
             try
             {
+                Directory.CreateDirectory(root);
                 LaunchOptions options = LaunchOptions.Parse(
                     new string[]
                     {
@@ -86,6 +88,49 @@ namespace Orderly.Desktop
                         == HostActivation.BuildSuffix(root.ToUpperInvariant()),
                     "activation identity is path-case stable"
                 );
+                Check(
+                    failures,
+                    !String.IsNullOrWhiteSpace(AppIdentity.ApplicationUserModelId),
+                    "application user model id is declared"
+                );
+                Check(
+                    failures,
+                    WindowVisibilityPolicy.IsWithinWorkArea(
+                        new Rectangle(100, 100, 500, 400),
+                        new Rectangle(0, 0, 1920, 1080)
+                    ),
+                    "window fully inside work area"
+                );
+                Check(
+                    failures,
+                    !WindowVisibilityPolicy.IsWithinWorkArea(
+                        new Rectangle(1500, 100, 500, 400),
+                        new Rectangle(0, 0, 1920, 1080)
+                    ),
+                    "window outside work area detected"
+                );
+
+                ScheduledNotificationPayload payload = new ScheduledNotificationPayload();
+                payload.ModuleId = "module_calendar";
+                payload.ReminderId = "event:test";
+                payload.Title = "Self test reminder";
+                payload.RemindAt = "2030-01-01T10:00:00+08:00";
+                string payloadPath = Path.Combine(root, "reminder.json");
+                ScheduledNotificationPayload.Write(payloadPath, payload);
+                ScheduledNotificationPayload restored =
+                    ScheduledNotificationPayload.Read(payloadPath);
+                Check(failures, restored.Title == payload.Title, "scheduled payload round trip");
+
+                string taskPath = Path.Combine(root, "reminder.task.xml");
+                WindowsScheduledNotificationService.WriteTaskXml(
+                    taskPath,
+                    "OrderlyWebView2Host.exe",
+                    "--notify-reminder \"reminder.json\"",
+                    new DateTimeOffset(2030, 1, 1, 10, 0, 0, TimeSpan.FromHours(8))
+                );
+                string taskXml = File.ReadAllText(taskPath, Encoding.Unicode);
+                Check(failures, taskXml.Contains("<Command>OrderlyWebView2Host.exe</Command>"), "task command serialized");
+                Check(failures, taskXml.Contains("2030-01-01T10:00:00"), "task start boundary serialized");
             }
             catch (Exception exception)
             {

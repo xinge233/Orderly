@@ -215,7 +215,7 @@ public class AiQueryService {
             Map<String, String> validated = validateParameters(query, supplied);
             beforeExecute.run();
             Map<String, Object> payload = catalog.requireExecutor(moduleId)
-                    .query(queryId, validated, runtime);
+                    .query(queryId, validated, runtime.bindModule(moduleId));
             if (payload == null) {
                 throw new IllegalStateException("查询未返回对象结果");
             }

@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orderly.local/contracts/reminder-notifications.schema.json",
+  "title": "Orderly desktop reminder notifications",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["items"],
+  "properties": {
+    "items": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["seq", "moduleId", "reminderId", "title", "remindAt", "firedAt"],
+        "properties": {
+          "seq": { "type": "integer", "minimum": 1 },
+          "moduleId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+          "reminderId": { "type": "string", "minLength": 1, "maxLength": 160 },
+          "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "remindAt": { "type": "string", "format": "date-time" },
+          "firedAt": { "type": "string", "format": "date-time" }
+        }
+      }
+    }
+  }
+}

@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.regex.Pattern;
@@ -314,8 +315,13 @@ public class ContractCatalog implements AutoCloseable {
 
     /** 由宿主启动阶段统一调用各模块的幂等初始化。 */
     public synchronized void initializeModules(ModuleRuntime runtime) {
+        initializeModules(moduleId -> runtime);
+    }
+
+    /** 使用宿主绑定到具体模块的运行时初始化执行器，避免模块伪造提醒 owner。 */
+    public synchronized void initializeModules(Function<String, ModuleRuntime> runtimeForModule) {
         for (ModuleContract module : modules) {
-            requireExecutor(module.moduleId()).initialize(runtime);
+            requireExecutor(module.moduleId()).initialize(runtimeForModule.apply(module.moduleId()));
         }
     }
 
@@ -329,6 +335,15 @@ public class ContractCatalog implements AutoCloseable {
     public synchronized PreparedModule prepareModule(
             Path jar,
             ModuleRuntime runtime,
+            ObjectMapper objectMapper
+    ) {
+        return prepareModule(jar, moduleId -> runtime, objectMapper);
+    }
+
+    /** 使用模块 owner 绑定的运行时预检并初始化新增模块。 */
+    public synchronized PreparedModule prepareModule(
+            Path jar,
+            Function<String, ModuleRuntime> runtimeForModule,
             ObjectMapper objectMapper
     ) {
         Path candidateJar = requireRegularJar(jar.toAbsolutePath().normalize());
@@ -399,7 +414,7 @@ public class ContractCatalog implements AutoCloseable {
                 );
             }
             for (ModuleContract module : addedContracts) {
-                loadedExecutors.get(module.moduleId()).initialize(runtime);
+                loadedExecutors.get(module.moduleId()).initialize(runtimeForModule.apply(module.moduleId()));
             }
         } catch (RuntimeException | Error exception) {
             closeQuietly(candidateLoader);

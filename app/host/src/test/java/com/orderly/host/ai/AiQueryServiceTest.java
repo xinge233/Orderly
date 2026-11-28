@@ -78,6 +78,7 @@ class AiQueryServiceTest {
         when(moduleControl.isQueryAiCallableEnabled("module_test", "test.list"))
                 .thenReturn(true);
         when(catalog.requireExecutor("module_test")).thenReturn(executor);
+        when(runtime.bindModule("module_test")).thenReturn(runtime);
     }
 
     @Test

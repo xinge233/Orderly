@@ -43,3 +43,32 @@ test("module_calendar aligns clock ticks to wall-clock second boundaries", async
     assert.match(calendar, /function stopClock\(\)[\s\S]*?window\.clearTimeout\(clockTimer\)/);
     assert.doesNotMatch(calendar, /setInterval\(renderClock/);
 });
+test("module_calendar exposes reminder controls and contract fields", async () => {
+    const calendarUrl = new URL(
+        "../../main/resources/orderly-ui/module.js",
+        import.meta.url
+    );
+    const moduleUrl = new URL(
+        "../../main/resources/orderly-ui/module.json",
+        import.meta.url
+    );
+    const contractUrl = new URL(
+        "../../main/resources/orderly-modules/module_calendar.json",
+        import.meta.url
+    );
+    const calendar = await readFile(calendarUrl, "utf8");
+    const moduleUi = JSON.parse(await readFile(moduleUrl, "utf8"));
+    const contract = JSON.parse(await readFile(contractUrl, "utf8"));
+
+    assert.match(calendar, /createReminderControl\(\)/);
+    assert.match(calendar, /reminderEnabled: reminder\.enabled\.checked/);
+    assert.match(calendar, /reminderOffsetMinutes: Number\(reminder\.offset\.value\)/);
+    assert.ok(moduleUi.settings.some((item) => item.key === "defaultReminderMinutes"));
+
+    const eventCreate = contract.actions.find((item) => item.id === "calendar.event.create");
+    const todoCreate = contract.actions.find((item) => item.id === "calendar.todo.create");
+    for (const action of [eventCreate, todoCreate]) {
+        assert.ok(action.parameters.some((item) => item.name === "reminderEnabled"));
+        assert.ok(action.parameters.some((item) => item.name === "reminderOffsetMinutes"));
+    }
+});

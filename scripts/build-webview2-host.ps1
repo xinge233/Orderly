@@ -64,7 +64,9 @@ $frameworkAssemblies = @(
     "System.Core.dll",
     "System.Drawing.dll",
     "System.Net.Http.dll",
-    "System.Windows.Forms.dll"
+    "System.Runtime.Serialization.dll",
+    "System.Windows.Forms.dll",
+    "System.Xml.dll"
 ) | ForEach-Object { Join-Path $frameworkRoot $_ }
 
 $arguments = @(

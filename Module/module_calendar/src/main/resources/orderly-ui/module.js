@@ -92,6 +92,10 @@ export default async function mount(root, context) {
     const showEndTime = settings.showEndTime !== false;
     const rotationEnabled = settings.spaceRotationEnabled !== false;
     const rotationSeconds = clamp(Number(settings.spaceRotationSeconds) || 15, 5, 120);
+    const configuredReminderMinutes = Number(settings.defaultReminderMinutes);
+    const defaultReminderMinutes = Number.isFinite(configuredReminderMinutes)
+        ? clamp(configuredReminderMinutes, 0, 10_080)
+        : 10;
     // 视图状态只保存当前渲染所需的只读快照、选择位置、天气缓存和轮播暂停时刻。
     const state = {
         events: [],
@@ -555,8 +559,9 @@ export default async function mount(root, context) {
                 }
                 const meta = [
                     todo.dueAt ? formatDateTime(todo.dueAt) : "未设置截止时间",
-                    todo.category || "未分类"
-                ].join(" · ");
+                    todo.category || "未分类",
+                    reminderSummary(todo)
+                ].filter(Boolean).join(" · ");
                 copy.append(title, make("span", "calendar-todo-meta", meta));
                 if (todo.annotation) {
                     copy.append(make("span", "calendar-todo-note", todo.annotation));
@@ -593,6 +598,10 @@ export default async function mount(root, context) {
                     ? `待办 · ${item.data.category || "未分类"}`
                     : agendaEventMeta(item.data))
             );
+            const reminder = reminderSummary(item.data);
+            if (reminder) {
+                copy.append(make("span", "calendar-reminder-chip", reminder));
+            }
             row.append(time, copy);
             if (item.kind === "event") {
                 row.addEventListener("click", () => openEventDialog(item.data));
@@ -658,6 +667,7 @@ export default async function mount(root, context) {
         todoDialog.dueAt.value = todo?.dueAt ? toDateTimeLocal(todo.dueAt) : "";
         todoDialog.category.value = todo?.category || "";
         todoDialog.annotation.value = todo?.annotation || "";
+        todoDialog.reminder.setValues(todo);
         todoDialog.dialog.showModal();
     }
 
@@ -668,6 +678,7 @@ export default async function mount(root, context) {
         eventDialog.title.disabled = Boolean(event);
         eventDialog.startAt.value = event?.startAt ? toDateTimeLocal(event.startAt) : toDateTimeLocal(new Date());
         eventDialog.endAt.value = event?.endAt ? toDateTimeLocal(event.endAt) : "";
+        eventDialog.reminder.setValues(event);
         eventDialog.cancel.hidden = !event;
         eventDialog.dialog.showModal();
     }
@@ -755,6 +766,7 @@ export default async function mount(root, context) {
         const category = field("分类", "input").control;
         const annotation = field("批注", "textarea").control;
         annotation.maxLength = 500;
+        const reminder = createReminderControl();
         const footer = make("footer", "calendar-dialog-footer");
         const cancel = make("button", "calendar-secondary-button", "取消");
         cancel.type = "button";
@@ -767,6 +779,7 @@ export default async function mount(root, context) {
             labeled("截止时间", dueAt),
             labeled("分类", category),
             labeled("批注", annotation),
+            reminder.container,
             footer
         );
         dialog.append(form);
@@ -780,7 +793,9 @@ export default async function mount(root, context) {
                     title: title.value.trim(),
                     dueAt: dueAt.value ? new Date(dueAt.value).toISOString() : "",
                     category: category.value.trim(),
-                    annotation: annotation.value.trim()
+                    annotation: annotation.value.trim(),
+                    reminderEnabled: reminder.enabled.checked,
+                    reminderOffsetMinutes: Number(reminder.offset.value)
                 };
                 if (id) {
                     await runAction("calendar.todo.update", { id, ...argumentsValue });
@@ -795,7 +810,7 @@ export default async function mount(root, context) {
                 submit.disabled = false;
             }
         });
-        return { dialog, heading, title, dueAt, category, annotation };
+        return { dialog, heading, title, dueAt, category, annotation, reminder };
     }
 
     function createEventDialog() {
@@ -810,6 +825,7 @@ export default async function mount(root, context) {
         startAt.required = true;
         const endAt = field("结束时间", "input").control;
         endAt.type = "datetime-local";
+        const reminder = createReminderControl();
         const footer = make("footer", "calendar-dialog-footer");
         const cancelEvent = make("button", "calendar-danger-button", "取消日程");
         cancelEvent.type = "button";
@@ -823,6 +839,7 @@ export default async function mount(root, context) {
             labeled("标题", title),
             labeled("开始时间", startAt),
             labeled("结束时间", endAt),
+            reminder.container,
             footer
         );
         dialog.append(form);
@@ -849,13 +866,17 @@ export default async function mount(root, context) {
                     await runAction("calendar.event.reschedule", {
                         eventId: id,
                         newStartAt: new Date(startAt.value).toISOString(),
-                        ...(endAt.value ? { newEndAt: new Date(endAt.value).toISOString() } : {})
+                        ...(endAt.value ? { newEndAt: new Date(endAt.value).toISOString() } : {}),
+                        reminderEnabled: reminder.enabled.checked,
+                        reminderOffsetMinutes: Number(reminder.offset.value)
                     });
                 } else {
                     await runAction("calendar.event.create", {
                         title: title.value.trim(),
                         startAt: new Date(startAt.value).toISOString(),
-                        ...(endAt.value ? { endAt: new Date(endAt.value).toISOString() } : {})
+                        ...(endAt.value ? { endAt: new Date(endAt.value).toISOString() } : {}),
+                        reminderEnabled: reminder.enabled.checked,
+                        reminderOffsetMinutes: Number(reminder.offset.value)
                     });
                 }
                 dialog.close();
@@ -866,7 +887,7 @@ export default async function mount(root, context) {
                 submit.disabled = false;
             }
         });
-        return { dialog, heading, title, startAt, endAt, cancel: cancelEvent };
+        return { dialog, heading, title, startAt, endAt, reminder, cancel: cancelEvent };
     }
 
     async function loadWeather() {
@@ -1059,6 +1080,59 @@ export default async function mount(root, context) {
         }
         button.innerHTML = context.icon(iconName, 18);
         return button;
+    }
+
+    /** 创建日程和待办共用的提醒开关与提前量选择。 */
+    function createReminderControl() {
+        const enabled = make("input", "calendar-check");
+        enabled.type = "checkbox";
+        const offset = make("select", "calendar-field");
+        [0, 5, 10, 15, 30, 60, 120, 1440].forEach((minutes) => {
+            const option = make("option", "", minutes === 0 ? "到点提醒" : `提前 ${minutes} 分钟`);
+            option.value = String(minutes);
+            offset.append(option);
+        });
+        const toggle = make("label", "calendar-reminder-toggle");
+        toggle.append(enabled, make("span", "", "提醒我"));
+        const offsetField = labeled("提前时间", offset);
+        const container = make("div", "calendar-reminder-settings");
+        const note = make(
+            "p",
+            "calendar-reminder-note",
+            "测试版：窗口完整可见时的自定义弹窗尚未接入；最小化或被遮挡时使用 Windows 通知。"
+        );
+        container.append(toggle, offsetField, note);
+        const update = () => {
+            offsetField.hidden = !enabled.checked;
+            offset.disabled = !enabled.checked;
+        };
+        enabled.addEventListener("change", update);
+        return {
+            container,
+            enabled,
+            offset,
+            setValues(item = null) {
+                enabled.checked = item?.reminderEnabled === true;
+                const minutes = clamp(
+                    Number(item?.reminderOffsetMinutes ?? defaultReminderMinutes),
+                    0,
+                    10_080
+                );
+                if (![...offset.options].some((option) => option.value === String(minutes))) {
+                    const option = make("option", "", `提前 ${minutes} 分钟`);
+                    option.value = String(minutes);
+                    offset.append(option);
+                }
+                offset.value = String(minutes);
+                update();
+            }
+        };
+    }
+
+    function reminderSummary(item) {
+        return item?.reminderEnabled && item.remindAt
+            ? `提醒 ${formatDateTime(item.remindAt)}`
+            : "";
     }
 
     function labeled(label, control) {

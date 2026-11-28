@@ -5,6 +5,7 @@ import com.orderly.kernel.FileEntry;
 import com.orderly.kernel.FileReadResult;
 import com.orderly.kernel.FileWriteResult;
 import com.orderly.kernel.ModuleInvocation;
+import com.orderly.kernel.ModuleReminder;
 import com.orderly.kernel.ModuleResult;
 import com.orderly.kernel.ModuleRuntime;
 import com.orderly.kernel.TrashEntry;
@@ -101,6 +102,69 @@ class CalendarModuleTest {
     }
 
     @Test
+    void schedulesReconcilesAndCancelsEventAndTodoReminders() {
+        module.initialize(runtime);
+        String eventStart = OffsetDateTime.now().plusDays(2).withNano(0).toString();
+        ModuleInvocation eventCreate = invocation(
+                "calendar.event.create",
+                Map.of(
+                        "title", "提醒测试日程",
+                        "startAt", eventStart,
+                        "reminderEnabled", true,
+                        "reminderOffsetMinutes", 15
+                )
+        );
+        ModuleResult eventResult = module.execute(eventCreate, runtime);
+        String eventId = String.valueOf(nested(eventResult.output(), "event").get("id"));
+
+        assertThat(runtime.reminders)
+                .singleElement()
+                .satisfies(reminder -> {
+                    assertThat(reminder.reminderId()).isEqualTo("event:" + eventId);
+                    assertThat(reminder.title()).contains("提醒测试日程");
+                    assertThat(reminder.remindAt()).isEqualTo(
+                            OffsetDateTime.parse(eventStart).minusMinutes(15).toInstant()
+                    );
+                });
+
+        String newStart = OffsetDateTime.now().plusDays(3).withNano(0).toString();
+        module.execute(invocation(
+                "calendar.event.reschedule",
+                Map.of(
+                        "eventId", eventId,
+                        "newStartAt", newStart,
+                        "reminderEnabled", true,
+                        "reminderOffsetMinutes", 30
+                )
+        ), runtime);
+        assertThat(runtime.reminders)
+                .singleElement()
+                .extracting(ModuleReminder::remindAt)
+                .isEqualTo(OffsetDateTime.parse(newStart).minusMinutes(30).toInstant());
+
+        module.execute(invocation("calendar.event.cancel", Map.of("eventId", eventId)), runtime);
+        assertThat(runtime.reminders).isEmpty();
+
+        String dueAt = OffsetDateTime.now().plusDays(4).withNano(0).toString();
+        ModuleResult todoResult = module.execute(invocation(
+                "calendar.todo.create",
+                Map.of(
+                        "title", "提醒测试待办",
+                        "dueAt", dueAt,
+                        "reminderEnabled", true,
+                        "reminderOffsetMinutes", 5
+                )
+        ), runtime);
+        String todoId = String.valueOf(nested(todoResult.output(), "item").get("id"));
+        assertThat(runtime.reminders)
+                .singleElement()
+                .extracting(ModuleReminder::reminderId)
+                .isEqualTo("todo:" + todoId);
+        module.execute(invocation("calendar.todo.complete", Map.of("id", todoId)), runtime);
+        assertThat(runtime.reminders).isEmpty();
+    }
+
+    @Test
     void createsReschedulesCancelsAndRollsBackEvents() {
         module.initialize(runtime);
         ModuleInvocation create = invocation(
@@ -179,6 +243,29 @@ class CalendarModuleTest {
     }
 
     @Test
+    void restoresCalendarDataWhenReminderSynchronizationFailsAfterWrite() {
+        module.initialize(runtime);
+        runtime.failNextReminderReplace = true;
+        String startAt = OffsetDateTime.now().plusDays(5).withNano(0).toString();
+
+        assertThatThrownBy(() -> module.execute(invocation(
+                "calendar.event.create",
+                Map.of(
+                        "title", "提醒同步失败",
+                        "startAt", startAt,
+                        "reminderEnabled", true,
+                        "reminderOffsetMinutes", 10
+                )
+        ), runtime))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("提醒同步失败");
+
+        assertThat(runtime.readItems("calendar"))
+                .noneMatch(item -> "提醒同步失败".equals(item.get("title")));
+        assertThat(runtime.reminders).isEmpty();
+    }
+
+    @Test
     void rejectsAmbiguousLegacyTitleAndInvalidTime() {
         module.initialize(runtime);
         ModuleInvocation create = invocation(
@@ -220,6 +307,8 @@ class CalendarModuleTest {
     private static final class InMemoryRuntime implements ModuleRuntime {
 
         private final Map<String, List<Map<String, Object>>> collections = new LinkedHashMap<>();
+        private List<ModuleReminder> reminders = List.of();
+        private boolean failNextReminderReplace;
 
         @Override
         public String workspaceLabel() {
@@ -349,6 +438,15 @@ class CalendarModuleTest {
         @Override
         public void writeItems(String collection, List<Map<String, Object>> items) {
             collections.put(collection, items.stream().map(LinkedHashMap::new).map(Map::copyOf).toList());
+        }
+
+        @Override
+        public void replaceReminders(List<ModuleReminder> reminders) {
+            if (failNextReminderReplace) {
+                failNextReminderReplace = false;
+                throw new IllegalStateException("提醒同步失败");
+            }
+            this.reminders = List.copyOf(reminders);
         }
 
         @Override

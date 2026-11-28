@@ -1,8 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
+using System.Net.Http;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -16,7 +19,12 @@ namespace Orderly.Desktop
         private readonly HostActivation activation;
         private readonly WebView2 webView;
         private readonly Timer healthTimer;
+        private readonly Timer reminderTimer;
+        private readonly TrayNotificationService systemNotifications;
+        private readonly ReminderApiClient reminderClient = new ReminderApiClient();
         private bool allowClose;
+        private bool reminderPollInFlight;
+        private long lastReminderSequence;
         private bool everHealthy;
         private bool closingRequested;
         private int healthFailures;
@@ -40,6 +48,13 @@ namespace Orderly.Desktop
             healthTimer.Interval = 2000;
             healthTimer.Tick += HealthTimerTick;
 
+            reminderTimer = new Timer();
+            reminderTimer.Interval = 1000;
+            reminderTimer.Tick += ReminderTimerTick;
+
+            systemNotifications = new TrayNotificationService();
+            systemNotifications.Clicked += RestoreFromNotification;
+
             Shown += MainFormShown;
             FormClosing += MainFormClosing;
             FormClosed += MainFormClosed;
@@ -50,8 +65,10 @@ namespace Orderly.Desktop
         {
             try
             {
+                WindowsScheduledNotificationService.CleanupStale(options.DataRoot);
                 await InitializeWebViewAsync();
                 healthTimer.Start();
+                reminderTimer.Start();
             }
             catch (Exception exception)
             {
@@ -198,6 +215,54 @@ namespace Orderly.Desktop
             }
 
             closingRequested = true;
+            reminderTimer.Stop();
+            WindowsScheduledNotificationService scheduledNotifications =
+                new WindowsScheduledNotificationService();
+            try
+            {
+                ScheduleResult schedule = await scheduledNotifications.SchedulePendingAsync(
+                    options.Url,
+                    options.DataRoot,
+                    Application.ExecutablePath
+                );
+                if (schedule.TotalCount > schedule.ScheduledCount)
+                {
+                    MessageBox.Show(
+                        this,
+                        "Reminder count exceeds the current 30-day/100-item close schedule limit. "
+                        + "Only " + schedule.ScheduledCount.ToString() + " of "
+                        + schedule.TotalCount.ToString() + " future reminders were registered.",
+                        "Orderly",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning
+                    );
+                }
+            }
+            catch (Exception exception)
+            {
+                DiagnosticLog.Write(
+                    options.DataRoot,
+                    "Scheduled reminder registration failed: " + exception
+                );
+                DialogResult cancelClose = MessageBox.Show(
+                    this,
+                    "Orderly could not register reminders for the closed state.\r\n\r\n"
+                    + exception.Message
+                    + "\r\n\r\nCancel closing? Choose Yes to cancel closing; No to close anyway.",
+                    "Orderly",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button1
+                );
+                if (cancelClose == DialogResult.Yes)
+                {
+                    WindowsScheduledNotificationService.CleanupStale(options.DataRoot);
+                    reminderTimer.Start();
+                    closingRequested = false;
+                    return;
+                }
+            }
+
             ShutdownRequestResult result = await ShutdownClient.RequestAsync(options.Url);
             if (result == ShutdownRequestResult.Accepted
                 || result == ShutdownRequestResult.Unavailable)
@@ -207,6 +272,8 @@ namespace Orderly.Desktop
                 return;
             }
 
+            WindowsScheduledNotificationService.CleanupStale(options.DataRoot);
+            reminderTimer.Start();
             closingRequested = false;
             string message = result == ShutdownRequestResult.ExecutionInProgress
                 ? "A task is still running. Wait for it to finish before closing Orderly."
@@ -242,10 +309,114 @@ namespace Orderly.Desktop
             }
         }
 
+        private async void ReminderTimerTick(object sender, EventArgs e)
+        {
+            if (reminderPollInFlight || IsDisposed || !IsHandleCreated)
+            {
+                return;
+            }
+            reminderPollInFlight = true;
+            try
+            {
+                List<ReminderNotification> items = await reminderClient.GetNotificationsAsync(
+                    options.Url,
+                    lastReminderSequence
+                );
+                foreach (ReminderNotification item in items)
+                {
+                    string status;
+                    try
+                    {
+                        if (WindowVisibilityPolicy.RequiresSystemNotification(this))
+                        {
+                            systemNotifications.Show(item.Title, BuildRuntimeMessage(item.RemindAt));
+                            DiagnosticLog.Write(
+                                options.DataRoot,
+                                "Reminder presented as system notification: " + item.ReminderId
+                            );
+                            status = "PRESENTED";
+                        }
+                        else
+                        {
+                            DiagnosticLog.Write(
+                                options.DataRoot,
+                                "Reminder suppressed for future custom popup: " + item.ReminderId
+                            );
+                            status = "SUPPRESSED";
+                        }
+                    }
+                    catch (Exception exception)
+                    {
+                        status = "FAILED";
+                        DiagnosticLog.Write(
+                            options.DataRoot,
+                            "Reminder presentation failed: " + item.ReminderId + " " + exception.Message
+                        );
+                    }
+                    try
+                    {
+                        await reminderClient.AcknowledgeAsync(options.Url, item.Sequence, status);
+                    }
+                    catch (Exception acknowledgeFailure)
+                    {
+                        DiagnosticLog.Write(
+                            options.DataRoot,
+                            "Reminder acknowledgement failed: " + acknowledgeFailure.Message
+                        );
+                    }
+                    lastReminderSequence = Math.Max(lastReminderSequence, item.Sequence);
+                }
+            }
+            catch (HttpRequestException)
+            {
+            }
+            catch (TaskCanceledException)
+            {
+            }
+            catch (Exception exception)
+            {
+                DiagnosticLog.Write(options.DataRoot, "Reminder polling failed: " + exception.Message);
+            }
+            finally
+            {
+                reminderPollInFlight = false;
+            }
+        }
+
+        private void RestoreFromNotification()
+        {
+            if (IsDisposed || !IsHandleCreated)
+            {
+                return;
+            }
+            BeginInvoke(new Action(RestoreWindow));
+        }
+
+        private static string BuildRuntimeMessage(string remindAt)
+        {
+            DateTimeOffset parsed = DateTimeOffset.MinValue;
+            if (DateTimeOffset.TryParse(
+                remindAt,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.RoundtripKind,
+                out parsed
+            ))
+            {
+                return "日程提醒 · " + parsed.ToLocalTime().ToString(
+                    "yyyy-MM-dd HH:mm",
+                    CultureInfo.CurrentCulture
+                );
+            }
+            return "日程提醒已到点";
+        }
+
         private void MainFormClosed(object sender, FormClosedEventArgs e)
         {
             healthTimer.Stop();
             healthTimer.Dispose();
+            reminderTimer.Stop();
+            reminderTimer.Dispose();
+            systemNotifications.Dispose();
             WindowStateStore.Save(options.DataRoot, this);
             activation.Activated -= ActivateFromSecondInstance;
         }

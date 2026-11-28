@@ -194,6 +194,18 @@ public interface ModuleRuntime {
      */
     void writeItems(String collection, List<Map<String, Object>> items);
 
+    /**
+     * 用给定快照替换模块的全部未来提醒。
+     *
+     * <p>模块只提交提醒意图，不得直接访问 Windows 通知、任务计划或其他系统能力。
+     * 宿主按当前绑定模块整体替换，可原子移除已经取消或已完成的提醒；模块不得自行
+     * 指定 owner。传空列表表示取消该模块全部提醒。宿主必须校验提醒数量、ID 唯一性
+     * 和时间格式。</p>
+     */
+    default void replaceReminders(List<ModuleReminder> reminders) {
+        throw new UnsupportedOperationException("宿主未提供提醒能力");
+    }
+
     /** 生成一个随机 UUID 字符串；仅在内存中生成，不持久化也不预留名称。 */
     String newId();
 

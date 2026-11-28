@@ -379,7 +379,7 @@ if ($moduleIds -contains "module_fs") {
         }
     }
 
-    # 数组使用前序 Action 输出引用，按创建目录、列出、移入回收站顺序执行；随后验证持久化和逆序回滚。
+    # 数组使用前序 Action 输出引用，按创建目录、写入文件、移入回收站顺序执行；随后验证持久化和逆序回滚。
     $aiResult = Invoke-RestMethod -Uri "$BaseUrl/api/ai/actions/execute" -Method Post `
         -ContentType "application/json" `
         -Body (@{
@@ -392,12 +392,10 @@ if ($moduleIds -contains "module_fs") {
                 },
                 @{
                     moduleId = "module_fs"
-                    actionId = "fs.list"
+                    actionId = "fs.write"
                     arguments = @{
-                        path = @{
-                            '$fromAction' = 0
-                            path = @("output", "path")
-                        }
+                        path = "$smokeDirectory/smoke.txt"
+                        content = "smoke"
                     }
                 },
                 @{

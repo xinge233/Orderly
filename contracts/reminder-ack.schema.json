@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orderly.local/contracts/reminder-ack.schema.json",
+  "title": "Orderly reminder presentation acknowledgement",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["seq", "status"],
+  "properties": {
+    "seq": { "type": "integer", "minimum": 1 },
+    "status": { "enum": ["PRESENTED", "SUPPRESSED", "FAILED"] }
+  }
+}

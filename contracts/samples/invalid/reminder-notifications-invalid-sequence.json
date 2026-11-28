@@ -1,0 +1,12 @@
+{
+  "items": [
+    {
+      "seq": 0,
+      "moduleId": "module_calendar",
+      "reminderId": "event:calendar-event-1",
+      "title": "日程 · 项目评审",
+      "remindAt": "2026-12-02T09:50:00+08:00",
+      "firedAt": "2026-12-02T09:50:01+08:00"
+    }
+  ]
+}

@@ -166,7 +166,7 @@ public class ActionExecutionCore {
             snapshot = normalizeObject(
                     isControlAction(moduleId, actionId)
                             ? moduleControlActions.prepareSnapshot(invocation)
-                            : target.module().prepareSnapshot(invocation, runtime),
+                            : target.module().prepareSnapshot(invocation, runtime.bindModule(moduleId)),
                     "快照"
             );
             if (snapshot == null) {
@@ -190,7 +190,7 @@ public class ActionExecutionCore {
         try {
             result = isControlAction(moduleId, actionId)
                     ? moduleControlActions.execute(invocation)
-                    : target.module().execute(invocation, runtime);
+                    : target.module().execute(invocation, runtime.bindModule(moduleId));
             if (result == null) {
                 throw new IllegalStateException("模块返回空结果");
             }
@@ -311,7 +311,7 @@ public class ActionExecutionCore {
                             invocation,
                             snapshot == null ? Map.of() : snapshot,
                             output == null ? Map.of() : output,
-                            runtime
+                            runtime.bindModule(moduleId)
                     );
             if (result == null) {
                 throw new IllegalStateException("模块返回空回滚结果");
