@@ -1369,6 +1369,9 @@ public class CodegenService {
         if (root.path("icons").isObject()) {
             normalized.put("icons", root.path("icons").deepCopy());
         }
+        if (root.path("assets").isObject()) {
+            normalized.put("assets", root.path("assets").deepCopy());
+        }
         normalized.put("script", script);
         normalized.put("style", style);
         return mapper.writerWithDefaultPrettyPrinter().writeValueAsString(normalized)

@@ -16,6 +16,8 @@ const VIEW_ID = /^[a-z][a-z0-9-]{0,63}$/;
 const ASSET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MODULE_ICON_ID = /^[a-z][a-z0-9-]{0,63}$/;
 const MODULE_ICON_ASSET = /^icons\/[a-z0-9][a-z0-9._-]{0,63}\.(?:svg|png)$/;
+const MODULE_ASSET_ID = /^[a-z][a-z0-9-]{0,63}$/;
+const MODULE_IMAGE_ASSET = /^assets\/[a-z0-9][a-z0-9._-]{0,63}\.(?:png|jpe?g)$/;
 const SETTING_KEY = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const MODULE_SOURCE_NAME = /^module_[a-z0-9_]+$/;
 const MODULE_BUILD_STATUSES = new Set(["QUEUED", "BUILDING", "READY", "FAILED"]);
@@ -60,6 +62,38 @@ function assetName(value, extension) {
         throw new TypeError(`模块资源名非法：${name}`);
     }
     return name;
+}
+
+/**
+ * 校验模块清单声明的本地图片资源。
+ *
+ * <p>图片仅允许引用模块 `orderly-ui/assets/` 下的 PNG 或 JPEG。该映射只携带资源 ID
+ * 和相对路径，不接受 URL、数据 URI、目录层级或动画图片格式；未声明资源由宿主拒绝发布。</p>
+ *
+ * @param {unknown} input 原始 assets 字段
+ * @returns {Readonly<Record<string, string>>} 冻结的图片资源映射
+ * @throws {TypeError} 映射、资源 ID 或资源路径非法时抛出
+ */
+function normalizeModuleAssets(input) {
+    if (input == null) {
+        return Object.freeze({});
+    }
+    const source = plainObject(input);
+    if (!source) {
+        throw new TypeError("模块 assets 必须是对象");
+    }
+    const entries = Object.entries(source);
+    if (!entries.length || entries.length > 64) {
+        throw new TypeError("模块 assets 必须包含 1 到 64 项");
+    }
+    const assets = {};
+    entries.forEach(([name, asset]) => {
+        if (!MODULE_ASSET_ID.test(name) || !MODULE_IMAGE_ASSET.test(text(asset))) {
+            throw new TypeError(`模块图片资源名非法：${name}`);
+        }
+        assets[name] = text(asset);
+    });
+    return Object.freeze(assets);
 }
 
 /**
@@ -430,6 +464,7 @@ export function normalizeModuleUi(moduleId, input) {
                 text: text(item.text)
             }))),
         icons: normalizeModuleIcons(source.icons),
+        assets: normalizeModuleAssets(source.assets),
         settings: normalizeModuleSettingSchema(source.settings),
         script: assetName(source.script, "js"),
         style: assetName(source.style, "css")

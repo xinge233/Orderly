@@ -12,6 +12,7 @@
  */
 import { ApiError, OrderlyApi } from "./api.js";
 import { executionCompletedModules, mountAiDialog } from "./ai-dialog.js";
+import { createSidebarNoticeController } from "./sidebar-notice.js";
 import {
     AI_MODES,
     normalizeAiSettings,
@@ -267,6 +268,7 @@ let sidebarOrderRequestGeneration = 0;
 let moduleBuildPollTimer = null;
 let moduleBuildReloadInFlight = false;
 let aiDialog = null;
+let sidebarNoticeController = null;
 const desktopSidebar = {
     active: false,
     expanded: false,
@@ -590,6 +592,18 @@ async function bootstrap() {
     applyPlanningFeatureState(false, { render: false, resetPlan: false });
     hydrateIcons();
     bindGlobalControls();
+    sidebarNoticeController = createSidebarNoticeController({
+        layer: document.querySelector("#module-sidebar-notice-layer"),
+        enterModule: async (moduleId) => {
+            const module = state.modules.find((entry) =>
+                entry.moduleId === moduleId && isModuleVisible(entry));
+            if (!module) {
+                throw new TypeError("通知对应的模块当前不可用");
+            }
+            await navigate(moduleNavigationItem(module).id, { focusView: true });
+        },
+        onError: (error) => toast(errorMessage(error), { error: true })
+    });
     aiDialog = mountAiDialog({
         dock: document.querySelector("#ai-dock"),
         callLayer: document.querySelector("#ai-call-layer"),
@@ -947,6 +961,9 @@ function replaceModule(moduleId, patch) {
 function applyCatalogState(catalogs, preferences) {
     state.modules = catalogs.modules;
     state.modulePreferences = reconcileModulePreferences(catalogs.modules, preferences);
+    sidebarNoticeController?.syncModules(
+        catalogs.modules.filter(isModuleVisible).map((module) => module.moduleId)
+    );
 }
 
 function activeViewBecameUnavailable() {
@@ -1544,6 +1561,7 @@ function bindGlobalControls() {
     window.addEventListener("pagehide", () => {
         cancelNavigationDrag();
         window.clearTimeout(historyRefreshTimer);
+        sidebarNoticeController?.destroy();
         eventStream?.close();
     }, { once: true });
 }
@@ -1703,6 +1721,7 @@ function setDesktopSidebarExpansion(expanded) {
     }
     sidebar.dataset.motionPhase = "active";
     positionAiModuleResults();
+    sidebarNoticeController?.positionAll();
 }
 
 function expandDesktopSidebarImmediately() {
@@ -1742,6 +1761,7 @@ function desktopSidebarCollapseBlocked() {
         || Boolean(search?.value.trim())
         || navigationDrag?.active === true
         || document.body.classList.contains("is-navigation-dragging")
+        || sidebarNoticeController?.hasVisible() === true
         || dialog?.open === true;
 }
 
@@ -2165,6 +2185,7 @@ function renderNavigation(query = "") {
     if (!container.childElementCount) {
         container.append(element("p", "empty-state", "没有匹配的功能"));
     }
+    sidebarNoticeController?.positionAll();
 }
 
 function beginNavigationDrag(event, button, moduleId) {
@@ -2815,6 +2836,22 @@ async function mountModule(module) {
             summarizeModuleData: (storagePath) =>
                 api.summarizeModuleData(module.moduleId, storagePath),
             moduleDataUrl: (relativePath) => api.moduleDataUrl(module.moduleId, relativePath),
+            moduleAssetUrl: (assetId) => {
+                const asset = ui.assets?.[String(assetId ?? "")];
+                if (!asset) {
+                    throw new TypeError(`模块图片资源未登记：${assetId}`);
+                }
+                return `${api.moduleAssetUrl(module.moduleId, asset)}?v=${state.moduleAssetVersion}`;
+            },
+            sidebarNotice: Object.freeze({
+                show: (options) => {
+                    if (!sidebarNoticeController) {
+                        throw new TypeError("侧栏通知尚未初始化");
+                    }
+                    return sidebarNoticeController.show(module, options);
+                },
+                dismiss: (key) => sidebarNoticeController?.dismiss(module.moduleId, key)
+            }),
             executeActionWithFile: (actionId, argumentsValue, file, confirmed = true) =>
                 api.executeModuleActionWithFile(
                     module.moduleId,

@@ -50,8 +50,12 @@ public class ModulePackageInstaller {
     private static final Pattern UI_ICON_ASSET = Pattern.compile(
             "^icons/[a-z0-9][a-z0-9._-]{0,63}\\.(?:svg|png)$"
     );
+    private static final Pattern UI_ASSET_ID = Pattern.compile("^[a-z][a-z0-9-]{0,63}$");
+    private static final Pattern UI_IMAGE_ASSET = Pattern.compile(
+            "^assets/[a-z0-9][a-z0-9._-]{0,63}\\.(?:png|jpe?g)$"
+    );
     private static final Set<String> UI_TOP_LEVEL_FIELDS = Set.of(
-            "version", "view", "card", "examples", "icons", "settings", "script", "style"
+            "version", "view", "card", "examples", "icons", "assets", "settings", "script", "style"
     );
     private static final Set<String> UI_VIEW_FIELDS = Set.of("id", "caption", "icon");
     private static final Set<String> UI_CARD_FIELDS = Set.of(
@@ -392,6 +396,31 @@ public class ModulePackageInstaller {
                     }
                 } catch (IOException exception) {
                     throw packageError("INVALID_MODULE_UI", "模块 UI 图标无法读取");
+                }
+            });
+        }
+        JsonNode assets = manifest.path("assets");
+        if (!assets.isMissingNode() && !assets.isNull()) {
+            if (!assets.isObject() || assets.isEmpty() || assets.size() > 64) {
+                throw packageError("INVALID_MODULE_UI", "模块 UI assets 必须是非空对象且不超过 64 项");
+            }
+            assets.fields().forEachRemaining(entry -> {
+                if (!UI_ASSET_ID.matcher(entry.getKey()).matches()
+                        || !entry.getValue().isTextual()
+                        || !UI_IMAGE_ASSET.matcher(entry.getValue().asText()).matches()) {
+                    throw packageError("INVALID_MODULE_UI", "模块 UI 图片声明非法：" + entry.getKey());
+                }
+                Path imageFile = uiDirectory.resolve(entry.getValue().asText()).normalize();
+                if (!imageFile.startsWith(uiDirectory.normalize())) {
+                    throw packageError("INVALID_MODULE_UI", "模块 UI 图片路径越界");
+                }
+                requireFile(imageFile);
+                try {
+                    if (Files.size(imageFile) > 8L * 1024L * 1024L) {
+                        throw packageError("INVALID_MODULE_UI", "模块 UI 图片超过大小上限");
+                    }
+                } catch (IOException exception) {
+                    throw packageError("INVALID_MODULE_UI", "模块 UI 图片无法读取");
                 }
             });
         }

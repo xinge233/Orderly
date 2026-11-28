@@ -320,6 +320,8 @@ export default async function mount(root, context) {
     // context.query(...): 通用只读查询
     // context.element / context.icon: 主题一致的元素与内置图标
     // context.moduleIcon(...): 清单 icons 声明的模块本地图标元素
+    // context.moduleAssetUrl(...): 清单 assets 声明的本地图片 URL
+    // context.sidebarNotice.show(...): 主动显示锚定到本模块侧栏行的运行时通知
     // context.fileRoots: 宿主本地文件根授权与短时读取令牌入口
     // context.toast / context.fillCommand / context.openAiWithText / context.formatDate:
     //   宿主交互辅助能力
@@ -338,6 +340,15 @@ export default async function mount(root, context) {
 - 模块专属单色 SVG/PNG 图标必须位于 `orderly-ui/icons/`，通过 `icons` 映射登记，
   单个图标不超过 256 KiB；`view.icon` 与 `card.icon` 先查模块映射，再回退框架内置
   图标。宿主只发布清单登记的资源，不得扫描整个 `orderly-ui/` 目录。
+- 通知图片必须位于 `orderly-ui/assets/`，通过 `assets` 映射登记；首版只允许 PNG 和
+  JPEG，单个图片不超过 8 MiB。图片 URL 只能通过 `context.moduleAssetUrl(assetId)` 获取，
+  不得使用远端 URL、数据 URI 或未登记路径。
+- `context.sidebarNotice.show({...})` 只能由已经加载过的模块调用。通知正文由
+  `renderBody(root)` 使用 DOM 构建，点击正文进入对应模块；可选按钮由模块自行提供，
+  但仍通过本模块的 Query/Action 上下文执行，并继续遵守风险确认、快照、审计和回滚。
+- 通知尺寸由模块提出，框架只做视口夹取；短期通知设置 `mode: "transient"` 与
+  `durationMs`，长期通知使用 `mode: "persistent"`。多个通知可以并存，后来者层级更高，
+  框架可限制数量和单条尺寸。通知 CSS 必须使用主题变量，并遵守三档动效设置。
 - 不得在 `app/frontend/src/app.js` 等框架文件中增加固定视图映射。
 - UI 清单无效、资源缺失、加载失败或 Query 失败只影响该模块局部，不得拖垮框架、
   侧边栏或其他模块。

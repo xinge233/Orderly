@@ -138,6 +138,60 @@ class ContractCatalogTest {
                 .hasMessageContaining("图标资源不存在");
     }
 
+    @Test
+    void declaredModuleImageAssetsAreServedWithLocalContentType() throws Exception {
+        Path directory = testDirectory("module-local-image");
+        rewriteStagedJar(
+                directory.resolve("module_calendar.jar"),
+                "orderly-ui/module.json",
+                root -> root.set(
+                        "assets",
+                        objectMapper.createObjectNode().put("hero", "assets/hero.png")
+                ),
+                Map.of(
+                        "orderly-ui/assets/hero.png",
+                        new byte[]{(byte) 0x89, 0x50, 0x4e, 0x47}
+                )
+        );
+
+        try (ContractCatalog catalog = new ContractCatalog(objectMapper, directory.toString())) {
+            ModuleUiAsset asset = catalog.readUiAsset("module_calendar", "assets/hero.png")
+                    .orElseThrow();
+            assertThat(asset.contentType()).isEqualTo("image/png");
+            assertThat(asset.content()).containsExactly((byte) 0x89, 0x50, 0x4e, 0x47);
+            assertThat(catalog.readUiAsset("module_calendar", "assets/undeclared.png")).isEmpty();
+        }
+    }
+
+    @Test
+    void moduleImageAssetsRejectUnsafePathsAndMissingFiles() throws Exception {
+        Path unsafe = testDirectory("unsafe-module-image");
+        rewriteStagedJar(
+                unsafe.resolve("module_calendar.jar"),
+                "orderly-ui/module.json",
+                root -> root.set(
+                        "assets",
+                        objectMapper.createObjectNode().put("hero", "../hero.png")
+                )
+        );
+        assertThatThrownBy(() -> new ContractCatalog(objectMapper, unsafe.toString()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("图片资源路径非法");
+
+        Path missing = testDirectory("missing-module-image");
+        rewriteStagedJar(
+                missing.resolve("module_calendar.jar"),
+                "orderly-ui/module.json",
+                root -> root.set(
+                        "assets",
+                        objectMapper.createObjectNode().put("hero", "assets/hero.png")
+                )
+        );
+        assertThatThrownBy(() -> new ContractCatalog(objectMapper, missing.toString()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("图片资源不存在");
+    }
+
     private Path stagedJar(String fileName) {
         String configured = System.getProperty("orderly.modules-dir");
         assertThat(configured).as("gate/build.ps1 必须先构建外部模块 JAR").isNotBlank();

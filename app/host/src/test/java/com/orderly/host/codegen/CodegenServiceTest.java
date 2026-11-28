@@ -606,6 +606,7 @@ class CodegenServiceTest {
                   "title": "候选模块",
                   "entry": "module.js",
                   "styles": ["module.css"],
+                  "assets": {"hero": "assets/hero.png"},
                   "views": []
                 }
                 """, "module_candidate", "candidate.query");
@@ -621,6 +622,7 @@ class CodegenServiceTest {
                 .isEqualTo("candidate.query");
         assertThat(root.path("script").asText()).isEqualTo("module.js");
         assertThat(root.path("style").asText()).isEqualTo("module.css");
+        assertThat(root.path("assets").path("hero").asText()).isEqualTo("assets/hero.png");
         assertThat(root.has("schemaVersion")).isFalse();
         assertThat(root.has("entry")).isFalse();
         assertThat(root.has("styles")).isFalse();

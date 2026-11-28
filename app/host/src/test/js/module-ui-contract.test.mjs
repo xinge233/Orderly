@@ -18,6 +18,7 @@ test("valid module UI sample passes runtime normalization", async () => {
     assert.equal(ui.card.queryId, "demo.list");
     assert.equal(ui.script, "module.js");
     assert.equal(ui.style, "module.css");
+    assert.deepEqual(ui.assets, {});
 });
 
 test("invalid module UI sample rejects unsafe asset paths", async () => {
@@ -41,6 +42,23 @@ test("module UI icons reject traversal and unsupported file types", async () => 
 
     const unsupported = await readSample("invalid/module-ui-icon-unsupported-type.json");
     assert.throws(() => normalizeModuleUi("module_demo", unsupported), /图标签名非法/);
+});
+
+test("module UI sample accepts declared local image assets", async () => {
+    const ui = normalizeModuleUi("module_demo", await readSample("valid/module-ui-assets.json"));
+
+    assert.deepEqual(ui.assets, {
+        hero: "assets/hero.png",
+        diagram: "assets/diagram.jpg"
+    });
+});
+
+test("module UI image assets reject traversal roots and unsupported animation types", async () => {
+    const unsafe = await readSample("invalid/module-ui-image-unsafe-asset.json");
+    assert.throws(() => normalizeModuleUi("module_demo", unsafe), /图片资源名非法/);
+
+    const unsupported = await readSample("invalid/module-ui-image-unsupported-type.json");
+    assert.throws(() => normalizeModuleUi("module_demo", unsupported), /图片资源名非法/);
 });
 
 test("declarative settings sample normalizes every supported field type", async () => {

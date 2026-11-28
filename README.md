@@ -16,7 +16,7 @@
 - 模块与动效生成器：受保护系统模块 `module_system_codegen` 提供模块生成和动效生成两种模式。模块专属提示词与 Python 提案逻辑位于 `Module/module_system_codegen/ai/`；候选文件由宿主校验后写入隔离工作区，自动构建，并通过独立回环端口的镜像宿主在 WebView2 新窗口中预览。每个文件步骤可连带回滚；应用版本后旧源码进入项目回收站，新源码登记为下次启动生效，当前运行实例不被热替换。
 - AI Query：模型可选择模块已声明且允许 AI 调用的只读 Query，最多 4 条，由 Java 校验并执行。查询原始结果始终返回本地界面，并在受控大小上限内自动回传模型用于展示或后续决策；不提供可修改的发送开关。
 - 中央控制：风险分级、服务端确认、路径边界、快照、持久化执行记录、事件时间线和逆序回滚。
-- 本地界面：动态模块侧栏与总览、彼此独立的可持久化卡片和侧边栏排序、默认时间线且可切换摘要的历史记录、设置弹窗；旧版计划功能启用后恢复计划界面，独立的可拖动 AI 对话 Dock 始终可用。
+- 本地界面：动态模块侧栏与总览、彼此独立的可持久化卡片和侧边栏排序、默认时间线且可切换摘要的历史记录、设置弹窗；旧版计划功能启用后恢复计划界面，独立的可拖动 AI 对话 Dock 始终可用。已加载模块可主动显示锚定到自身侧栏行的通知，支持文字、本地图片、CSS/JS 动效、可选按钮以及短期或长期停留。
 - Windows 完整版：正式应用包含 Java 运行时、完整 JDK 21、Maven、本地仓库、AI 可执行文件、WebView2 宿主和模块源码，并通过 WebView2 原生窗口显示界面。终端用户不需要自行安装 JDK、Python 或 Maven；只需系统具备 WebView2 Runtime 并单独提供真实模型 API Key。
 
 ## 启动
@@ -267,7 +267,7 @@ POST /api/executions/{executionId}/rollback
 
 运行中刷新只允许显式追加新模块：扫描 `Module/module_*` 源码，并要求 `target/orderly-modules/` 已有对应 JAR。未构建源码返回 `MODULE_NOT_BUILT`；已有模块的源码或 JAR 更新、删除返回 `RESTART_REQUIRED`，当前运行快照保持不变。刷新接口本身不编译；模块下载链路由独立监督器调用 `build.ps1 -ModulesOnly` 完成构建后再请求刷新，不会替换或卸载已有模块。
 
-模块查询统一通过 `GET /api/modules/{moduleId}/query/{queryId}`，模块 UI 只从 JAR 内 `orderly-ui/module.json`、声明的脚本与样式，以及 `icons` 白名单中的单色 SVG/PNG 提供，资源接口为 `GET /api/modules/{moduleId}/ui/{asset}`。前端按模块 UI 清单生成侧栏、总览卡片和视图；单个模块的 UI、图标或查询失败只影响该模块。
+模块查询统一通过 `GET /api/modules/{moduleId}/query/{queryId}`，模块 UI 只从 JAR 内 `orderly-ui/module.json`、声明的脚本与样式、`icons` 白名单中的单色 SVG/PNG，以及 `assets` 白名单中的本地 PNG/JPEG 提供，资源接口为 `GET /api/modules/{moduleId}/ui/{asset}`。前端按模块 UI 清单生成侧栏、总览卡片和视图；单个模块的 UI、图标、图片或查询失败只影响该模块。已加载模块可通过 `context.sidebarNotice.show(...)` 主动显示通知，正文点击进入模块，按钮仍只调用当前模块自己的 Query/Action。
 
 学习相关只读数据由 `contracts/study-data.schema.json` 约束，并通过 `scripts/validate-study-data.mjs` 校验。公共字段声明 `ownerModule`、`readOnly: true`、来源和计数，负载按 `assistant`、`materials`、`knowledge-map`、`review` 四类校验引用完整性。数据分别位于模块自身 JAR 的模块唯一资源名下，不建立集中数据目录；模块只能调用自身声明的查询。
 
