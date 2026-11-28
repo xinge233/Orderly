@@ -43,6 +43,7 @@ test("module_materials filters metadata locally and formats file sizes", async (
 
 test("module_materials accepts file drags and rejects unsupported or oversized files", async () => {
     const {
+        materialDialogBlocksDrop,
         materialDropTitle,
         materialHasFileDrag,
         materialUploadIssue
@@ -59,6 +60,9 @@ test("module_materials accepts file drags and rejects unsupported or oversized f
     );
     assert.equal(materialDropTitle("系统设计.pdf"), "系统设计");
     assert.equal(materialDropTitle("无扩展名"), "无扩展名");
+    assert.equal(materialDialogBlocksDrop({ querySelector: () => ({}) }), true);
+    assert.equal(materialDialogBlocksDrop({ querySelector: () => null }), false);
+    assert.equal(materialDialogBlocksDrop(null), false);
 });
 
 test("module_materials skips cached, failed, trashed and unsupported auto summaries", async () => {
@@ -134,5 +138,9 @@ test("module_materials exposes guarded import, trash, restore and cleanup paths"
     assert.match(source, /materials-ui-upload-alert/);
     assert.match(source, /dataset\.orderlyFileDropZone/);
     assert.match(source, /uploadController\.signal/);
+    assert.match(source, /context\.stageModuleUpload\(/);
+    assert.match(source, /context\.cleanupModuleUpload\(/);
+    assert.match(source, /materialDialogBlocksDrop\(root\)/);
+    assert.match(source, /context\.executeAction\(\s*"materials\.import"/);
     assert.doesNotMatch(source, /openAiWithText/);
 });

@@ -86,6 +86,8 @@ test("external file drags are limited to declared module drop zones", async () =
     assert.match(app, /INTERNAL_MODULE_DRAG_MIME = "application\/x-orderly-module-card"/);
     assert.match(app, /closest\("\[data-orderly-file-drop-zone\]"\)/);
     assert.match(app, /executeActionWithFile: \(actionId, argumentsValue, file, confirmed = true, options = \{\}\)/);
+    assert.match(app, /stageModuleUpload: \(requestValue, file, options = \{\}\)/);
+    assert.match(app, /cleanupModuleUpload: \(uploadPath, options = \{\}\)/);
     assert.match(app, /event\.dataTransfer\?\.setData\(INTERNAL_MODULE_DRAG_MIME, module\.moduleId\)/);
     assert.match(mainForm, /webView\.AllowExternalDrop = true/);
     assert.match(previewWindow, /webView\.AllowExternalDrop = false/);

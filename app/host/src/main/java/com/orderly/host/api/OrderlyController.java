@@ -25,6 +25,7 @@ import com.orderly.host.modulecontrol.ModuleRefreshResult;
 import com.orderly.host.modulecontrol.ModuleRefreshService;
 import com.orderly.host.modulecontrol.ModuleRemovalService;
 import com.orderly.host.moduledata.ModuleDataService;
+import com.orderly.host.moduledata.ModuleUploadService;
 import com.orderly.host.plan.PlanService;
 import com.orderly.host.plan.PlanView;
 import com.orderly.host.runtime.ModuleSummaryService;
@@ -91,6 +92,7 @@ public class OrderlyController {
     private final ModuleRemovalService moduleRemoval;
     private final ModuleFolderService moduleFolder;
     private final ModuleDataService moduleData;
+    private final ModuleUploadService moduleUploads;
     private final ModuleSummaryService moduleSummary;
     private final SystemFeatureService features;
     private final AiActionService aiActions;
@@ -115,6 +117,7 @@ public class OrderlyController {
             ModuleRemovalService moduleRemoval,
             ModuleFolderService moduleFolder,
             ModuleDataService moduleData,
+            ModuleUploadService moduleUploads,
             ModuleSummaryService moduleSummary,
             SystemFeatureService features,
             AiActionService aiActions,
@@ -138,6 +141,7 @@ public class OrderlyController {
         this.moduleRemoval = moduleRemoval;
         this.moduleFolder = moduleFolder;
         this.moduleData = moduleData;
+        this.moduleUploads = moduleUploads;
         this.moduleSummary = moduleSummary;
         this.features = features;
         this.aiActions = aiActions;
@@ -558,6 +562,87 @@ public class OrderlyController {
         }
     }
 
+    /** 暂存拖拽文件但不执行模块 Action；客户端可在上传阶段随时取消。 */
+    @PostMapping(
+            value = "/modules/{moduleId}/uploads",
+            consumes = MediaType.MULTIPART_FORM_DATA_VALUE
+    )
+    public ModuleUploadService.StagedUpload stageModuleUpload(
+            @PathVariable String moduleId,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action,
+            @RequestPart("request") ModuleUploadRequest request,
+            @RequestPart("file") MultipartFile file
+    ) throws IOException {
+        if (!"stage-module-upload".equals(action)
+                || request == null
+                || !request.confirmed()
+                || file == null
+                || file.isEmpty()) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_MODULE_UPLOAD_STAGE",
+                    "暂存上传必须由本机用户发起并包含非空文件"
+            );
+        }
+        String contentType = file.getContentType();
+        if (contentType == null || contentType.isBlank()) {
+            contentType = request.contentType();
+        }
+        ModuleUploadService.StagedUpload staged = moduleUploads.stage(
+                moduleId,
+                request.uploadPath(),
+                contentType,
+                file.getBytes()
+        );
+        journal.append(
+                "MODULE_UPLOAD",
+                "MODULE_CONTROL",
+                null,
+                null,
+                moduleId,
+                "stage-module-upload",
+                "STAGED",
+                "模块文件已暂存，等待受控导入"
+        );
+        return staged;
+    }
+
+    /** 取消上传时清理暂存文件；路径不存在时保持幂等。 */
+    @PostMapping("/modules/{moduleId}/uploads/cleanup")
+    public Map<String, Object> cleanupModuleUpload(
+            @PathVariable String moduleId,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action,
+            @RequestBody ModuleUploadCleanupRequest request
+    ) {
+        if (!"cleanup-module-upload".equals(action)
+                || request == null
+                || request.uploadPath() == null
+                || request.uploadPath().isBlank()) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_MODULE_UPLOAD_CLEANUP",
+                    "清理暂存上传必须声明 X-Orderly-Action: cleanup-module-upload"
+            );
+        }
+        moduleUploads.cleanup(
+                moduleId,
+                request.uploadPath(),
+                "module-upload-cancelled",
+                "cleanup"
+        );
+        journal.append(
+                "MODULE_UPLOAD",
+                "MODULE_CONTROL",
+                null,
+                null,
+                moduleId,
+                "cleanup-module-upload",
+                "CANCELLED",
+                "模块暂存上传已请求取消"
+        );
+        return Map.of("status", "CLEANED", "uploadPath", request.uploadPath());
+    }
+
     /** 通过统一 Action 执行核心运行模块自有动作，来源标记为模块控制。 */
     @PostMapping("/modules/{moduleId}/actions/{actionId}")
     public ExecutionRecord executeModuleAction(
@@ -572,12 +657,36 @@ public class OrderlyController {
                     "模块动作请求体不能为空"
             );
         }
-        return aiActions.executeModuleControl(
-                moduleId,
-                actionId,
-                request.arguments(),
-                request.confirmed()
-        );
+        String uploadPath = request.arguments().get("uploadPath") instanceof String value
+                ? value
+                : "";
+        ExecutionRecord record;
+        try {
+            record = aiActions.executeModuleControl(
+                    moduleId,
+                    actionId,
+                    request.arguments(),
+                    request.confirmed()
+            );
+        } catch (RuntimeException exception) {
+            if (!uploadPath.isBlank()) {
+                try {
+                    moduleUploads.cleanup(
+                            moduleId,
+                            uploadPath,
+                            "module-upload-action-failed",
+                            "cleanup"
+                    );
+                } catch (RuntimeException cleanupFailure) {
+                    exception.addSuppressed(cleanupFailure);
+                }
+            }
+            throw exception;
+        }
+        if (!uploadPath.isBlank()) {
+            moduleUploads.complete(moduleId, uploadPath);
+        }
+        return record;
     }
 
     /** 通过旧版计划入口创建本地规则计划。 */
@@ -973,6 +1082,18 @@ public class OrderlyController {
         public ModuleActionRequest {
             arguments = arguments == null ? Map.of() : Map.copyOf(arguments);
         }
+    }
+
+    /** 两阶段上传暂存请求；文件本体通过 multipart file 分区传入。 */
+    public record ModuleUploadRequest(
+            String uploadPath,
+            String contentType,
+            boolean confirmed
+    ) {
+    }
+
+    /** 取消上传时清理单个模块暂存路径。 */
+    public record ModuleUploadCleanupRequest(String uploadPath) {
     }
 
     /** 模块资料摘要请求只携带模块工作区相对路径。 */

@@ -397,6 +397,43 @@ export class OrderlyApi {
     }
 
     /**
+     * 暂存拖拽文件但不执行模块 Action。
+     *
+     * @param {string} moduleId 模块 ID
+     * @param {{uploadPath: string, contentType?: string, confirmed: boolean}} requestValue 暂存请求
+     * @param {Blob | File} file 上传文件
+     * @param {{signal?: AbortSignal}} [options] 请求选项
+     * @returns {Promise<unknown>} 暂存结果
+     */
+    stageModuleUpload(moduleId, requestValue, file, options = {}) {
+        return this.#uploadMultipart(
+            `/api/modules/${encodeURIComponent(moduleId)}/uploads`,
+            requestValue,
+            file,
+            {
+                "X-Orderly-Action": "stage-module-upload"
+            },
+            options
+        );
+    }
+
+    /** 取消资料上传并清理模块暂存路径。 */
+    cleanupModuleUpload(moduleId, uploadPath, options = {}) {
+        return this.request(
+            `/api/modules/${encodeURIComponent(moduleId)}/uploads/cleanup`,
+            {
+                ...options,
+                method: "POST",
+                headers: {
+                    ...options.headers,
+                    "X-Orderly-Action": "cleanup-module-upload"
+                },
+                body: { uploadPath }
+            }
+        );
+    }
+
+    /**
      * 以 multipart/form-data 上传文件并执行模块动作。
      *
      * @param {string} moduleId 模块 ID
@@ -419,32 +456,42 @@ export class OrderlyApi {
         confirmed = true,
         options = {}
     ) {
+        return this.#uploadMultipart(
+            `/api/modules/${encodeURIComponent(moduleId)}/actions/${encodeURIComponent(actionId)}/upload`,
+            {
+                confirmed: confirmed === true,
+                arguments: argumentsValue && typeof argumentsValue === "object"
+                    ? argumentsValue
+                    : {}
+            },
+            file,
+            { Accept: "application/json" },
+            options
+        );
+    }
+
+    async #uploadMultipart(url, requestValue, file, headers, options) {
         const body = new FormData();
-        body.append("request", new Blob([JSON.stringify({
-            confirmed: confirmed === true,
-            arguments: argumentsValue && typeof argumentsValue === "object"
-                ? argumentsValue
-                : {}
-        })], { type: "application/json" }));
+        body.append("request", new Blob([JSON.stringify(requestValue)], {
+            type: "application/json"
+        }));
         body.append("file", file);
         let response;
         try {
             response = await this.#fetch(
-                `${this.#baseUrl}/api/modules/${encodeURIComponent(moduleId)}/actions/${encodeURIComponent(actionId)}/upload`,
+                `${this.#baseUrl}${url}`,
                 {
-                method: "POST",
-                signal: options.signal,
-                headers: {
-                    Accept: "application/json"
-                },
-                body
-            }
+                    method: "POST",
+                    signal: options.signal,
+                    headers,
+                    body
+                }
             );
         } catch (error) {
             if (error?.name === "AbortError") {
                 throw error;
             }
-            throw new ApiError("模块动作上传失败，请确认本地服务仍在运行。", {
+            throw new ApiError("模块文件上传失败，请确认本地服务仍在运行。", {
                 payload: error
             });
         }

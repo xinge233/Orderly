@@ -70,6 +70,13 @@ export function materialDropTitle(fileName) {
     return title.slice(0, 200);
 }
 
+/** 判断资料模块内是否有打开的原生弹窗。 */
+export function materialDialogBlocksDrop(root) {
+    return typeof root?.querySelector === "function"
+        ? root.querySelector("dialog[open]") !== null
+        : false;
+}
+
 /**
  * 资料摘要只保存在当前页面会话内，跨模块视图重挂载复用，刷新页面后重新生成。
  * 该缓存不写入 localStorage、模块设置、审计或执行记录。
@@ -977,8 +984,16 @@ export default async function mount(root, context) {
     }
 
     function handleMaterialDragEnter(event) {
-        if (!materialHasFileDrag(event.dataTransfer)
-            || state.view !== "active"
+        if (!materialHasFileDrag(event.dataTransfer)) {
+            return;
+        }
+        if (materialDialogOpen()) {
+            event.preventDefault();
+            resetMaterialDragState();
+            return;
+        }
+        if (
+            state.view !== "active"
             || uploadInProgress) {
             return;
         }
@@ -993,6 +1008,13 @@ export default async function mount(root, context) {
         }
         event.preventDefault();
         event.stopPropagation();
+        if (materialDialogOpen()) {
+            if (event.dataTransfer) {
+                event.dataTransfer.dropEffect = "none";
+            }
+            resetMaterialDragState();
+            return;
+        }
         const canUpload = state.view === "active" && !uploadInProgress;
         if (event.dataTransfer) {
             event.dataTransfer.dropEffect = canUpload ? "copy" : "none";
@@ -1021,6 +1043,9 @@ export default async function mount(root, context) {
         event.stopPropagation();
         resetMaterialDragState();
 
+        if (materialDialogOpen()) {
+            return;
+        }
         if (state.view !== "active") {
             context.toast?.("请先切换到资料库再拖入文件", "error");
             return;
@@ -1040,6 +1065,10 @@ export default async function mount(root, context) {
     function resetMaterialDragState() {
         materialDragDepth = 0;
         dropOverlay.hidden = true;
+    }
+
+    function materialDialogOpen() {
+        return materialDialogBlocksDrop(root);
     }
 
     async function startImmediateUploads(files) {
@@ -1063,7 +1092,9 @@ export default async function mount(root, context) {
         if (!accepted.length) {
             return;
         }
-        if (typeof context.executeActionWithFile !== "function") {
+        if (typeof context.stageModuleUpload !== "function"
+            || typeof context.cleanupModuleUpload !== "function"
+            || typeof context.executeAction !== "function") {
             context.toast?.("当前宿主未提供资料上传接口", "error");
             return;
         }
@@ -1073,6 +1104,7 @@ export default async function mount(root, context) {
         uploadController = null;
         let completed = 0;
         const failures = [];
+        let cleanupPending = false;
         showUploadAlert(
             "正在上传资料",
             `准备上传 ${accepted.length} 个文件`
@@ -1084,33 +1116,69 @@ export default async function mount(root, context) {
             }
             const file = accepted[index];
             const extension = materialFileExtension(file.name);
+            const uploadPath = `uploads/${createUploadId()}.${extension}`;
+            const uploadFile = normalizeFileType(file, extension);
+            const importArguments = {
+                uploadPath,
+                fileName: file.name,
+                title: materialDropTitle(file.name),
+                category: "",
+                tags: "",
+                description: "",
+                contentType: uploadFile.type
+            };
             uploadController = new AbortController();
+            uploadAlert.cancel.hidden = false;
+            uploadAlert.cancel.disabled = false;
+            uploadAlert.alert.setAttribute("aria-busy", "true");
             updateUploadAlert(
                 `正在上传 ${index + 1}/${accepted.length}`,
                 file.name
             );
             try {
-                const uploadPath = `uploads/${createUploadId()}.${extension}`;
-                const uploadFile = normalizeFileType(file, extension);
-                await context.executeActionWithFile(
-                    "materials.import",
+                await context.stageModuleUpload(
                     {
                         uploadPath,
-                        fileName: file.name,
-                        title: materialDropTitle(file.name),
-                        category: "",
-                        tags: "",
-                        description: "",
-                        contentType: uploadFile.type
+                        contentType: uploadFile.type,
+                        confirmed: true
                     },
                     uploadFile,
-                    true,
                     { signal: uploadController.signal }
                 );
-                completed += 1;
+                uploadController = null;
+                if (uploadCancelRequested) {
+                    if (!(await cleanupStagedUpload(uploadPath))) {
+                        cleanupPending = true;
+                    }
+                    break;
+                }
+                uploadAlert.cancel.hidden = true;
+                updateUploadAlert(
+                    `正在导入 ${index + 1}/${accepted.length}`,
+                    file.name
+                );
+                try {
+                    await context.executeAction(
+                        "materials.import",
+                        importArguments,
+                        true
+                    );
+                    completed += 1;
+                } catch (error) {
+                    if (!(await cleanupStagedUpload(uploadPath))) {
+                        cleanupPending = true;
+                    }
+                    failures.push(`${file.name}：${error?.message || "导入失败"}`);
+                }
             } catch (error) {
                 if (uploadCancelRequested || error?.name === "AbortError") {
+                    if (!(await cleanupStagedUpload(uploadPath))) {
+                        cleanupPending = true;
+                    }
                     break;
+                }
+                if (!(await cleanupStagedUpload(uploadPath))) {
+                    cleanupPending = true;
                 }
                 failures.push(`${file.name}：${error?.message || "上传失败"}`);
             } finally {
@@ -1134,7 +1202,9 @@ export default async function mount(root, context) {
         if (canceled) {
             finishUploadAlert(
                 "已取消上传请求",
-                "剩余文件未继续，实际导入结果已按资料库刷新结果为准",
+                cleanupPending
+                    ? "剩余文件未继续；暂存清理将在宿主过期检查时完成"
+                    : "剩余文件未继续，暂存文件已清理",
                 "cancelled"
             );
             return;
@@ -1142,7 +1212,7 @@ export default async function mount(root, context) {
         if (failures.length) {
             finishUploadAlert(
                 "部分资料上传失败",
-                `${completed} 个成功，${failures.length} 个失败；${failures[0]}`,
+                `${completed} 个成功，${failures.length} 个失败；${failures[0]}${cleanupPending ? "；部分暂存将在过期后清理" : ""}`,
                 "error"
             );
             return;
@@ -1202,6 +1272,15 @@ export default async function mount(root, context) {
         uploadAlert.title.textContent = "正在取消上传";
         uploadAlert.detail.textContent = "正在中止当前请求，已完成文件会保留";
         uploadController?.abort();
+    }
+
+    async function cleanupStagedUpload(uploadPath) {
+        try {
+            await context.cleanupModuleUpload(uploadPath);
+            return true;
+        } catch {
+            return false;
+        }
     }
 
     function finishUploadAlert(title, detail, state) {
@@ -1484,6 +1563,7 @@ export default async function mount(root, context) {
     }
 
     function showDialog(dialog) {
+        resetMaterialDragState();
         if (typeof dialog.showModal === "function") {
             dialog.showModal();
         } else {

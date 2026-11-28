@@ -2818,6 +2818,10 @@ async function mountModule(module) {
             summarizeModuleData: (storagePath) =>
                 api.summarizeModuleData(module.moduleId, storagePath),
             moduleDataUrl: (relativePath) => api.moduleDataUrl(module.moduleId, relativePath),
+            stageModuleUpload: (requestValue, file, options = {}) =>
+                api.stageModuleUpload(module.moduleId, requestValue, file, options),
+            cleanupModuleUpload: (uploadPath, options = {}) =>
+                api.cleanupModuleUpload(module.moduleId, uploadPath, options),
             executeActionWithFile: (actionId, argumentsValue, file, confirmed = true, options = {}) =>
                 api.executeModuleActionWithFile(
                     module.moduleId,

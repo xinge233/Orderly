@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orderly.local/contracts/module-upload.schema.json",
+  "title": "Module staged upload request and response",
+  "description": "定义模块两阶段上传的暂存请求、响应、取消清理请求与清理响应。文件本体只通过 multipart file 分区传输。",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/stageRequest"
+    },
+    {
+      "$ref": "#/$defs/stageResponse"
+    },
+    {
+      "$ref": "#/$defs/cleanupRequest"
+    },
+    {
+      "$ref": "#/$defs/cleanupResponse"
+    }
+  ],
+  "$defs": {
+    "uploadPath": {
+      "type": "string",
+      "minLength": 9,
+      "maxLength": 136,
+      "pattern": "^uploads/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "stageRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["uploadPath", "contentType", "confirmed"],
+      "properties": {
+        "uploadPath": {
+          "$ref": "#/$defs/uploadPath"
+        },
+        "contentType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "confirmed": {
+          "const": true
+        }
+      }
+    },
+    "stageResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["uploadPath", "contentType", "sizeBytes", "expiresAt"],
+      "properties": {
+        "uploadPath": {
+          "$ref": "#/$defs/uploadPath"
+        },
+        "contentType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 67108864
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "cleanupRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["uploadPath"],
+      "properties": {
+        "uploadPath": {
+          "$ref": "#/$defs/uploadPath"
+        }
+      }
+    },
+    "cleanupResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "uploadPath"],
+      "properties": {
+        "status": {
+          "const": "CLEANED"
+        },
+        "uploadPath": {
+          "$ref": "#/$defs/uploadPath"
+        }
+      }
+    }
+  }
+}

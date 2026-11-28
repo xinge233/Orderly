@@ -353,6 +353,60 @@ test("API client addresses module data and control actions", async () => {
     });
 });
 
+test("API client stages cancellable module uploads and cleans them up", async () => {
+    const requests = [];
+    const api = new OrderlyApi({
+        fetchImpl: async (url, options = {}) => {
+            requests.push({ url, options });
+            return new Response(JSON.stringify(
+                url.endsWith("/uploads")
+                    ? { uploadPath: "uploads/material.md", sizeBytes: 9 }
+                    : { status: "CLEANED", uploadPath: "uploads/material.md" }
+            ), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+    });
+    const controller = new AbortController();
+    const file = new File(["# material"], "material.md", { type: "text/markdown" });
+
+    await api.stageModuleUpload(
+        "module_materials",
+        {
+            uploadPath: "uploads/material.md",
+            contentType: "text/markdown",
+            confirmed: true
+        },
+        file,
+        { signal: controller.signal }
+    );
+    await api.cleanupModuleUpload("module_materials", "uploads/material.md");
+
+    assert.equal(requests[0].url, "/api/modules/module_materials/uploads");
+    assert.equal(requests[0].options.method, "POST");
+    assert.equal(requests[0].options.signal, controller.signal);
+    assert.equal(
+        requests[0].options.headers["X-Orderly-Action"],
+        "stage-module-upload"
+    );
+    assert.equal(requests[0].options.body instanceof FormData, true);
+    assert.equal(requests[0].options.body.get("file").name, "material.md");
+    assert.deepEqual(JSON.parse(await requests[0].options.body.get("request").text()), {
+        uploadPath: "uploads/material.md",
+        contentType: "text/markdown",
+        confirmed: true
+    });
+    assert.equal(
+        requests[1].url,
+        "/api/modules/module_materials/uploads/cleanup"
+    );
+    assert.equal(
+        requests[1].options.headers["X-Orderly-Action"],
+        "cleanup-module-upload"
+    );
+    assert.deepEqual(JSON.parse(requests[1].options.body), {
+        uploadPath: "uploads/material.md"
+    });
+});
+
 test("API client uses independent AI settings, turns and plan confirmation endpoints", async () => {
     const requests = [];
     const api = new OrderlyApi({

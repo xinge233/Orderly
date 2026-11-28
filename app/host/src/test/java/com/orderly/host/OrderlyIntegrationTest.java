@@ -639,6 +639,119 @@ class OrderlyIntegrationTest {
     }
 
     @Test
+    void stagedMaterialUploadCanBeCancelledBeforeImportAndConsumedAfterUpload() throws Exception {
+        int before = moduleMaterialCount();
+        MockMultipartFile rejectedRequest = moduleUploadRequest(
+                "uploads/rejected.md",
+                "text/markdown"
+        );
+        MockMultipartFile rejectedFile = new MockMultipartFile(
+                "file",
+                "rejected.md",
+                "text/markdown",
+                "# 拒绝".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+        );
+        mockMvc.perform(multipart("/api/modules/module_materials/uploads")
+                        .file(rejectedRequest)
+                        .file(rejectedFile))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_MODULE_UPLOAD_STAGE"));
+
+        String cancelledPath = "uploads/" + UUID.randomUUID() + ".md";
+        MockMultipartFile cancelledRequest = moduleUploadRequest(cancelledPath, "text/markdown");
+        MockMultipartFile cancelledFile = new MockMultipartFile(
+                "file",
+                "cancelled.md",
+                "text/markdown",
+                "# 取消上传".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+        );
+
+        mockMvc.perform(multipart("/api/modules/module_materials/uploads")
+                        .file(cancelledRequest)
+                        .file(cancelledFile)
+                        .header("X-Orderly-Action", "stage-module-upload"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.uploadPath").value(cancelledPath))
+                .andExpect(jsonPath("$.sizeBytes").value(cancelledFile.getBytes().length))
+                .andExpect(jsonPath("$.expiresAt").isString());
+        assertThat(moduleMaterialCount()).isEqualTo(before);
+        Path cancelledFileOnDisk = runtime.resolveWorkspacePath(
+                "modules/module_materials/" + cancelledPath
+        );
+        assertThat(Files.isRegularFile(cancelledFileOnDisk)).isTrue();
+
+        mockMvc.perform(post("/api/modules/module_materials/uploads/cleanup")
+                        .header("X-Orderly-Action", "cleanup-module-upload")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "uploadPath", cancelledPath
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CLEANED"));
+        assertThat(Files.exists(cancelledFileOnDisk)).isFalse();
+        assertThat(moduleMaterialCount()).isEqualTo(before);
+
+        String consumedPath = "uploads/" + UUID.randomUUID() + ".md";
+        MockMultipartFile consumedRequest = moduleUploadRequest(consumedPath, "text/markdown");
+        MockMultipartFile consumedFile = new MockMultipartFile(
+                "file",
+                "integration-material.md",
+                "text/markdown",
+                "# 导入资料".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+        );
+        mockMvc.perform(multipart("/api/modules/module_materials/uploads")
+                        .file(consumedRequest)
+                        .file(consumedFile)
+                        .header("X-Orderly-Action", "stage-module-upload"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/modules/module_materials/actions/materials.import")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "confirmed", true,
+                                "arguments", Map.of(
+                                        "uploadPath", consumedPath,
+                                        "fileName", "integration-material.md",
+                                        "title", "集成导入",
+                                        "contentType", "text/markdown"
+                                )
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("COMPLETED"));
+        assertThat(moduleMaterialCount()).isEqualTo(before + 1);
+        assertThat(Files.exists(runtime.resolveWorkspacePath(
+                "modules/module_materials/" + consumedPath
+        ))).isFalse();
+        assertThat(Files.readString(Path.of(TEST_DATA).toAbsolutePath()
+                .resolve("module-uploads.json")))
+                .doesNotContain(consumedPath);
+
+        MvcResult materials = mockMvc.perform(
+                        get("/api/modules/module_materials/query/materials.list")
+                )
+                .andExpect(status().isOk())
+                .andReturn();
+        String itemId = java.util.stream.StreamSupport.stream(
+                        objectMapper.readTree(materials.getResponse().getContentAsString())
+                                .path("items")
+                                .spliterator(),
+                        false
+                )
+                .filter(node -> "integration-material.md".equals(node.path("fileName").asText()))
+                .findFirst()
+                .map(node -> node.path("id").asText())
+                .orElse("");
+        assertThat(itemId).isNotBlank();
+        mockMvc.perform(post("/api/modules/module_materials/actions/materials.trash")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "confirmed", true,
+                                "arguments", Map.of("id", itemId)
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("COMPLETED"));
+    }
+
+    @Test
     void moduleSummaryRequiresExplicitLocalActionHeader() throws Exception {
         mockMvc.perform(post("/api/modules/module_materials/summary")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -820,6 +933,26 @@ class OrderlyIntegrationTest {
         List<Long> sequences = journal.snapshot().stream().map(event -> event.seq()).toList();
         assertThat(sequences).isSorted();
         assertThat(sequences).doesNotHaveDuplicates();
+    }
+
+    private int moduleMaterialCount() {
+        return (int) runtime.readItems("module_materials_items").stream()
+                .filter(item -> "ACTIVE".equals(item.get("status")))
+                .count();
+    }
+
+    private MockMultipartFile moduleUploadRequest(String uploadPath, String contentType)
+            throws Exception {
+        return new MockMultipartFile(
+                "request",
+                "",
+                MediaType.APPLICATION_JSON_VALUE,
+                objectMapper.writeValueAsBytes(Map.of(
+                        "uploadPath", uploadPath,
+                        "contentType", contentType,
+                        "confirmed", true
+                ))
+        );
     }
 
     private void clearCalendarSpaces() {
