@@ -345,7 +345,7 @@ context.sidebarNotice.show({
 ```
 
 点击正文进入模块主界面；按钮区域不会触发跳转。`mode: "persistent"` 表示保持到用户
-关闭或模块撤销，`mode: "transient"` 使用模块提供的 `durationMs`。多个通知可以并存，
+关闭或模块撤销，`mode: "transient"` 使用模块提供的 `durationMs`（允许 300 毫秒至 24 小时，超出范围由框架夹取）。多个通知可以并存，
 后创建的通知层级更高。按钮仍在当前模块上下文中调用 Query/Action，不能访问其他模块。
 
 ## 8. 构建与启动

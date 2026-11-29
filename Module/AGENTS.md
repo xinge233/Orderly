@@ -347,7 +347,7 @@ export default async function mount(root, context) {
   `renderBody(root)` 使用 DOM 构建，点击正文进入对应模块；可选按钮由模块自行提供，
   但仍通过本模块的 Query/Action 上下文执行，并继续遵守风险确认、快照、审计和回滚。
 - 通知尺寸由模块提出，框架只做视口夹取；短期通知设置 `mode: "transient"` 与
-  `durationMs`，长期通知使用 `mode: "persistent"`。多个通知可以并存，后来者层级更高，
+  `durationMs`（允许 300 毫秒至 24 小时），长期通知使用 `mode: "persistent"`。多个通知可以并存，后来者层级更高，
   框架可限制数量和单条尺寸。通知 CSS 必须使用主题变量，并遵守三档动效设置。
 - 不得在 `app/frontend/src/app.js` 等框架文件中增加固定视图映射。
 - 模块视图 root 已位于宿主主内容容器内。桌面主网格只预留 72px 侧栏轨道；展开后的
