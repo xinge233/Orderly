@@ -69,6 +69,16 @@ public class CodegenService {
             MODULE_RESOURCE_ROOT + "orderly-ui/module.js",
             MODULE_RESOURCE_ROOT + "orderly-ui/module.css"
     );
+    private static final String MODULE_CSS_PATH = MODULE_RESOURCE_ROOT + "orderly-ui/module.css";
+    private static final List<String> MODULE_SHELL_LAYOUT_MARKERS = List.of(
+            "--sidebar-width",
+            "--sidebar-expanded-width",
+            ".app-shell",
+            ".app-main",
+            ".sidebar",
+            "#sidebar",
+            "#main-content"
+    );
     private static final TypeReference<List<CodegenVersion>> VERSION_LIST =
             new TypeReference<>() {
             };
@@ -215,6 +225,7 @@ public class CodegenService {
             if (content == null) {
                 throw invalidProposal("文件步骤缺少文本内容：" + path);
             }
+            validateGeneratedModuleContent(mode, path, content);
             long bytes = content.getBytes(StandardCharsets.UTF_8).length;
             if (bytes > MAX_STEP_BYTES) {
                 throw invalidProposal("单个生成文件超过 400 KiB：" + path);
@@ -1369,6 +1380,9 @@ public class CodegenService {
         if (root.path("icons").isObject()) {
             normalized.put("icons", root.path("icons").deepCopy());
         }
+        if (root.path("assets").isObject()) {
+            normalized.put("assets", root.path("assets").deepCopy());
+        }
         normalized.put("script", script);
         normalized.put("style", style);
         return mapper.writerWithDefaultPrettyPrinter().writeValueAsString(normalized)
@@ -2023,6 +2037,19 @@ public class CodegenService {
             }
         }
         return path;
+    }
+
+    private void validateGeneratedModuleContent(String mode, String path, String content) {
+        if (!"module".equals(mode) || !MODULE_CSS_PATH.equals(path)) {
+            return;
+        }
+        for (String marker : MODULE_SHELL_LAYOUT_MARKERS) {
+            if (content.contains(marker)) {
+                throw invalidProposal(
+                        "生成模块 CSS 不得依赖宿主侧栏或应用壳布局：" + marker
+                );
+            }
+        }
     }
 
     private String boundedTitle(String value, String fallback) {

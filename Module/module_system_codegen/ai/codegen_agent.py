@@ -147,6 +147,12 @@ summary 和每个步骤的 title 必须使用简体中文；路径、代码、�
 - pom.xml 必须使用仓库父工程、依赖 com.orderly:orderly-kernel、版本
   ${project.version}，并让 artifactId 等于 moduleId。
 - UI CSS 必须使用语义变量，不得包含原始颜色字面量或固定动效时长。
+- 模块 root 已位于宿主 #main-content 内，外层侧栏、主内容宽度和页面留白均由框架负责。
+- 宿主主内容的真实左边界是 72px 侧栏轨道；展开侧栏的 272px 是覆盖层，不改变主内容网格，
+  不得作为模块的永久布局边界。
+- 模块 CSS 不得读取或写入 --sidebar-width、--sidebar-expanded-width，不得选择
+  .app-shell、.app-main、.sidebar、#sidebar 或 #main-content，也不得为侧栏预留固定左列。
+- 模块根容器应使用父容器可用宽度；内部多栏布局必须基于自身内容与响应式断点，不得复刻应用壳。
 - 如果请求需要修改框架行为或申请额外权限，不得写入模块，并在 summary 中说明该限制。
 """.strip()
         )

@@ -102,6 +102,28 @@ def test_prompts_use_packaged_maven_resource_paths():
     assert "themes/..." in framework_motion_prompt
 
 
+def test_module_prompt_treats_sidebar_as_overlay_outside_module_layout():
+    agent = load_agent()
+    module_prompt = agent._system_prompt(
+        mode="module",
+        target_module="",
+        motion_target="",
+        theme_id="paper",
+    )
+
+    assert "模块 root 已位于宿主 #main-content 内" in module_prompt
+    assert "真实左边界是 72px 侧栏轨道" in module_prompt
+    assert "展开侧栏的 272px 是覆盖层" in module_prompt
+    assert "--sidebar-width" in module_prompt
+    assert "--sidebar-expanded-width" in module_prompt
+    assert ".app-shell" in module_prompt
+    assert ".app-main" in module_prompt
+    assert ".sidebar" in module_prompt
+    assert "#sidebar" in module_prompt
+    assert "#main-content" in module_prompt
+    assert "不得为侧栏预留固定左列" in module_prompt
+
+
 def test_normalizes_motion_nodes_and_annotations_with_bounds():
     agent = load_agent()
     nodes = agent._motion_nodes([

@@ -1,7 +1,8 @@
 # Module/AGENTS.md
 
 本文件是归序 Orderly 所有业务模块开发者必须遵守的模块技术规范，覆盖模块结构、
-契约、数据、执行、回滚、界面、生命周期与验收。它不是角色卡，不替代仓库根
+契约、数据、执行、回滚、界面、生命周期与验收，并在附录提供可直接复制的工程骨架、
+清单与通知示例、验证命令和常见失败原因。它不是角色卡，不替代仓库根
 `AGENTS.md`、`contracts/module.schema.json`、`contracts/module-ui.schema.json`
 或当前主代理或 PM 签发的任务卡。
 
@@ -34,9 +35,9 @@
 | 当前实现是否真的具备某项行为 | 当前源码、测试、构建产物和实际运行证据 |
 | 协作、验收与返工流程 | `docs/agents/collaboration-workflow.md` |
 
-`contracts/` 是工具、计划和接口的唯一机器可校验真相源。模块代码、README、前端或
-本文件都不得维护与之冲突的第二套工具定义。`Module/README.md` 提供操作说明，不
-高于 schema；架构基线是阶段投影，不替代原始产品事实。
+`contracts/` 是工具、计划和接口的唯一机器可校验真相源。模块代码、前端或本文件
+都不得维护与之冲突的第二套工具定义。本文件同时是模块的技术规范与操作指南，
+不高于 schema；架构基线是阶段投影，不替代原始产品事实。
 
 ### 1.3 冲突处理
 
@@ -320,6 +321,8 @@ export default async function mount(root, context) {
     // context.query(...): 通用只读查询
     // context.element / context.icon: 主题一致的元素与内置图标
     // context.moduleIcon(...): 清单 icons 声明的模块本地图标元素
+    // context.moduleAssetUrl(...): 清单 assets 声明的本地图片 URL
+    // context.sidebarNotice.show(...): 主动显示锚定到本模块侧栏行的运行时通知
     // context.fileRoots: 宿主本地文件根授权与短时读取令牌入口
     // context.toast / context.fillCommand / context.openAiWithText / context.formatDate:
     //   宿主交互辅助能力
@@ -338,7 +341,20 @@ export default async function mount(root, context) {
 - 模块专属单色 SVG/PNG 图标必须位于 `orderly-ui/icons/`，通过 `icons` 映射登记，
   单个图标不超过 256 KiB；`view.icon` 与 `card.icon` 先查模块映射，再回退框架内置
   图标。宿主只发布清单登记的资源，不得扫描整个 `orderly-ui/` 目录。
+- 通知图片必须位于 `orderly-ui/assets/`，通过 `assets` 映射登记；首版只允许 PNG 和
+  JPEG，单个图片不超过 8 MiB。图片 URL 只能通过 `context.moduleAssetUrl(assetId)` 获取，
+  不得使用远端 URL、数据 URI 或未登记路径。
+- `context.sidebarNotice.show({...})` 只能由已经加载过的模块调用。通知正文由
+  `renderBody(root)` 使用 DOM 构建，点击正文进入对应模块；可选按钮由模块自行提供，
+  但仍通过本模块的 Query/Action 上下文执行，并继续遵守风险确认、快照、审计和回滚。
+- 通知尺寸由模块提出，框架只做视口夹取；短期通知设置 `mode: "transient"` 与
+  `durationMs`（允许 300 毫秒至 24 小时），长期通知使用 `mode: "persistent"`。多个通知可以并存，后来者层级更高，
+  框架可限制数量和单条尺寸。通知 CSS 必须使用主题变量，并遵守三档动效设置。
 - 不得在 `app/frontend/src/app.js` 等框架文件中增加固定视图映射。
+- 模块视图 root 已位于宿主主内容容器内。桌面主网格只预留 72px 侧栏轨道；展开后的
+  272px 侧栏是覆盖层，不改变主内容几何。模块不得读取 `--sidebar-width`、
+  `--sidebar-expanded-width`，不得选择 `.app-shell`、`.app-main`、`.sidebar`、
+  `#sidebar`、`#main-content`，也不得为侧栏预留固定左列。
 - UI 清单无效、资源缺失、加载失败或 Query 失败只影响该模块局部，不得拖垮框架、
   侧边栏或其他模块。
 
@@ -408,3 +424,131 @@ export default async function mount(root, context) {
 验证命令和结果必须来自实际执行。构建、测试、启动、HTTP 烟测或环境检查未运行时，
 必须标为“未验证”，不得用设计意图或历史结果代替当前证据。测试不得通过删除、跳过、
 弱化断言或吞掉异常来制造通过结果。
+
+## 11. 附录：工程骨架与可操作示例
+
+### 11.1 目录骨架
+
+```text
+Module/
+└─ module_example/
+   ├─ pom.xml
+   └─ src/main/
+      ├─ java/com/orderly/module/example/ExampleModule.java
+      └─ resources/
+         ├─ META-INF/services/com.orderly.kernel.OrderlyModule
+         ├─ orderly-modules/example.json
+         ├─ orderly-data/module_example.json
+         └─ orderly-ui/
+            ├─ module.json
+            ├─ module.js
+            ├─ module.css
+            ├─ icons/example.svg
+            └─ assets/example.png
+```
+
+可直接复制的起点：`module_calendar`（只读查询、可撤销写操作和计划规则）、
+`module_fs`（授权文件根、内容读取、可回滚写入与回收站）、`module_materials`
+（资料导入、检索、回收站与恢复）。
+
+`pom.xml` 继承仓库父 POM 并依赖 `orderly-kernel`：
+
+```xml
+<parent>
+    <groupId>com.orderly</groupId>
+    <artifactId>orderly-parent</artifactId>
+    <version>0.1.0</version>
+    <relativePath>../../pom.xml</relativePath>
+</parent>
+<artifactId>module-example</artifactId>
+<dependencies>
+    <dependency>
+        <groupId>com.orderly</groupId>
+        <artifactId>orderly-kernel</artifactId>
+        <version>${project.version}</version>
+    </dependency>
+</dependencies>
+```
+
+SPI 文件内容为实现类全限定名，例如 `com.orderly.module.example.ExampleModule`。
+
+### 11.2 UI 清单与图标示例
+
+`module.json` 完整示例另见 `contracts/samples/valid/module-ui.json`：
+
+```json
+{
+  "version": 1,
+  "view": { "id": "example", "caption": "示例模块", "icon": "modules" },
+  "card": {
+    "title": "示例模块",
+    "description": "模块自有摘要。",
+    "badge": "模块数据",
+    "icon": "modules",
+    "queryId": "example.list",
+    "countKey": "count",
+    "unit": "项"
+  },
+  "examples": [{ "label": "读取示例", "text": "读取示例" }],
+  "script": "module.js",
+  "style": "module.css",
+  "icons": { "materials": "icons/materials.svg" }
+}
+```
+
+框架内置 `file`、`check`、`calendar`、`spark`、`route`、`modules` 等通用图标可直接引用，
+不必复制进模块。`card.queryId` 应指向无必填参数查询或能返回计数结果的查询。
+
+### 11.3 侧栏通知示例
+
+```js
+context.sidebarNotice.show({
+    key: "refresh-result",
+    title: "资料已刷新",
+    mode: "transient",
+    durationMs: 5000,
+    width: 380,
+    height: 260,
+    renderBody(root) {
+        const heading = context.element("strong", "", "已读取最新本地资料");
+        const image = context.element("img", "my-notice-image");
+        image.src = context.moduleAssetUrl("hero");
+        image.alt = "资料预览";
+        root.append(heading, image);
+    },
+    actions: [{
+        id: "refresh",
+        label: "再次刷新",
+        closeOnSelect: true,
+        async onSelect() {
+            await context.query("example.list");
+        }
+    }]
+});
+```
+
+### 11.4 构建、验证与排查
+
+构建、启动、并发、离线和后台队列的命令统一见根 `README.md`；模块相关最小命令：
+
+```powershell
+.\启动归序.cmd
+.\scripts\build.ps1 -ModulesOnly -ModuleName module_example -SkipKernelInstall
+.\scripts\gate.ps1
+.\scripts\modularity.ps1
+.\scripts\test-build-parallel.ps1
+node scripts/validate-study-data.mjs
+.\scripts\smoke.ps1 -BaseUrl http://127.0.0.1:18082
+```
+
+常见失败原因：
+
+- 目录不以 `module_` 开头：构建不会扫描它。
+- `pom.xml` 缺失或构建出多个 JAR：构建失败。
+- SPI 文件路径或类名错误：宿主找不到执行器。
+- `moduleId()` 与契约 `moduleId` 不一致：宿主拒绝契约与执行器集合不一致。
+- 两个模块声明相同 ID：宿主拒绝重复模块、动作、查询或计划规则。
+- UI 三件资源缺失：构建失败；清单资源名或视图 ID 非法：前端拒绝该模块 UI。
+- 模块 CSS 使用硬编码颜色：门禁失败。
+- 把手工放入 `target/orderly-modules/` 的 JAR 当作长期模块来源：启动发布会覆盖它。
+

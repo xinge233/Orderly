@@ -141,6 +141,7 @@ test("module_materials exposes guarded import, open, batch trash and cleanup pat
     assert.match(source, /autoSummarizeAll/);
     assert.match(source, /summaries: MATERIAL_SUMMARY_CACHE/);
     assert.match(source, /context\.summarizeModuleData\(/);
+    assert.match(source, /forceRegenerate: manual && current\?\.status === "ready"/);
     assert.match(source, /context\.saveSettings\(/);
     assert.match(source, /new AbortController\(\)/);
     assert.match(source, /uploadController\?\.abort\(\)/);

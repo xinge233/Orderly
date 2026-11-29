@@ -62,9 +62,15 @@ public class ContractCatalog implements AutoCloseable {
     private static final Pattern UI_ICON_ASSET = Pattern.compile(
             "^icons/[a-z0-9][a-z0-9._-]{0,63}\\.(?:svg|png)$"
     );
+    private static final Pattern UI_ASSET_ID = Pattern.compile("^[a-z][a-z0-9-]{0,63}$");
+    private static final Pattern UI_IMAGE_ASSET = Pattern.compile(
+            "^assets/[a-z0-9][a-z0-9._-]{0,63}\\.(?:png|jpe?g)$"
+    );
     private static final long MAX_UI_ASSET_BYTES = 2L * 1024L * 1024L;
     private static final long MAX_UI_ICON_BYTES = 256L * 1024L;
+    private static final long MAX_UI_IMAGE_BYTES = 8L * 1024L * 1024L;
     private static final int MAX_UI_ICONS = 64;
+    private static final int MAX_UI_IMAGES = 64;
 
     private volatile List<ModuleContract> modules;
     private volatile Map<String, ModuleContract> modulesById;
@@ -503,7 +509,9 @@ public class ContractCatalog implements AutoCloseable {
             }
             long limit = assetName.startsWith("icons/")
                     ? MAX_UI_ICON_BYTES
-                    : MAX_UI_ASSET_BYTES;
+                    : assetName.startsWith("assets/")
+                            ? MAX_UI_IMAGE_BYTES
+                            : MAX_UI_ASSET_BYTES;
             if (entry.getSize() > limit) {
                 throw new IllegalStateException("模块 UI 资源超过大小上限：" + moduleId + "/" + assetName);
             }
@@ -578,6 +586,39 @@ public class ContractCatalog implements AutoCloseable {
                     }
                     if (iconEntry.getSize() > MAX_UI_ICON_BYTES) {
                         throw new IllegalStateException("模块 UI 图标资源超过大小上限：" + moduleId + "/" + asset);
+                    }
+                });
+            }
+            JsonNode images = manifest.path("assets");
+            if (!images.isMissingNode() && !images.isNull()) {
+                if (!images.isObject()) {
+                    throw new IllegalStateException("模块 UI assets 必须是对象：" + moduleId);
+                }
+                if (images.size() > MAX_UI_IMAGES) {
+                    throw new IllegalStateException("模块 UI assets 数量超过上限：" + moduleId);
+                }
+                images.fields().forEachRemaining(entry -> {
+                    if (!UI_ASSET_ID.matcher(entry.getKey()).matches()) {
+                        throw new IllegalStateException("模块 UI 图片资源 ID 非法：" + entry.getKey());
+                    }
+                    String asset = entry.getValue().isTextual()
+                            ? entry.getValue().asText()
+                            : "";
+                    if (!UI_IMAGE_ASSET.matcher(asset).matches()) {
+                        throw new IllegalStateException("模块 UI 图片资源路径非法：" + asset);
+                    }
+                    String contentType = asset.endsWith(".png")
+                            ? "image/png"
+                            : "image/jpeg";
+                    registerUiAsset(assets, asset, contentType, moduleId);
+                    JarEntry imageEntry = jar.getJarEntry(UI_PREFIX + asset);
+                    if (imageEntry == null || imageEntry.isDirectory()) {
+                        throw new IllegalStateException("模块 UI 图片资源不存在：" + moduleId + "/" + asset);
+                    }
+                    if (imageEntry.getSize() > MAX_UI_IMAGE_BYTES) {
+                        throw new IllegalStateException(
+                                "模块 UI 图片资源超过大小上限：" + moduleId + "/" + asset
+                        );
                     }
                 });
             }

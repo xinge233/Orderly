@@ -78,7 +78,8 @@ export function materialDialogBlocksDrop(root) {
 }
 
 /**
- * 资料摘要只保存在当前页面会话内，跨模块视图重挂载复用，刷新页面后重新生成。
+ * 页面会话保存最近的摘要状态供即时渲染；宿主还对已通过安全检查的成功摘要按内容指纹
+ * 和模型配置做进程内复用，因此刷新页面后通常无需再次调用模型。
  * 该缓存不写入 localStorage、模块设置、审计或执行记录。
  */
 export const MATERIAL_SUMMARY_CACHE = new Map();
@@ -1256,7 +1257,9 @@ export default async function mount(root, context) {
         });
         renderView();
         try {
-            const result = await context.summarizeModuleData(item.storagePath);
+            const result = await context.summarizeModuleData(item.storagePath, {
+                forceRegenerate: manual && current?.status === "ready"
+            });
             const text = String(result?.summary ?? "").trim();
             if (!text) {
                 throw new Error("模型没有返回可用摘要");

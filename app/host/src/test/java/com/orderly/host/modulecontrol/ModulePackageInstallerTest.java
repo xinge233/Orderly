@@ -240,6 +240,63 @@ class ModulePackageInstallerTest {
     }
 
     @Test
+    void acceptsDeclaredModuleLocalImageAsset() throws Exception {
+        ModulePackageInstaller installer = newInstaller();
+        Map<String, String> entries = moduleEntries(
+                "module_todo",
+                contract("module_todo", false)
+        );
+        entries.put(
+                "module_todo/src/main/resources/orderly-ui/module.json",
+                """
+                {"version":1,"view":{"id":"todo","caption":"待办","icon":"modules"},"assets":{"hero":"assets/hero.png"},"examples":[],"script":"module.js","style":"module.css"}
+                """
+        );
+        entries.put(
+                "module_todo/src/main/resources/orderly-ui/assets/hero.png",
+                "test-image-bytes"
+        );
+        byte[] archive = archive(entries);
+
+        Path staged = installer.stage(
+                archive,
+                "module_todo",
+                sha256(archive),
+                archive.length,
+                tempDirectory.resolve("image-valid")
+        );
+
+        assertThat(staged.resolve("src/main/resources/orderly-ui/assets/hero.png"))
+                .isRegularFile();
+    }
+
+    @Test
+    void rejectsDeclaredModuleImageWithoutAssetFile() throws Exception {
+        ModulePackageInstaller installer = newInstaller();
+        Map<String, String> entries = moduleEntries(
+                "module_todo",
+                contract("module_todo", false)
+        );
+        entries.put(
+                "module_todo/src/main/resources/orderly-ui/module.json",
+                """
+                {"version":1,"view":{"id":"todo","caption":"待办","icon":"modules"},"assets":{"hero":"assets/hero.png"},"examples":[],"script":"module.js","style":"module.css"}
+                """
+        );
+        byte[] archive = archive(entries);
+
+        assertThatThrownBy(() -> installer.stage(
+                archive,
+                "module_todo",
+                sha256(archive),
+                archive.length,
+                tempDirectory.resolve("image-missing")
+        ))
+                .isInstanceOf(ModulePackageException.class)
+                .hasMessageContaining("hero.png");
+    }
+
+    @Test
     void rejectsDeclaredModuleIconWithoutAssetFile() throws Exception {
         ModulePackageInstaller installer = newInstaller();
         Map<String, String> entries = moduleEntries(

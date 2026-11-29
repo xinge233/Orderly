@@ -17,7 +17,8 @@ test("layout tokens keep typography, content width and remove the legacy topbar"
     assert.doesNotMatch(html, /id="breadcrumb"/);
     assert.doesNotMatch(`${tokens}\n${appCss}`, /--topbar-height/);
     assert.doesNotMatch(appCss, /\.topbar\b|\.breadcrumb\b/);
-    assert.match(tokens, /--content-max:\s*1520px;/);
+    assert.match(appCss, /html\s*\{[\s\S]*?scrollbar-gutter:\s*stable;/);
+    assert.match(tokens, /--content-max:\s*1760px;/);
     assert.match(tokens, /--font-size-caption:\s*0\.75rem;/);
     assert.match(tokens, /--font-size-small:\s*0\.8125rem;/);
     assert.match(tokens, /--font-size-body:\s*0\.875rem;/);
@@ -230,6 +231,9 @@ test("view navigation focuses bounded headings without framing the main canvas",
     );
 
     assert.match(navigate, /async function navigate\(view, \{ focusView = false \} = \{\}\)/);
+    assert.match(navigate, /const isCurrent = navigationSequencer\.begin\(\)/);
+    assert.match(navigate, /await mountModule\(selectedModule, isCurrent\)/);
+    assert.match(navigate, /if \(!isCurrent\(\)\) return;\s*main\.dataset\.motionState = "view-change";/);
     assert.match(navigate, /if \(focusView\) \{\s*focusViewHeading\(\);/);
     assert.doesNotMatch(navigate, /main\.focus\(/);
     assert.match(focusHeading, /main\.querySelector\("h1, h2, \[role='heading'\]"\)/);
@@ -309,4 +313,20 @@ test("sidebar exposes a confirmed global host exit action", async () => {
         appCss,
         /\.exit-trigger:hover\s*\{[\s\S]*?var\(--color-danger-soft\)/
     );
+});
+test("module mounting keeps the loading view until its resources are ready", async () => {
+    const app = await read("../src/app.js");
+    const mount = app.slice(
+        app.indexOf("async function mountModule"),
+        app.indexOf("function loadModuleStyle")
+    );
+    const styleLoad = mount.indexOf("await loadModuleStyle(module, styleUrl);");
+    const scriptImport = mount.indexOf("const moduleScript = await import(scriptUrl);");
+    const viewSwap = mount.indexOf("main.replaceChildren(view);");
+
+    assert.ok(styleLoad >= 0);
+    assert.ok(scriptImport > styleLoad);
+    assert.ok(viewSwap > scriptImport);
+    assert.match(mount, /await loadModuleStyle\(module, styleUrl\);\s*if \(!isCurrent\(\)\) return;/);
+    assert.match(mount, /const moduleScript = await import\(scriptUrl\);\s*if \(!isCurrent\(\)\) return;/);
 });

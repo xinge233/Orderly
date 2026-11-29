@@ -13,7 +13,7 @@
     }
 
     html[data-theme="moss"] [data-motion-scope="main"][data-motion-state="view-change"] {
-        animation: orderly-view-enter var(--duration-normal) var(--ease-out) both;
+        animation: orderly-main-view-fade var(--duration-normal) var(--ease-out) both;
     }
 
     html[data-theme="moss"] [data-motion-scope="settings-dialog"][data-motion-state="open"] {
@@ -22,6 +22,12 @@
 
     html[data-theme="moss"] [data-motion-scope="feedback"][data-motion-state="running"] {
         animation: orderly-target-pulse var(--duration-slow) var(--ease-spring) infinite;
+    }
+
+    html[data-theme="moss"] [data-motion-scope="module-sidebar-notice"] {
+        transition:
+            opacity var(--duration-normal) var(--ease-out),
+            transform var(--duration-normal) var(--ease-out);
     }
 
     html[data-theme="moss"] [data-motion-scope="sidebar"] {
@@ -95,6 +101,15 @@
         transition:
             opacity var(--duration-fast) var(--ease-out),
             transform var(--duration-fast) var(--ease-out);
+    }
+
+    @keyframes orderly-main-view-fade {
+        from {
+            opacity: 0.94;
+        }
+        to {
+            opacity: 1;
+        }
     }
 
     @keyframes orderly-view-enter {

@@ -23,7 +23,7 @@
 | `ai/` | Python 3.14 + FastAPI AI 服务、提示词、模型接入、会话、Query 选择和评测；凭据不进入仓库 |
 | `themes/` | 目录主题包，只包含清单、语义变量、动效和登记资源 |
 | `scripts/` | 构建、启动、门禁、烟测、模块化和上下文工具 |
-| `docs/agents/` | 角色规则、架构基线、协作流程、模板和历史交接 |
+| `docs/agents/` | 架构基线、协作流程、发布手册、测试上下文和模板 |
 | `.codex/agents/` | 项目级 agent 与角色卡配置 |
 ## 业务模块
 
@@ -37,7 +37,7 @@
 
 模块入口通常从 `pom.xml`、`src/main/java/`、`src/main/resources/orderly-modules/`、`src/main/resources/orderly-ui/` 和模块测试开始定位。模块自有 Java 测试位于 `src/test/java`，模块自有 JavaScript 测试位于 `src/test/js/**/*.test.mjs`，由 Maven 或 `scripts/gate.ps1` 自动发现。
 
-`Module/AGENTS.md` 是模块目录级规范，定义自包含、Action 契约、默认 AI 可调用、结构化输出引用和禁止模块直接互调。
+`Module/AGENTS.md` 是模块目录级唯一规范，定义自包含、Action 契约、默认 AI 可调用、结构化输出引用和禁止模块直接互调，附录提供工程骨架、清单与通知示例、验证命令和常见失败原因。
 
 ## 应用入口
 
@@ -78,7 +78,6 @@
 | `contracts/codegen-generate-request.schema.json` | 生成器模块/动效请求、目标与挂点范围 |
 | `contracts/ai-service-decision.schema.json` | Python 到 Java 的受控决策响应 |
 | `contracts/module.schema.json`、`module-ui.schema.json`、`module-catalog.schema.json`、`module-removal.schema.json`、`module-ai-risk-level.schema.json` | 模块 JAR、模块 UI、GitHub 分发、删除生命周期与模块级 Action AI 风险上限契约 |
-| `contracts/module-upload.schema.json` | 两阶段资料上传的宿主暂存、取消清理与安全响应 |
 | `contracts/theme.schema.json` | 宿主主题加载与主题样例 |
 | `contracts/runtime-release.schema.json`、`full-release.schema.json` | 轻量运行包与 Windows 完整版的清单、工件和启动路径 |
 | `contracts/study-data.schema.json` | 学习数据校验脚本与模块数据 |
@@ -98,8 +97,7 @@
 | 测试新增、删除或验收 | `AGENTS.md`、`docs/agents/testing/README.md`、目标测试源码、当前月测试记录、相关构建或门禁脚本 |
 | 构建或启动问题 | `README.md`、`启动归序.cmd`、`scripts/build-plan.ps1`、`build.ps1`、`build-module-background.ps1`、`watch-module-downloads.ps1`、`start.ps1`、`target/background/` 与 `target/build-parallel-*` 中的目标日志行段 |
 | 发布包问题 | 先读 `docs/agents/release-runbook.md`；完整版读 `package-full.ps1`、`verify-full.ps1`、`verify-full-release-pair.ps1`；轻量运行包读 `package-runtime.ps1`、`verify-runtime.ps1`；离线源码包读 `package-offline.ps1`、`verify-offline.ps1`；同时读取对应契约和目标日志行段 |
-| 历史决策追溯 | `docs/agents/` 中相关交接文档的指定章节，按需读取 |
-历史交接文档只用于追溯事实、验证证据和已知风险，不单独构成实施授权。
+| 历史决策追溯 | 通过 Git 提交历史与提交信息追溯；仓库不保存历史交接文档 |
 ## 上下文工具
 | 目的 | 命令 |
 |---|---|
@@ -155,3 +153,7 @@
 | 新增生成目录或二进制资产 | 更新忽略目录与二进制资产表 |
 | 验证命令或测试资产变化 | 更新验证命令表；AI 新增、重命名或删除测试时更新 `docs/agents/testing/records/YYYY-MM.md`，人类完整测试资料由人类按需维护 |
 维护本文件时只写导航事实，不复制源码、完整规则、日志、交接正文或产品策划全文。
+
+## 文档去重原则
+
+每条规则只在一个文件承载正文，其他文件用指针引用：`AGENTS.md` 只保留长期约束、用户明确指令和角色路由；架构与界面细节在 `docs/agents/architecture-baseline.md`；模块规范与示例在 `Module/AGENTS.md`；主题规范在 `themes/README.md`；协作与发布流程分别在 `docs/agents/collaboration-workflow.md` 和 `docs/agents/release-runbook.md`。新增文档前先确认是否已有承载文件；不再新增历史交接、会话快照或第二份索引类文档。

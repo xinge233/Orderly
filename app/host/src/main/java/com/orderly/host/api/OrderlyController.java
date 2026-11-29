@@ -397,7 +397,11 @@ public class OrderlyController {
                     "资料摘要请求必须包含 storagePath 与有效的 X-Orderly-Action 请求头"
             );
         }
-        return moduleSummary.summarize(moduleId, request.storagePath());
+        return moduleSummary.summarize(
+                moduleId,
+                request.storagePath(),
+                request.forceRegenerate()
+        );
     }
 
     /** 列出宿主内部的显式文件根授权，不返回绝对路径。 */
@@ -1096,8 +1100,8 @@ public class OrderlyController {
     public record ModuleUploadCleanupRequest(String uploadPath) {
     }
 
-    /** 模块资料摘要请求只携带模块工作区相对路径。 */
-    public record ModuleSummaryRequest(String storagePath) {
+    /** 模块资料摘要请求只携带相对路径和是否绕过已有结果的明确意图。 */
+    public record ModuleSummaryRequest(String storagePath, boolean forceRegenerate) {
     }
 
     public record FileRootRequest(

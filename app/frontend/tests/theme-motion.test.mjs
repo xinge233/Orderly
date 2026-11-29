@@ -206,6 +206,37 @@ test("each directory theme owns layered tokens and motion CSS", async () => {
     }
 });
 
+test("main view-change fades without moving the whole page", async () => {
+    const themes = [
+        ["moss", "orderly-main-view-fade"],
+        ["paper", "orderly-main-view-fade"],
+        ["night", "orderly-main-view-fade"],
+        ["study", "study-main-view-fade"]
+    ];
+
+    for (const [id, keyframe] of themes) {
+        const motion = await read(`../../../themes/${id}/motion.css`);
+        const rule = new RegExp(
+            `html\\[data-theme="${id}"\\] \\[data-motion-scope="main"\\]` +
+            `\\[data-motion-state="view-change"\\] \\{\\s*` +
+            `animation:\\s*${keyframe} var\\(--duration-normal\\) var\\(--ease-out\\) both;\\s*\\}`
+        );
+        const fade = new RegExp(
+            `@keyframes ${keyframe}\\s*\\{\\s*` +
+            `from\\s*\\{\\s*opacity:\\s*0\\.94;\\s*\\}\\s*` +
+            `to\\s*\\{\\s*opacity:\\s*1;\\s*\\}\\s*\\}`
+        );
+
+        assert.match(motion, rule, `${id} 主内容切换应使用专用淡入动效`);
+        assert.match(motion, fade, `${id} 主内容淡入不应包含位移`);
+        assert.doesNotMatch(
+            motion,
+            /\[data-motion-scope="main"\]\[data-motion-state="view-change"\]\s*\{[^}]*transform:/,
+            `${id} 主内容切换不得移动页面几何`
+        );
+    }
+});
+
 test("empty theme is a valid inherit-only package", async () => {
     const tokens = await read("../../../themes/empty/tokens.css");
     const motion = await read("../../../themes/empty/motion.css");
@@ -323,7 +354,7 @@ test("sidebar refinement uses semantic sizes and never animates geometry or type
     assert.match(tokens, /--sidebar-expanded-width:\s*272px;/);
     assert.match(tokens, /--sidebar-row-height:\s*48px;/);
     assert.match(tokens, /--sidebar-icon-size:\s*40px;/);
-    assert.match(tokens, /--content-max:\s*1520px;/);
+    assert.match(tokens, /--content-max:\s*1760px;/);
     assert.match(tokens, /--duration-sidebar:\s*200ms;/);
     assert.match(
         tokens,
