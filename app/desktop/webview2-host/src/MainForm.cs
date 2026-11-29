@@ -403,7 +403,7 @@ namespace Orderly.Desktop
             ))
             {
                 return "日程提醒 · " + parsed.ToLocalTime().ToString(
-                    "yyyy-MM-dd HH:mm",
+                    "yyyy-MM-dd HH:mm:ss",
                     CultureInfo.CurrentCulture
                 );
             }

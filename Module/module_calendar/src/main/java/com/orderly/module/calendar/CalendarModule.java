@@ -17,7 +17,9 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoField;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -55,8 +57,18 @@ public final class CalendarModule implements OrderlyModule {
     private static final Pattern SAFE_UPLOAD = Pattern.compile(
             "uploads/[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
     );
-    private static final DateTimeFormatter LOCAL_INPUT =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+    /**
+     * 兼容旧版本地输入，并接受秒和最多九位小数秒；ISO-8601 的 T 格式由 ISO_LOCAL_DATE_TIME 处理。
+     */
+    private static final DateTimeFormatter LOCAL_INPUT = new DateTimeFormatterBuilder()
+            .appendPattern("yyyy-MM-dd HH:mm")
+            .optionalStart()
+            .appendPattern(":ss")
+            .optionalStart()
+            .appendFraction(ChronoField.NANO_OF_SECOND, 0, 9, true)
+            .optionalEnd()
+            .optionalEnd()
+            .toFormatter();
     private static final int DEFAULT_REMINDER_MINUTES = 10;
     private static final int MAX_REMINDER_MINUTES = 10_080;
 
@@ -980,8 +992,9 @@ public final class CalendarModule implements OrderlyModule {
     /**
      * 将调用参数中的时间统一为带系统时区偏移的 ISO-8601 字符串。
      *
-     * <p>接受带偏移 ISO-8601、本地 ISO-8601 和 {@code yyyy-MM-dd HH:mm}；本地时间使用宿主
-     * JVM 系统时区补全偏移。空值与所有不支持格式均被拒绝。</p>
+     * <p>接受带偏移 ISO-8601、本地 ISO-8601 和 {@code yyyy-MM-dd HH:mm[:ss[.fff]]}；
+     * 本地时间使用宿主 JVM 系统时区补全偏移。秒和可选小数秒不会在规范化时丢失。
+     * 空值与所有不支持格式均被拒绝。</p>
      */
     private String normalizeDateTime(String value) {
         String input = value == null ? "" : value.trim();
@@ -1004,7 +1017,7 @@ public final class CalendarModule implements OrderlyModule {
                 }
             }
             throw new IllegalArgumentException(
-                    "时间必须为带时区 ISO-8601、本地 ISO-8601 或 yyyy-MM-dd HH:mm：" + input
+                    "时间必须为带时区 ISO-8601、本地 ISO-8601 或 yyyy-MM-dd HH:mm[:ss[.fff]]：" + input
             );
         }
     }

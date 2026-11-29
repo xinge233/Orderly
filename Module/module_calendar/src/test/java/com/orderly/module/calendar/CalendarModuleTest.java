@@ -12,8 +12,10 @@ import com.orderly.kernel.TrashEntry;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Path;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -240,6 +242,33 @@ class CalendarModuleTest {
         ), runtime);
         assertThat(String.valueOf(nested(todo.output(), "item").get("dueAt")))
                 .startsWith("2026-12-05T09:15");
+    }
+
+    @Test
+    void preservesSecondAndMillisecondPrecisionWhenCalculatingReminders() {
+        module.initialize(runtime);
+        String localStart = OffsetDateTime.now()
+                .plusDays(2)
+                .withNano(456_000_000)
+                .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS"));
+
+        ModuleResult created = module.execute(invocation(
+                "calendar.event.create",
+                Map.of(
+                        "title", "秒级提醒日程",
+                        "startAt", localStart,
+                        "reminderEnabled", true,
+                        "reminderOffsetMinutes", 1
+                )
+        ), runtime);
+
+        String normalizedStart = String.valueOf(nested(created.output(), "event").get("startAt"));
+        Instant expected = OffsetDateTime.parse(normalizedStart).minusMinutes(1).toInstant();
+        assertThat(expected.toString()).contains(".456");
+        assertThat(runtime.reminders)
+                .singleElement()
+                .extracting(ModuleReminder::remindAt)
+                .isEqualTo(expected);
     }
 
     @Test

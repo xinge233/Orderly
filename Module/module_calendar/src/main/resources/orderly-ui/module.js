@@ -590,7 +590,7 @@ export default async function mount(root, context) {
         items.forEach((item) => {
             const row = make("button", `calendar-agenda-item is-${item.kind}`);
             row.type = "button";
-            const time = make("time", "calendar-agenda-time", formatTime(new Date(item.at)));
+            const time = make("time", "calendar-agenda-time", formatTime(new Date(item.at), hasSubMinutePrecision(item.at)));
             const copy = make("span", "calendar-agenda-copy");
             copy.append(
                 make("strong", "", item.data.title || (item.kind === "todo" ? "未命名待办" : "未命名日程")),
@@ -613,8 +613,8 @@ export default async function mount(root, context) {
     }
 
     function agendaEventMeta(event) {
-        const start = formatTime(new Date(event.startAt));
-        const end = showEndTime && event.endAt ? ` - ${formatTime(new Date(event.endAt))}` : "";
+        const start = formatTime(new Date(event.startAt), hasSubMinutePrecision(event.startAt));
+        const end = showEndTime && event.endAt ? ` - ${formatTime(new Date(event.endAt), hasSubMinutePrecision(event.endAt))}` : "";
         return `日程 · ${start}${end}`;
     }
 
@@ -664,7 +664,7 @@ export default async function mount(root, context) {
         todoDialog.dialog.dataset.id = todo?.id || "";
         todoDialog.heading.textContent = todo ? "编辑待办" : "新增待办";
         todoDialog.title.value = todo?.title || "";
-        todoDialog.dueAt.value = todo?.dueAt ? toDateTimeLocal(todo.dueAt) : "";
+        todoDialog.dueAt.value = todo?.dueAt ? toDateTimeLocal(todo.dueAt, true) : "";
         todoDialog.category.value = todo?.category || "";
         todoDialog.annotation.value = todo?.annotation || "";
         todoDialog.reminder.setValues(todo);
@@ -676,8 +676,8 @@ export default async function mount(root, context) {
         eventDialog.heading.textContent = event ? "编辑日程" : "新增日程";
         eventDialog.title.value = event?.title || "";
         eventDialog.title.disabled = Boolean(event);
-        eventDialog.startAt.value = event?.startAt ? toDateTimeLocal(event.startAt) : toDateTimeLocal(new Date());
-        eventDialog.endAt.value = event?.endAt ? toDateTimeLocal(event.endAt) : "";
+        eventDialog.startAt.value = event?.startAt ? toDateTimeLocal(event.startAt, true) : toDateTimeLocal(new Date());
+        eventDialog.endAt.value = event?.endAt ? toDateTimeLocal(event.endAt, true) : "";
         eventDialog.reminder.setValues(event);
         eventDialog.cancel.hidden = !event;
         eventDialog.dialog.showModal();
@@ -763,6 +763,7 @@ export default async function mount(root, context) {
         title.required = true;
         const dueAt = field("截止时间", "input").control;
         dueAt.type = "datetime-local";
+        dueAt.step = "1";
         const category = field("分类", "input").control;
         const annotation = field("批注", "textarea").control;
         annotation.maxLength = 500;
@@ -822,9 +823,11 @@ export default async function mount(root, context) {
         title.required = true;
         const startAt = field("开始时间", "input").control;
         startAt.type = "datetime-local";
+        startAt.step = "1";
         startAt.required = true;
         const endAt = field("结束时间", "input").control;
         endAt.type = "datetime-local";
+        endAt.step = "1";
         const reminder = createReminderControl();
         const footer = make("footer", "calendar-dialog-footer");
         const cancelEvent = make("button", "calendar-danger-button", "取消日程");
@@ -999,27 +1002,42 @@ export default async function mount(root, context) {
         context.toast(error?.message || "日历操作失败", { error: true });
     }
 
-    function formatTime(value, includeSeconds = false) {
+    function formatTime(value, includeSeconds = false, includeMilliseconds = false) {
         const date = value instanceof Date ? value : new Date(value);
         if (Number.isNaN(date.getTime())) {
             return "—";
         }
         const minutes = String(date.getMinutes()).padStart(2, "0");
         const seconds = String(date.getSeconds()).padStart(2, "0");
+        const fractional = includeMilliseconds && date.getMilliseconds() !== 0
+            ? `.${String(date.getMilliseconds()).padStart(3, "0")}`
+            : "";
         if (hourFormat === "12") {
             const suffix = date.getHours() >= 12 ? "下午" : "上午";
             const hour = date.getHours() % 12 || 12;
-            return `${suffix} ${hour}:${minutes}${includeSeconds ? `:${seconds}` : ""}`;
+            return `${suffix} ${hour}:${minutes}${includeSeconds ? `:${seconds}${fractional}` : ""}`;
         }
         return `${String(date.getHours()).padStart(2, "0")}:${minutes}`
-            + (includeSeconds ? `:${seconds}` : "");
+            + (includeSeconds ? `:${seconds}${fractional}` : "");
     }
 
-    function formatDateTime(value) {
+    function formatDateTime(value, includeSeconds = false) {
         const date = new Date(value);
-        return Number.isNaN(date.getTime())
-            ? "时间未设置"
-            : `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${formatTime(date)}`;
+        if (Number.isNaN(date.getTime())) {
+            return "时间未设置";
+        }
+        const includePrecision = includeSeconds || hasSubMinutePrecision(date);
+        return `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${formatTime(
+            date,
+            includePrecision,
+            date.getMilliseconds() !== 0
+        )}`;
+    }
+
+    function hasSubMinutePrecision(value) {
+        const date = value instanceof Date ? value : new Date(value);
+        return !Number.isNaN(date.getTime())
+            && (date.getSeconds() !== 0 || date.getMilliseconds() !== 0);
     }
 
     function fullDate(date) {
@@ -1030,13 +1048,13 @@ export default async function mount(root, context) {
         return `星期${"日一二三四五六"[date.getDay()]}`;
     }
 
-    function toDateTimeLocal(value) {
+    function toDateTimeLocal(value, includeSeconds = false) {
         const date = value instanceof Date ? value : new Date(value);
         if (Number.isNaN(date.getTime())) {
             return "";
         }
         const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
-        return local.toISOString().slice(0, 16);
+        return local.toISOString().slice(0, includeSeconds ? 19 : 16);
     }
 
     function dateKey(date) {
@@ -1131,7 +1149,7 @@ export default async function mount(root, context) {
 
     function reminderSummary(item) {
         return item?.reminderEnabled && item.remindAt
-            ? `提醒 ${formatDateTime(item.remindAt)}`
+            ? `提醒 ${formatDateTime(item.remindAt, true)}`
             : "";
     }
 

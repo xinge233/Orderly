@@ -63,6 +63,12 @@ test("module_calendar exposes reminder controls and contract fields", async () =
     assert.match(calendar, /createReminderControl\(\)/);
     assert.match(calendar, /reminderEnabled: reminder\.enabled\.checked/);
     assert.match(calendar, /reminderOffsetMinutes: Number\(reminder\.offset\.value\)/);
+    assert.match(calendar, /startAt\.step = "1"/);
+    assert.match(calendar, /endAt\.step = "1"/);
+    assert.match(calendar, /dueAt\.step = "1"/);
+    assert.match(calendar, /toISOString\(\)\.slice\(0, includeSeconds \? 19 : 16\)/);
+    assert.match(calendar, /formatDateTime\(item\.remindAt, true\)/);
+    assert.match(calendar, /includeMilliseconds/);
     assert.ok(moduleUi.settings.some((item) => item.key === "defaultReminderMinutes"));
 
     const eventCreate = contract.actions.find((item) => item.id === "calendar.event.create");

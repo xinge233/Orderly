@@ -120,6 +120,11 @@ namespace Orderly.Desktop
                 ScheduledNotificationPayload restored =
                     ScheduledNotificationPayload.Read(payloadPath);
                 Check(failures, restored.Title == payload.Title, "scheduled payload round trip");
+                Check(
+                    failures,
+                    restored.BuildMessage().Contains("10:00:00"),
+                    "scheduled payload preserves second precision"
+                );
 
                 string taskPath = Path.Combine(root, "reminder.task.xml");
                 WindowsScheduledNotificationService.WriteTaskXml(
