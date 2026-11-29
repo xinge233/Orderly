@@ -13,7 +13,7 @@
     }
 
     html[data-theme="study"] [data-motion-scope="main"][data-motion-state="view-change"] {
-        animation: study-view-enter var(--duration-normal) var(--ease-out) both;
+        animation: study-main-view-fade var(--duration-normal) var(--ease-out) both;
     }
 
     html[data-theme="study"] [data-motion-scope="settings-dialog"][data-motion-state="open"] {
@@ -101,6 +101,15 @@
         transition:
             opacity var(--duration-fast) var(--ease-out),
             transform var(--duration-fast) var(--ease-out);
+    }
+
+    @keyframes study-main-view-fade {
+        from {
+            opacity: 0.94;
+        }
+        to {
+            opacity: 1;
+        }
     }
 
     @keyframes study-view-enter {
