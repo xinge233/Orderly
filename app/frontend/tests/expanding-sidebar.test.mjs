@@ -316,6 +316,21 @@ test("desktop expansion uses one state timer and the confirmed hover delays", as
         "function scheduleDesktopSidebarTransition",
         "function clearDesktopSidebarTimer"
     );
+    const reconcile = between(
+        app,
+        "function reconcileDesktopSidebar",
+        "function collapseDesktopSidebarIfAllowed"
+    );
+    const collapseGuard = between(
+        app,
+        "function collapseDesktopSidebarIfAllowed",
+        "function reconcileDesktopSidebarForNoticeChange"
+    );
+    const noticeReconcile = between(
+        app,
+        "function reconcileDesktopSidebarForNoticeChange",
+        "function scheduleDesktopSidebarTransition"
+    );
 
     assert.match(app, /const SIDEBAR_POINTER_QUERY = "\(min-width: 821px\) and \(hover: hover\) and \(pointer: fine\)";/);
     assert.match(app, /const SIDEBAR_EXPAND_DELAY_MS = 40;/);
@@ -327,6 +342,11 @@ test("desktop expansion uses one state timer and the confirmed hover delays", as
         1
     );
     assert.match(app, /desktopSidebar\.expanded \? "expanded" : "collapsed"/);
+    assert.match(reconcile, /collapseDesktopSidebarIfAllowed/);
+    assert.match(collapseGuard, /desktopSidebarCollapseBlocked\(\)/);
+    assert.match(noticeReconcile, /!desktopSidebar\.active \|\| !desktopSidebar\.expanded/);
+    assert.match(noticeReconcile, /reconcileDesktopSidebar\(\)/);
+    assert.match(app, /onChange: reconcileDesktopSidebarForNoticeChange/);
 });
 
 test("focus, search, slash and drag expand immediately while safe blockers delay collapse", async () => {
@@ -356,6 +376,7 @@ test("focus, search, slash and drag expand immediately while safe blockers delay
     assert.match(blocked, /search\?\.value\.trim\(\)/);
     assert.match(blocked, /navigationDrag\?\.active === true/);
     assert.match(blocked, /is-navigation-dragging/);
+    assert.match(blocked, /sidebarNoticeController\?\.hasVisible\(\) === true/);
     assert.match(blocked, /dialog\?\.open === true/);
     assert.match(drag, /expandDesktopSidebarImmediately\(\)/);
     assert.match(clearDrag, /reconcileDesktopSidebar\(\)/);

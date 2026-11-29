@@ -59,6 +59,15 @@ function boundedInteger(value, fallback, minimum, maximum, field) {
     return Math.min(maximum, Math.max(minimum, value));
 }
 
+function noticeError(onError, error) {
+    if (typeof onError !== "function") return;
+    try {
+        onError(error);
+    } catch {
+        // 错误回显失败不能反向中断通知清理或侧栏状态同步。
+    }
+}
+
 function normalizeAction(input, index) {
     const source = plainObject(input);
     if (!source) {
@@ -188,10 +197,10 @@ export function clampSidebarNoticeRect({
 /**
  * 创建侧栏通知控制器。
  *
- * @param {{layer: HTMLElement, enterModule: (moduleId: string) => unknown, onError?: (error: unknown) => void}} input 输入
+ * @param {{layer: HTMLElement, enterModule: (moduleId: string) => unknown, onChange?: () => void, onError?: (error: unknown) => void}} input 输入
  * @returns {object} 控制器
  */
-export function createSidebarNoticeController({ layer, enterModule, onError } = {}) {
+export function createSidebarNoticeController({ layer, enterModule, onChange, onError } = {}) {
     if (!layer || typeof layer.replaceChildren !== "function") {
         throw new TypeError("侧栏通知缺少挂载层");
     }
@@ -202,6 +211,16 @@ export function createSidebarNoticeController({ layer, enterModule, onError } = 
     const order = [];
     let sequence = 0;
     let frame = null;
+    const stateChanged = typeof onChange === "function" ? onChange : null;
+
+    function notifyStateChange() {
+        if (!stateChanged) return;
+        try {
+            stateChanged();
+        } catch (error) {
+            noticeError(onError, error);
+        }
+    }
 
     const anchorFor = (moduleId) => layer.ownerDocument.querySelector(
         `.nav-item--module[data-module-id="${moduleId}"]`
@@ -299,6 +318,7 @@ export function createSidebarNoticeController({ layer, enterModule, onError } = 
         notices.delete(record.id);
         const index = order.indexOf(record.id);
         if (index >= 0) order.splice(index, 1);
+        notifyStateChange();
     }
 
     function dismiss(moduleId, key) {
@@ -458,26 +478,33 @@ export function createSidebarNoticeController({ layer, enterModule, onError } = 
         layer.append(node);
         notices.set(noticeId, record);
         order.push(noticeId);
+        notifyStateChange();
         positionAll();
         window.requestAnimationFrame(() => {
             if (!record.removed && !record.closing) node.dataset.motionState = "open";
         });
 
         const pause = () => {
+            if (record.hovered) return;
             record.hovered = true;
             updateTimerPause(record);
+            notifyStateChange();
         };
         const resume = () => {
             record.hovered = false;
             updateTimerPause(record);
+            notifyStateChange();
         };
         const focusIn = () => {
+            if (record.focused) return;
             record.focused = true;
             updateTimerPause(record);
+            notifyStateChange();
         };
         const focusOut = () => {
             record.focused = false;
             updateTimerPause(record);
+            notifyStateChange();
         };
         node.addEventListener("pointerenter", pause);
         node.addEventListener("pointerleave", resume);

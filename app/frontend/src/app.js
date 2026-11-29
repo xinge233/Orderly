@@ -602,6 +602,7 @@ async function bootstrap() {
             }
             await navigate(moduleNavigationItem(module).id, { focusView: true });
         },
+        onChange: reconcileDesktopSidebarForNoticeChange,
         onError: (error) => toast(errorMessage(error), { error: true })
     });
     aiDialog = mountAiDialog({
@@ -1778,9 +1779,23 @@ function reconcileDesktopSidebar() {
         return;
     }
     scheduleDesktopSidebarTransition(
-        () => setDesktopSidebarExpansion(false),
+        collapseDesktopSidebarIfAllowed,
         SIDEBAR_COLLAPSE_DELAY_MS
     );
+}
+
+function collapseDesktopSidebarIfAllowed() {
+    if (desktopSidebarCollapseBlocked()) {
+        return;
+    }
+    setDesktopSidebarExpansion(false);
+}
+
+function reconcileDesktopSidebarForNoticeChange() {
+    if (!desktopSidebar.active || !desktopSidebar.expanded) {
+        return;
+    }
+    reconcileDesktopSidebar();
 }
 
 function scheduleDesktopSidebarTransition(callback, delay) {
