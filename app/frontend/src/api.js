@@ -301,6 +301,49 @@ export class OrderlyApi {
         return this.request("/api/file-roots", options);
     }
 
+    getFileVolumes(options) {
+        return this.request("/api/file-volumes", options);
+    }
+
+    authorizeFileVolume(volumeId, options = {}) {
+        return this.request(`/api/file-volumes/${encodeURIComponent(volumeId)}/authorize`, {
+            ...options,
+            method: "POST",
+            headers: {
+                ...options.headers,
+                "X-Orderly-Action": "authorize-file-volume"
+            },
+            body: { confirmed: true }
+        });
+    }
+
+    getFileBrowserLocation(options) {
+        return this.request("/api/file-browser-location", options);
+    }
+
+    saveFileBrowserLocation(volumeId, path, options = {}) {
+        return this.request("/api/file-browser-location", {
+            ...options,
+            method: "PUT",
+            headers: {
+                ...options.headers,
+                "X-Orderly-Action": "save-file-browser-location"
+            },
+            body: { volumeId, path }
+        });
+    }
+
+    clearFileBrowserLocation(options = {}) {
+        return this.request("/api/file-browser-location", {
+            ...options,
+            method: "DELETE",
+            headers: {
+                ...options.headers,
+                "X-Orderly-Action": "clear-file-browser-location"
+            }
+        });
+    }
+
     authorizeFileRoot(path, label = "", allowWrite = false, allowDelete = false, options = {}) {
         return this.request("/api/file-roots", {
             ...options,

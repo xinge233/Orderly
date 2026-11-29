@@ -2875,6 +2875,17 @@ async function mountModule(module, isCurrent = () => true) {
                 grantRead: (rootId, path, purpose, options) =>
                     api.grantFileRead(rootId, path, purpose, options)
             },
+            fileVolumes: {
+                list: (options) => api.getFileVolumes(options),
+                authorizeReadOnly: (volumeId, options) =>
+                    api.authorizeFileVolume(volumeId, options)
+            },
+            fileBrowser: {
+                getLocation: (options) => api.getFileBrowserLocation(options),
+                saveLocation: (volumeId, path, options) =>
+                    api.saveFileBrowserLocation(volumeId, path, options),
+                clearLocation: (options) => api.clearFileBrowserLocation(options)
+            },
             aiRiskPolicy: {
                 get: (options) => api.getModuleAiRiskLevel(module.moduleId, options),
                 set: (actionAiRiskLevel, options) =>

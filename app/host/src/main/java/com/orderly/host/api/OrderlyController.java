@@ -29,6 +29,8 @@ import com.orderly.host.moduledata.ModuleUploadService;
 import com.orderly.host.plan.PlanService;
 import com.orderly.host.plan.PlanView;
 import com.orderly.host.reminder.ReminderScheduler;
+import com.orderly.host.runtime.FileBrowserLocationService;
+import com.orderly.host.runtime.LocalVolumeService;
 import com.orderly.host.runtime.ModuleSummaryService;
 import com.orderly.host.runtime.WorkspaceRuntime;
 import com.orderly.kernel.AuthorizedFileRoot;
@@ -95,6 +97,8 @@ public class OrderlyController {
     private final ModuleDataService moduleData;
     private final ModuleUploadService moduleUploads;
     private final ModuleSummaryService moduleSummary;
+    private final LocalVolumeService localVolumes;
+    private final FileBrowserLocationService fileBrowserLocation;
     private final SystemFeatureService features;
     private final AiActionService aiActions;
     private final AiServiceClient aiServiceClient;
@@ -121,6 +125,8 @@ public class OrderlyController {
             ModuleDataService moduleData,
             ModuleUploadService moduleUploads,
             ModuleSummaryService moduleSummary,
+            LocalVolumeService localVolumes,
+            FileBrowserLocationService fileBrowserLocation,
             SystemFeatureService features,
             AiActionService aiActions,
             AiServiceClient aiServiceClient,
@@ -146,6 +152,8 @@ public class OrderlyController {
         this.moduleData = moduleData;
         this.moduleUploads = moduleUploads;
         this.moduleSummary = moduleSummary;
+        this.localVolumes = localVolumes;
+        this.fileBrowserLocation = fileBrowserLocation;
         this.features = features;
         this.aiActions = aiActions;
         this.aiServiceClient = aiServiceClient;
@@ -415,6 +423,82 @@ public class OrderlyController {
         return Map.of("roots", roots, "count", roots.size());
     }
 
+    /** 列出可只读打开的本地固定磁盘与已连接可移动磁盘，不返回挂载路径。 */
+    @GetMapping("/file-volumes")
+    public Map<String, Object> fileVolumes() {
+        List<LocalVolumeService.LocalVolume> volumes = localVolumes.list();
+        return Map.of("volumes", volumes, "count", volumes.size());
+    }
+
+    /** 由本机用户确认后，长期保存一个本地磁盘的只读文件根授权。 */
+    @PostMapping("/file-volumes/{volumeId}/authorize")
+    public Map<String, Object> authorizeFileVolume(
+            @PathVariable String volumeId,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action,
+            @RequestBody FileVolumeAuthorizationRequest request
+    ) {
+        if (!"authorize-file-volume".equals(action) || request == null || !request.confirmed()) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_FILE_VOLUME_REQUEST",
+                    "授权本地磁盘必须由本机用户确认并声明 X-Orderly-Action: authorize-file-volume"
+            );
+        }
+        AuthorizedFileRoot root = localVolumes.authorizeReadOnly(volumeId);
+        journal.append(
+                "FILE_ROOT",
+                "SYSTEM",
+                null,
+                "authorize-file-volume",
+                null,
+                null,
+                "COMPLETED",
+                "已授权本地磁盘只读访问：" + root.label()
+        );
+        return Map.of("root", root);
+    }
+
+    /** 读取上次打开的卷标识和根内相对路径；不保存或返回磁盘绝对路径。 */
+    @GetMapping("/file-browser-location")
+    public FileBrowserLocationService.FileBrowserLocation fileBrowserLocation() {
+        return fileBrowserLocation.current();
+    }
+
+    /** 持久保存用户最后浏览的卷和文件夹位置。 */
+    @PutMapping("/file-browser-location")
+    public FileBrowserLocationService.FileBrowserLocation saveFileBrowserLocation(
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action,
+            @RequestBody FileBrowserLocationRequest request
+    ) {
+        if (!"save-file-browser-location".equals(action) || request == null) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_FILE_BROWSER_LOCATION",
+                    "保存文件浏览器位置必须声明有效动作"
+            );
+        }
+        return fileBrowserLocation.save(new FileBrowserLocationService.FileBrowserLocation(
+                request.volumeId(),
+                request.path()
+        ));
+    }
+
+    /** 清空上次浏览位置，用户撤销磁盘授权时同步调用。 */
+    @DeleteMapping("/file-browser-location")
+    public Map<String, Object> clearFileBrowserLocation(
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action
+    ) {
+        if (!"clear-file-browser-location".equals(action)) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_FILE_BROWSER_LOCATION",
+                    "清空文件浏览器位置必须声明有效动作"
+            );
+        }
+        fileBrowserLocation.clear();
+        return Map.of("cleared", true);
+    }
+
     /**
      * 由本机用户显式授权一个本地文件根。
      *
@@ -470,7 +554,14 @@ public class OrderlyController {
                     "撤销文件根必须由本机用户确认并声明 X-Orderly-Action: revoke-file-root"
             );
         }
+        String revokedVolumeId = runtime.volumeIdentityForRoot(rootId)
+                .map(localVolumes::volumeIdForIdentity)
+                .orElse("");
         AuthorizedFileRoot root = runtime.revokeFileRoot(rootId);
+        if (!revokedVolumeId.isBlank()
+                && revokedVolumeId.equals(fileBrowserLocation.current().volumeId())) {
+            fileBrowserLocation.clear();
+        }
         journal.append(
                 "FILE_ROOT",
                 "SYSTEM",
@@ -1162,6 +1253,12 @@ public class OrderlyController {
             boolean allowWrite,
             boolean allowDelete
     ) {
+    }
+
+    public record FileVolumeAuthorizationRequest(boolean confirmed) {
+    }
+
+    public record FileBrowserLocationRequest(String volumeId, String path) {
     }
 
     public record FileReadGrantRequest(

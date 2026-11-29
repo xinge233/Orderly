@@ -88,6 +88,10 @@ public class WorkspaceRuntime implements ModuleRuntime {
             "boot",
             "usr"
     );
+    private static final List<String> HIDDEN_VOLUME_METADATA_DIRECTORIES = List.of(
+            "system volume information",
+            "$recycle.bin"
+    );
 
     private final Path dataRoot;
     private final Path workspaceRoot;
@@ -156,7 +160,10 @@ public class WorkspaceRuntime implements ModuleRuntime {
     /** 返回当前显式授权根的不可变快照，不暴露可修改集合。 */
     @Override
     public synchronized List<AuthorizedFileRoot> listFileRoots() {
-        return fileRoots.stream().map(FileRootRegistration::descriptor).toList();
+        return fileRoots.stream()
+                .filter(this::isFileRootAvailable)
+                .map(FileRootRegistration::descriptor)
+                .toList();
     }
 
     /**
@@ -171,6 +178,49 @@ public class WorkspaceRuntime implements ModuleRuntime {
             String label,
             boolean allowWrite,
             boolean allowDelete
+    ) {
+        return registerFileRoot(absolutePath, label, allowWrite, allowDelete, null);
+    }
+
+    /** 登记或更新一个由稳定卷身份标识的本地磁盘根。 */
+    public synchronized AuthorizedFileRoot authorizeFileVolume(
+            String absolutePath,
+            String label,
+            String volumeIdentity,
+            boolean allowWrite,
+            boolean allowDelete
+    ) {
+        String identity = Objects.requireNonNullElse(volumeIdentity, "").trim();
+        if (identity.isEmpty()) {
+            throw new IllegalArgumentException("本地磁盘缺少稳定卷标识");
+        }
+        return registerFileRoot(absolutePath, label, allowWrite, allowDelete, identity);
+    }
+
+    /** 返回与卷标识对应的持久授权指纹，不暴露磁盘路径。 */
+    public synchronized Optional<AuthorizedFileRoot> findFileRootForVolume(String volumeIdentity) {
+        String identity = Objects.requireNonNullElse(volumeIdentity, "").trim();
+        return fileRoots.stream()
+                .filter(root -> identity.equals(root.volumeIdentity()))
+                .findFirst()
+                .map(FileRootRegistration::descriptor);
+    }
+
+    public synchronized Optional<String> volumeIdentityForRoot(String rootId) {
+        String id = Objects.requireNonNullElse(rootId, "").trim();
+        return fileRoots.stream()
+                .filter(root -> root.id().equals(id))
+                .map(FileRootRegistration::volumeIdentity)
+                .filter(identity -> identity != null && !identity.isBlank())
+                .findFirst();
+    }
+
+    private synchronized AuthorizedFileRoot registerFileRoot(
+            String absolutePath,
+            String label,
+            boolean allowWrite,
+            boolean allowDelete,
+            String volumeIdentity
     ) {
         String raw = Objects.requireNonNullElse(absolutePath, "").trim();
         if (raw.isBlank() || raw.startsWith("\\\\") || raw.startsWith("//")) {
@@ -204,8 +254,11 @@ public class WorkspaceRuntime implements ModuleRuntime {
                     ? real.toString()
                     : real.getFileName().toString();
         }
+        String identitySeed = volumeIdentity == null || volumeIdentity.isBlank()
+                ? real.toString()
+                : "volume:" + volumeIdentity;
         String rootId = UUID.nameUUIDFromBytes(
-                real.toString().toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8)
+                identitySeed.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8)
         ).toString();
         FileRootRegistration root = new FileRootRegistration(
                 rootId,
@@ -213,7 +266,8 @@ public class WorkspaceRuntime implements ModuleRuntime {
                 real.toString(),
                 true,
                 allowWrite,
-                allowDelete
+                allowDelete,
+                volumeIdentity
         );
         List<FileRootRegistration> updated = new ArrayList<>(fileRoots);
         updated.removeIf(entry -> entry.id().equals(rootId));
@@ -270,6 +324,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
         if (!candidate.startsWith(rootPath)) {
             throw new IllegalArgumentException("路径越过授权根边界");
         }
+        rejectHiddenVolumeMetadata(candidate, rootPath);
         ensurePathInsideRoot(candidate, rootPath);
         return candidate;
     }
@@ -286,6 +341,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
         try (var stream = Files.list(directory)) {
             return stream
                     .filter(path -> !isLink(path))
+                    .filter(path -> !isHiddenVolumeMetadata(path, rootPath))
                     .sorted(Comparator
                             .comparing((Path path) -> !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
                             .thenComparing(path -> path.getFileName().toString()))
@@ -1069,7 +1125,8 @@ public class WorkspaceRuntime implements ModuleRuntime {
                     path.toString(),
                     root.read(),
                     root.write(),
-                    root.delete()
+                    root.delete(),
+                    root.volumeIdentity()
             ));
         }
         if (removedLegacyImplicitRoot) {
@@ -1112,18 +1169,35 @@ public class WorkspaceRuntime implements ModuleRuntime {
     /** 按 id 查找授权根，未知 id 直接拒绝。 */
     private FileRootRegistration requireFileRoot(String rootId) {
         String id = Objects.requireNonNullElse(rootId, "").trim();
-        return fileRoots.stream()
-                .filter(root -> root.id().equals(id))
+        FileRootRegistration root = fileRoots.stream()
+                .filter(candidate -> candidate.id().equals(id))
                 .findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("文件根不存在或未授权"));
+        if (!isFileRootAvailable(root)) {
+            throw new IllegalArgumentException("文件根对应的本地磁盘已断开或卷标识不匹配");
+        }
+        return root;
     }
 
     /** 查找路径所属的授权根；嵌套根优先选择最长路径。 */
     private Optional<FileRootRegistration> authorizedRootFor(Path path) {
         Path normalized = path.toAbsolutePath().normalize();
         return fileRoots.stream()
+                .filter(this::isFileRootAvailable)
                 .filter(root -> normalized.startsWith(Path.of(root.path()).normalize()))
                 .max(Comparator.comparingInt(root -> root.path().length()));
+    }
+
+    /** 卷授权只在同一物理卷重新挂载时有效，避免同盘符替换后继承旧权限。 */
+    private boolean isFileRootAvailable(FileRootRegistration root) {
+        String identity = Objects.requireNonNullElse(root.volumeIdentity(), "").trim();
+        if (identity.isEmpty()) {
+            return Files.isDirectory(root.rootPath(), LinkOption.NOFOLLOW_LINKS);
+        }
+        return Files.isDirectory(root.rootPath(), LinkOption.NOFOLLOW_LINKS)
+                && LocalVolumeIdentity.identityFor(root.rootPath())
+                .map(identity::equals)
+                .orElse(false);
     }
 
     /** 要求路径属于可读授权根。 */
@@ -1218,6 +1292,24 @@ public class WorkspaceRuntime implements ModuleRuntime {
         String first = relative.getName(0).toString().toLowerCase(Locale.ROOT);
         boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
         return (windows ? PROTECTED_WINDOWS_DIRECTORIES : PROTECTED_UNIX_DIRECTORIES).contains(first);
+    }
+
+    private boolean isHiddenVolumeMetadata(Path path, Path rootPath) {
+        if (!LocalVolumeIdentity.isDriveRoot(rootPath)) {
+            return false;
+        }
+        Path parent = path.toAbsolutePath().normalize().getParent();
+        return parent != null
+                && parent.equals(rootPath.toAbsolutePath().normalize())
+                && HIDDEN_VOLUME_METADATA_DIRECTORIES.contains(
+                        path.getFileName().toString().toLowerCase(Locale.ROOT)
+                );
+    }
+
+    private void rejectHiddenVolumeMetadata(Path path, Path rootPath) {
+        if (isHiddenVolumeMetadata(path, rootPath)) {
+            throw new IllegalArgumentException("系统卷元数据目录不可访问");
+        }
     }
 
     /** 判断路径是否为工作区或任一授权根本身。 */

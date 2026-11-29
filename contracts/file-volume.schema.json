@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orderly.local/contracts/file-volume.schema.json",
+  "title": "Orderly Local File Volumes",
+  "description": "Local drive list returned to the trusted module UI; mount paths are never exposed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["volumes", "count"],
+  "properties": {
+    "count": { "type": "integer", "minimum": 0 },
+    "volumes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "label",
+          "driveLetter",
+          "displayName",
+          "removable",
+          "systemVolume",
+          "fileSystem",
+          "totalSpace",
+          "usableSpace",
+          "authorized",
+          "rootId"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "label": { "type": "string", "maxLength": 80 },
+          "driveLetter": { "type": "string", "pattern": "^[A-Z]:" },
+          "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+          "removable": { "type": "boolean" },
+          "systemVolume": { "type": "boolean" },
+          "fileSystem": { "type": "string", "maxLength": 40 },
+          "totalSpace": { "type": "integer", "minimum": 0 },
+          "usableSpace": { "type": "integer", "minimum": 0 },
+          "authorized": { "type": "boolean" },
+          "rootId": {
+            "type": "string",
+            "oneOf": [
+              { "const": "" },
+              { "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

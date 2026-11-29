@@ -100,6 +100,9 @@ export default async function mount(root, context) {
     const make = context.element;
     const state = {
         roots: [],
+        volumes: [],
+        lastLocation: { volumeId: "", path: "" },
+        computerLoading: true,
         activeRootId: "",
         path: "",
         entries: [],
@@ -161,7 +164,7 @@ export default async function mount(root, context) {
     headingCopy.append(
         make("p", "fs-ui-eyebrow", "LOCAL FILES"),
         title,
-        make("p", "fs-ui-muted", "用户授权目录、受控写入、项目回收站与本地文件摘要。")
+        make("p", "fs-ui-muted", "本地磁盘、授权目录、项目回收站与本地文件摘要。")
     );
     heading.append(iconNode("folder", 26, "fs-ui-heading__icon"), headingCopy);
 
@@ -191,7 +194,7 @@ export default async function mount(root, context) {
         make(
             "span",
             "",
-            "文件根由本机用户显式授权；系统目录禁止写入和删除；删除只进入项目回收站。"
+            "默认显示本地磁盘；网络映射盘不显示。磁盘以只读方式长期授权，每次只读取当前文件夹的直接子项。"
         )
     );
 
@@ -274,6 +277,27 @@ export default async function mount(root, context) {
 
     function activeRoot() {
         return state.roots.find((item) => item.id === state.activeRootId) || null;
+    }
+
+    function activeVolume() {
+        return state.volumes.find((item) => item.rootId === state.activeRootId) || null;
+    }
+
+    function volumeRootIds() {
+        return new Set(state.volumes.map((item) => item.rootId).filter(Boolean));
+    }
+
+    function formatCapacity(value) {
+        const bytes = Number(value);
+        if (!Number.isFinite(bytes) || bytes <= 0) return "容量未知";
+        const units = ["B", "KB", "MB", "GB", "TB"];
+        let amount = bytes;
+        let index = 0;
+        while (amount >= 1024 && index < units.length - 1) {
+            amount /= 1024;
+            index += 1;
+        }
+        return `${amount >= 10 || index === 0 ? amount.toFixed(0) : amount.toFixed(1)} ${units[index]}`;
     }
 
     function currentDirectory() {
@@ -514,19 +538,71 @@ export default async function mount(root, context) {
     function renderRoots() {
         rootRail.replaceChildren();
         const headingNode = make("header", "fs-ui-panel-heading");
-        headingNode.append(make("h2", "", "文件根"));
+        headingNode.append(make("h2", "", "此电脑"));
         rootRail.append(headingNode);
-        if (!state.roots.length) {
+
+        const computer = make(
+            "button",
+            `fs-ui-root fs-ui-root--computer${!state.activeRootId ? " is-active" : ""}`
+        );
+        computer.type = "button";
+        computer.setAttribute("aria-pressed", String(!state.activeRootId));
+        computer.append(
+            iconNode("folder", 18),
+            make("span", "fs-ui-root__label", "此电脑"),
+            make("small", "fs-ui-root__caps", `${state.volumes.length} 个磁盘`)
+        );
+        computer.addEventListener("click", showComputer);
+        rootRail.append(computer);
+
+        state.volumes.forEach((volume) => {
+            const row = make("div", "fs-ui-root-row");
+            const item = make(
+                "button",
+                `fs-ui-root${volume.rootId === state.activeRootId ? " is-active" : ""}`
+            );
+            item.type = "button";
+            item.dataset.volumeId = volume.id;
+            item.setAttribute("aria-pressed", String(volume.rootId === state.activeRootId));
+            item.append(
+                iconNode("folder", 18),
+                make("span", "fs-ui-root__label", text(volume.driveLetter, "本地磁盘")),
+                make(
+                    "small",
+                    "fs-ui-root__caps",
+                    volume.authorized ? "只读 · 长期授权" : "点击以只读打开"
+                )
+            );
+            item.addEventListener("click", () => openVolume(volume, item));
+            row.append(item);
+            if (volume.authorized && volume.rootId) {
+                const revoke = iconButton("撤销磁盘只读授权", "close");
+                revoke.classList.add("fs-ui-root__revoke");
+                revoke.addEventListener("click", () => revokeRoot({
+                    id: volume.rootId,
+                    label: volume.displayName
+                }, revoke));
+                row.append(revoke);
+            }
+            rootRail.append(row);
+        });
+
+        const customRoots = state.roots.filter((root) => !volumeRootIds().has(root.id));
+        if (customRoots.length) {
+            const customHeading = make("header", "fs-ui-panel-heading fs-ui-panel-heading--nested");
+            customHeading.append(make("h2", "", "授权目录"));
+            rootRail.append(customHeading);
+        }
+        if (!state.volumes.length && !customRoots.length) {
             const empty = make("div", "fs-ui-empty fs-ui-empty--compact");
             empty.append(
                 iconNode("folder", 22),
-                make("strong", "", "尚未授权本地目录"),
-                make("p", "", "选择“授权目录”后可浏览该目录。")
+                make("strong", "", "未发现可用本地磁盘"),
+                make("p", "", "网络映射盘和未就绪设备不会显示。")
             );
             rootRail.append(empty);
-            return;
         }
-        state.roots.forEach((fileRoot) => {
+        customRoots.forEach((fileRoot) => {
             const row = make("div", "fs-ui-root-row");
             const item = make(
                 "button",
@@ -545,13 +621,7 @@ export default async function mount(root, context) {
                 )
             );
             item.addEventListener("click", () => {
-                state.activeRootId = fileRoot.id;
-                state.path = "";
-                state.selectedPath = "";
-                state.preview = null;
-                state.mode = "files";
-                renderRoots();
-                loadDirectory();
+                openAuthorizedRoot(fileRoot);
             });
             const revoke = iconButton("撤销该文件根授权", "close");
             revoke.classList.add("fs-ui-root__revoke");
@@ -647,6 +717,117 @@ export default async function mount(root, context) {
         );
         browser.replaceChildren(headerNode, searchWrap, summaryLine, tableHost);
         renderFileTable(tableHost);
+    }
+
+    function renderComputerHome() {
+        const headerNode = make("header", "fs-ui-browser__header");
+        const copy = make("div", "fs-ui-computer__copy");
+        copy.append(
+            make("p", "fs-ui-eyebrow", "THIS PC"),
+            make("h2", "", "此电脑"),
+            make("p", "fs-ui-muted", "仅显示本地固定磁盘和已连接的可移动磁盘；进入磁盘后按当前文件夹读取。")
+        );
+        const refresh = button("刷新磁盘", "refresh", "fs-ui-button--secondary");
+        refresh.addEventListener("click", () => loadVolumes(true));
+        headerNode.append(copy, refresh);
+
+        const grid = make("div", "fs-ui-volume-grid");
+        if (state.computerLoading) {
+            grid.append(make("p", "fs-ui-empty", "正在读取本地磁盘…"));
+        } else if (!state.volumes.length) {
+            const empty = make("div", "fs-ui-empty");
+            empty.append(
+                iconNode("folder", 26),
+                make("strong", "", "没有可显示的本地磁盘"),
+                make("p", "", "网络映射盘、未就绪光驱和设备路径不会出现在这里。")
+            );
+            grid.append(empty);
+        }
+        state.volumes.forEach((volume) => {
+            const card = make("button", "fs-ui-volume-card");
+            card.type = "button";
+            card.dataset.volumeId = volume.id;
+            const top = make("span", "fs-ui-volume-card__top");
+            top.append(
+                iconNode("folder", 26),
+                make("span", "fs-ui-volume-card__letter", text(volume.driveLetter, "磁盘"))
+            );
+            const meta = make("span", "fs-ui-volume-card__meta");
+            meta.append(
+                make("strong", "", text(volume.displayName, volume.driveLetter)),
+                make("small", "", `${text(volume.fileSystem, "未知格式")} · 可用 ${formatCapacity(volume.usableSpace)} / 共 ${formatCapacity(volume.totalSpace)}`),
+                make("small", "", volume.authorized ? "长期只读授权" : "点击并确认后只读打开")
+            );
+            const meter = make("span", "fs-ui-volume-card__meter");
+            const ratio = volume.totalSpace > 0
+                ? Math.max(0, Math.min(1, volume.usableSpace / volume.totalSpace))
+                : 0;
+            const fill = make("span", "fs-ui-volume-card__meter-fill");
+            fill.style.setProperty("--fs-volume-free", `${ratio * 100}%`);
+            meter.append(fill);
+            card.append(top, meta, meter);
+            card.addEventListener("click", () => openVolume(volume, card));
+            grid.append(card);
+        });
+
+        browser.replaceChildren(headerNode, grid);
+        renderEmptyDetail("选择本地磁盘后进入只读文件浏览。");
+    }
+
+    function showComputer() {
+        state.activeRootId = "";
+        state.path = "";
+        state.selectedPath = "";
+        state.preview = null;
+        state.mode = "files";
+        renderRoots();
+        renderComputerHome();
+    }
+
+    function openAuthorizedRoot(fileRoot) {
+        state.activeRootId = fileRoot.id;
+        state.path = "";
+        state.selectedPath = "";
+        state.preview = null;
+        state.mode = "files";
+        renderRoots();
+        clearLastLocation();
+        loadDirectory();
+    }
+
+    async function openVolume(volume, trigger, options = {}) {
+        if (!volume.rootId && !options.skipConfirmation) {
+            const confirmed = window.confirm(
+                `以只读方式打开 ${volume.displayName}？归序将长期记住这次授权，可用于读取该磁盘文件。`
+            );
+            if (!confirmed) return;
+        }
+        setBusy(trigger, true, "打开中…");
+        try {
+            const payload = await context.fileVolumes.authorizeReadOnly(volume.id);
+            const rootId = payload?.root?.id;
+            if (!rootId) throw new TypeError("宿主未返回磁盘文件根");
+            volume.authorized = true;
+            volume.rootId = rootId;
+            await loadRoots(false);
+            state.activeRootId = rootId;
+            state.path = options.restore && state.lastLocation.volumeId === volume.id
+                ? state.lastLocation.path
+                : "";
+            state.selectedPath = "";
+            state.preview = null;
+            state.mode = "files";
+            renderRoots();
+            const restored = await loadDirectory();
+            if (options.restore && restored === false && state.path) {
+                state.path = "";
+                await loadDirectory();
+            }
+        } catch (error) {
+            fail(error);
+        } finally {
+            setBusy(trigger, false);
+        }
     }
 
     function filteredEntries() {
@@ -859,6 +1040,71 @@ export default async function mount(root, context) {
         host.append(headerNode, editor, actions);
     }
 
+    async function loadVolumes(renderHome = false) {
+        if (!context.fileVolumes?.list) {
+            state.computerLoading = false;
+            return;
+        }
+        state.computerLoading = true;
+        if (renderHome && !state.activeRootId) renderComputerHome();
+        try {
+            const payload = await context.fileVolumes.list();
+            const volumes = Array.isArray(payload?.volumes) ? payload.volumes : [];
+            if (Number(payload?.count) !== volumes.length) {
+                throw new TypeError("本地磁盘数量与结果不一致");
+            }
+            state.volumes = volumes;
+        } catch (error) {
+            fail(error);
+        } finally {
+            state.computerLoading = false;
+            renderRoots();
+            if (renderHome && !state.activeRootId) renderComputerHome();
+        }
+    }
+
+    async function loadLastLocation() {
+        if (!context.fileBrowser?.getLocation) return;
+        try {
+            const location = await context.fileBrowser.getLocation();
+            state.lastLocation = {
+                volumeId: text(location?.volumeId, ""),
+                path: text(location?.path, "")
+            };
+        } catch (error) {
+            fail(error);
+        }
+    }
+
+    function clearLastLocation() {
+        state.lastLocation = { volumeId: "", path: "" };
+        if (context.fileBrowser?.clearLocation) {
+            void context.fileBrowser.clearLocation().catch((error) => fail(error));
+        }
+    }
+
+    async function saveLastLocation() {
+        const volume = activeVolume();
+        if (!volume || !context.fileBrowser?.saveLocation) return;
+        state.lastLocation = { volumeId: volume.id, path: state.path };
+        try {
+            await context.fileBrowser.saveLocation(volume.id, state.path);
+        } catch (error) {
+            fail(error);
+        }
+    }
+
+    async function restoreLastLocation() {
+        const volume = state.volumes.find(
+            (candidate) => candidate.id === state.lastLocation.volumeId
+        );
+        if (!volume?.authorized) {
+            renderComputerHome();
+            return;
+        }
+        await openVolume(volume, null, { restore: true, skipConfirmation: true });
+    }
+
     async function loadRoots(selectFirst = false) {
         setBusy(refreshButton, true, "刷新中…");
         try {
@@ -869,18 +1115,18 @@ export default async function mount(root, context) {
             }
             state.roots = roots;
             if (!state.roots.some((item) => item.id === state.activeRootId)) {
-                state.activeRootId = state.roots[0]?.id || "";
+                state.activeRootId = "";
             }
             renderRoots();
             if (selectFirst && state.activeRootId) await loadDirectory();
-            else if (!state.activeRootId) {
+            else if (!state.activeRootId && !state.volumes.length) {
                 const empty = make("div", "fs-ui-empty");
                 empty.append(
-                    make("strong", "", "尚未授权本地文件根"),
-                    make("p", "", "点击右上角“授权目录”，输入本机绝对路径并确认能力。")
+                    make("strong", "", "尚未发现可用文件位置"),
+                    make("p", "", "等待本地磁盘读取完成，或通过“授权目录”添加自定义目录。")
                 );
                 replaceBrowser([empty]);
-                renderEmptyDetail("授权文件根后即可浏览目录。");
+                renderEmptyDetail("选择本地磁盘或授权目录后即可浏览。");
             }
         } catch (error) {
             fail(error);
@@ -893,7 +1139,7 @@ export default async function mount(root, context) {
         if (!state.activeRootId) {
             renderRoots();
             renderEmptyDetail("请先选择文件根。");
-            return;
+            return false;
         }
         const version = ++state.requestVersion;
         setBusy(refreshButton, true, "读取中…");
@@ -915,8 +1161,11 @@ export default async function mount(root, context) {
             const selected = currentEntry();
             if (selected) renderDetail(selected);
             else renderEmptyDetail("选择文件后可查看详情、预览、打开或摘要。");
+            void saveLastLocation();
+            return true;
         } catch (error) {
             if (version === state.requestVersion) fail(error);
+            return false;
         } finally {
             setBusy(refreshButton, false);
         }
@@ -1063,7 +1312,13 @@ export default async function mount(root, context) {
         }
         setBusy(trigger, true, "撤销中…");
         try {
+            const volume = state.volumes.find((candidate) => candidate.rootId === fileRoot.id);
             await context.fileRoots.revoke(fileRoot.id);
+            if (volume) {
+                volume.authorized = false;
+                volume.rootId = "";
+                if (state.lastLocation.volumeId === volume.id) clearLastLocation();
+            }
             if (state.activeRootId === fileRoot.id) {
                 state.activeRootId = "";
                 state.path = "";
@@ -1071,7 +1326,8 @@ export default async function mount(root, context) {
                 state.preview = null;
             }
             notify("文件根授权已撤销");
-            await loadRoots(true);
+            await Promise.all([loadRoots(false), loadVolumes(false)]);
+            if (!state.activeRootId) showComputer();
         } catch (error) {
             fail(error);
         } finally {
@@ -1169,6 +1425,7 @@ export default async function mount(root, context) {
     });
     refreshButton.addEventListener("click", () => {
         if (state.mode === "trash") loadTrash();
+        else if (!state.activeRootId) loadVolumes(true);
         else loadDirectory();
     });
     aiRiskControl.addEventListener("click", cycleAiRiskLevel);
@@ -1206,9 +1463,16 @@ export default async function mount(root, context) {
 
     renderRoots();
     updateAiRiskControl();
-    renderEmptyDetail("正在读取文件根…");
+    renderComputerHome();
+    renderEmptyDetail("正在读取本地磁盘…");
     try {
-        await Promise.all([loadRoots(true), loadAiRiskLevel()]);
+        await Promise.all([
+            loadRoots(false),
+            loadVolumes(false),
+            loadLastLocation(),
+            loadAiRiskLevel()
+        ]);
+        await restoreLastLocation();
     } catch (error) {
         fail(error);
     }

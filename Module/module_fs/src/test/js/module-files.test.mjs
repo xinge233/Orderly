@@ -27,6 +27,15 @@ test("module_fs uses host file-root authorization and tokenized reads", async ()
     assert.match(moduleSource, /context\.query\("fs\.list"/);
     assert.match(moduleSource, /context\.fileRoots\.grantRead\(/);
     assert.match(moduleSource, /context\.fileRoots\.revoke\(/);
+    assert.match(moduleSource, /context\.fileVolumes\.list\(/);
+    assert.match(moduleSource, /context\.fileVolumes\.authorizeReadOnly\(/);
+    assert.match(moduleSource, /context\.fileBrowser\.getLocation\(/);
+    assert.match(moduleSource, /context\.fileBrowser\.saveLocation\(/);
+    assert.match(moduleSource, /context\.fileBrowser\.clearLocation\(/);
+    assert.match(moduleSource, /function renderComputerHome\(\)/);
+    assert.match(moduleSource, /fs-ui-volume-card/);
+    assert.match(moduleSource, /网络映射盘、未就绪光驱和设备路径不会出现在这里/);
+    assert.match(moduleSource, /每次只读取当前文件夹的直接子项/);
     assert.match(moduleSource, /context\.aiRiskPolicy\.get\(/);
     assert.match(moduleSource, /context\.aiRiskPolicy\.set\(/);
     assert.match(moduleSource, /AI 文件操作风险上限/);
@@ -63,6 +72,8 @@ test("module_fs uses host file-root authorization and tokenized reads", async ()
     assert.match(css, /\.fs-ui-table th:first-child,[\s\S]*?width:\s*48%;/);
     assert.match(css, /\.fs-ui-table th:nth-child\(4\),[\s\S]*?width:\s*26%;/);
     assert.match(css, /\.fs-ui-table tbody tr\s*\{\s*height:\s*44px;\s*\}/);
+    assert.match(css, /\.fs-ui-volume-grid\s*\{[\s\S]*?grid-template-columns:\s*repeat\(auto-fit,/);
+    assert.match(css, /\.fs-ui-volume-card:hover,[\s\S]*?transform:\s*translateY\(-1px\);/);
     const riskReminderSetting = manifest.settings.find(
         (setting) => setting.key === "aiRiskChangeReminderEnabled"
     );

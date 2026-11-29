@@ -545,6 +545,100 @@
     font-size: var(--font-size-caption);
 }
 
+.fs-ui-root--computer {
+    margin-bottom: var(--space-1);
+}
+
+.fs-ui-panel-heading--nested {
+    margin-top: var(--space-3);
+}
+
+.fs-ui-computer__copy {
+    display: grid;
+    gap: var(--space-1);
+    min-width: 0;
+}
+
+.fs-ui-volume-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+    gap: var(--space-3);
+    align-content: start;
+}
+
+.fs-ui-volume-card {
+    display: grid;
+    min-height: 158px;
+    gap: var(--space-4);
+    align-content: space-between;
+    padding: var(--space-4);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-xs);
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+    text-align: left;
+    transition:
+        border-color var(--duration-fast) var(--ease-out),
+        background var(--duration-fast) var(--ease-out),
+        transform var(--duration-fast) var(--ease-out);
+}
+
+.fs-ui-volume-card:hover,
+.fs-ui-volume-card:focus-visible {
+    border-color: var(--color-accent);
+    background: var(--color-accent-soft);
+    transform: translateY(-1px);
+}
+
+.fs-ui-volume-card__top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    color: var(--color-accent-strong);
+}
+
+.fs-ui-volume-card__letter {
+    font-size: 1.4rem;
+    font-weight: 800;
+    letter-spacing: 0;
+}
+
+.fs-ui-volume-card__meta {
+    display: grid;
+    gap: var(--space-1);
+    min-width: 0;
+}
+
+.fs-ui-volume-card__meta strong,
+.fs-ui-volume-card__meta small {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.fs-ui-volume-card__meta small {
+    color: var(--color-text-soft);
+    font-size: var(--font-size-caption);
+}
+
+.fs-ui-volume-card__meter {
+    display: block;
+    height: 6px;
+    overflow: hidden;
+    border-radius: var(--radius-xs);
+    background: var(--color-line);
+}
+
+.fs-ui-volume-card__meter-fill {
+    display: block;
+    width: var(--fs-volume-free);
+    height: 100%;
+    border-radius: inherit;
+    background: var(--color-accent);
+    transform-origin: left center;
+    transition: width var(--duration-normal) var(--ease-out);
+}
+
 .fs-ui-breadcrumb {
     display: flex;
     align-items: center;

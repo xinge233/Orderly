@@ -8,6 +8,11 @@ test("file root authorization stays a local host API and is exposed through moun
 
     assert.match(apiSource, /getFileRoots\(options\)/);
     assert.match(apiSource, /authorizeFileRoot\(path, label = "", allowWrite = false, allowDelete = false/);
+    assert.match(apiSource, /getFileVolumes\(options\)/);
+    assert.match(apiSource, /authorizeFileVolume\(volumeId, options = \{\}\)/);
+    assert.match(apiSource, /getFileBrowserLocation\(options\)/);
+    assert.match(apiSource, /saveFileBrowserLocation\(volumeId, path, options = \{\}\)/);
+    assert.match(apiSource, /clearFileBrowserLocation\(options = \{\}\)/);
     assert.match(apiSource, /X-Orderly-Action": "authorize-file-root"/);
     assert.match(apiSource, /revokeFileRoot\(rootId, options = \{\}\)/);
     assert.match(apiSource, /X-Orderly-Action": "revoke-file-root"/);
@@ -15,6 +20,9 @@ test("file root authorization stays a local host API and is exposed through moun
     assert.match(apiSource, /X-Orderly-Action": "grant-file-read"/);
     assert.match(apiSource, /confirmed: true/);
     assert.match(appSource, /fileRoots: \{/);
+    assert.match(appSource, /fileVolumes: \{/);
+    assert.match(appSource, /fileBrowser: \{/);
+    assert.match(appSource, /api\.authorizeFileVolume\(volumeId, options\)/);
     assert.match(appSource, /authorize: \(path, label, allowWrite, allowDelete, options\)/);
     assert.match(appSource, /revoke: \(rootId, options\) => api\.revokeFileRoot/);
     assert.match(appSource, /grantRead: \(rootId, path, purpose, options\)/);
