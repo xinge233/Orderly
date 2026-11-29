@@ -408,6 +408,29 @@ public class WorkspaceRuntime implements ModuleRuntime {
         }
     }
 
+    /** 通过 Windows“打开方式”对话框选择外部应用打开普通文件。 */
+    @Override
+    public void openFileWithDialog(Path file) {
+        Path base = requireManagedReadablePath(file);
+        if (!base.equals(workspaceRoot)) {
+            ensurePathInsideRoot(file, base);
+        } else {
+            ensureExistingAncestorIsSafe(file, workspaceRoot);
+        }
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException("只能打开普通文件");
+        }
+        try {
+            new ProcessBuilder(
+                    "rundll32.exe",
+                    "shell32.dll,OpenAs_RunDLL",
+                    file.toAbsolutePath().normalize().toString()
+            ).start();
+        } catch (IOException exception) {
+            throw new IllegalStateException("打开应用选择器失败", exception);
+        }
+    }
+
     /** 在授权根内创建 UTF-8 文本文件。 */
     @Override
     public Path createAuthorizedTextFile(Path file, String content) {

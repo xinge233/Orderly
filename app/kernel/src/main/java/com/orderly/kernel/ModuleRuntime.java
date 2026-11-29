@@ -52,6 +52,16 @@ public interface ModuleRuntime {
     void openFile(Path file);
 
     /**
+     * 使用操作系统“选择打开方式”对话框打开普通文件。
+     *
+     * <p>该方法仍只读文件，但会启动外部程序选择器。默认实现退回
+     * {@link #openFile(Path)}，支持原生选择器的宿主应覆盖。</p>
+     */
+    default void openFileWithDialog(Path file) {
+        openFile(file);
+    }
+
+    /**
      * 在授权根内新建 UTF-8 文本文件，并自动创建缺失父目录；目标已存在时拒绝。
      */
     Path createAuthorizedTextFile(Path file, String content);

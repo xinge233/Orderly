@@ -100,6 +100,8 @@ public final class MaterialsModule implements OrderlyModule {
         return switch (invocation.actionId()) {
             case "materials.import" -> importMaterial(invocation, runtime);
             case "materials.update" -> updateMaterial(invocation, runtime);
+            case "materials.open" -> openMaterial(invocation, runtime, false);
+            case "materials.openWith" -> openMaterial(invocation, runtime, true);
             case "materials.trash" -> trashMaterial(invocation, runtime);
             case "materials.restore" -> restoreMaterial(invocation, runtime);
             default -> throw new IllegalArgumentException("未知资料动作：" + invocation.actionId());
@@ -269,6 +271,41 @@ public final class MaterialsModule implements OrderlyModule {
         return new ModuleResult(
                 "已更新资料：" + text(immutableAfter.get("title")),
                 Map.of("before", Map.copyOf(before), "after", immutableAfter)
+        );
+    }
+
+    /** 使用系统默认应用或“打开方式”选择器打开当前有效资料。 */
+    private ModuleResult openMaterial(
+            ModuleInvocation invocation,
+            ModuleRuntime runtime,
+            boolean chooseApplication
+    ) {
+        String id = safeId(required(invocation, "id"));
+        List<Map<String, Object>> items = runtime.readItems(ITEMS);
+        int index = findById(items, id);
+        if (index < 0) {
+            throw new IllegalArgumentException("未找到资料：" + id);
+        }
+        Map<String, Object> item = items.get(index);
+        if (!"ACTIVE".equals(text(item.get("status")))) {
+            throw new IllegalArgumentException("只能打开资料库中的有效资料");
+        }
+        String storagePath = text(item.get("storagePath"));
+        if (!Pattern.matches(
+                "files/" + Pattern.quote(id) + "/file\\.[a-z0-9]{1,8}",
+                storagePath
+        )) {
+            throw new IllegalStateException("资料存储路径非法");
+        }
+        var file = resolve(runtime, storagePath);
+        if (chooseApplication) {
+            runtime.openFileWithDialog(file);
+        } else {
+            runtime.openFile(file);
+        }
+        return new ModuleResult(
+                chooseApplication ? "已请求选择打开方式" : "已请求使用默认应用打开",
+                Map.of("opened", true)
         );
     }
 

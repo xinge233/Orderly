@@ -251,6 +251,8 @@ export default async function mount(root, context) {
         keyword: "",
         sort: defaultSort,
         selectedId: "",
+        selectionMode: false,
+        selectedIds: new Set(),
         autoSummarizeAll: settings.autoSummarizeAll === true,
         summaries: MATERIAL_SUMMARY_CACHE,
         loading: true,
@@ -269,6 +271,7 @@ export default async function mount(root, context) {
     let uploadCancelRequested = false;
     let uploadController = null;
     let uploadAlertTimer = null;
+    let moreMenuAnchor = null;
 
     const workspace = make("section", "materials-ui");
     workspace.setAttribute("aria-label", "本地资料库");
@@ -334,14 +337,41 @@ export default async function mount(root, context) {
     const categoryRail = make("aside", "materials-ui-categories");
     const listPanel = make("section", "materials-ui-list-panel");
     const listHeader = make("header", "materials-ui-list-header");
+    const listHeaderCopy = make("div", "materials-ui-list-heading");
     const listTitle = make("h2", "materials-ui-list-title", "资料");
     const listCount = make("span", "materials-ui-count");
+    const batchToggle = make("button", "materials-ui-batch-toggle");
+    const batchToggleLabel = make("span", "", "批量删除");
+    batchToggle.type = "button";
+    batchToggle.append(iconNode(context, "trash", 15), batchToggleLabel);
     const list = make("div", "materials-ui-list");
-    listHeader.append(listTitle, listCount);
-    listPanel.append(listHeader, list);
+    const batchBar = make("footer", "materials-ui-batch-bar");
+    const batchStatus = make("strong", "materials-ui-batch-status", "已选择 0 项");
+    const selectAllButton = make("button", "materials-ui-batch-link", "全选当前结果");
+    const batchDeleteButton = iconTextButton(
+        context,
+        "trash",
+        "移入回收站",
+        "materials-ui-danger"
+    );
+    const batchActions = make("div", "materials-ui-batch-actions");
+    batchToggle.setAttribute("aria-pressed", "false");
+    selectAllButton.type = "button";
+    batchDeleteButton.disabled = true;
+    batchBar.hidden = true;
+    batchActions.append(selectAllButton, batchDeleteButton);
+    batchBar.append(batchStatus, batchActions);
+    listHeaderCopy.append(listTitle, listCount);
+    listHeader.append(listHeaderCopy, batchToggle);
+    listPanel.append(listHeader, list, batchBar);
 
     const detailPanel = make("aside", "materials-ui-detail");
     body.append(categoryRail, listPanel, detailPanel);
+
+    const moreMenu = make("div", "materials-ui-row-menu");
+    moreMenu.hidden = true;
+    moreMenu.setAttribute("role", "menu");
+    moreMenu.setAttribute("aria-label", "资料更多操作");
 
     const dropOverlay = make("div", "materials-ui-drop-overlay");
     dropOverlay.hidden = true;
@@ -351,7 +381,7 @@ export default async function mount(root, context) {
         make("strong", "materials-ui-drop-title", "释放文件立即上传"),
         make("span", "materials-ui-drop-copy", "仅限当前支持的资料格式，单文件不超过 64 MB")
     );
-    workspace.append(header, controls, body, dropOverlay);
+    workspace.append(header, controls, body, moreMenu, dropOverlay);
 
     const uploadAlert = createUploadAlert();
     document.body.append(uploadAlert.alert);
@@ -372,19 +402,30 @@ export default async function mount(root, context) {
     window.addEventListener("blur", resetMaterialDragState);
     searchInput.addEventListener("input", () => {
         state.keyword = searchInput.value;
+        resetBatchSelection();
+        closeMoreMenu();
         renderView();
     });
     formatSelect.addEventListener("change", () => {
         state.format = formatSelect.value;
+        resetBatchSelection();
+        closeMoreMenu();
         renderView();
     });
     sortSelect.addEventListener("change", () => {
         state.sort = sortSelect.value;
+        closeMoreMenu();
         renderView();
     });
     autoSummaryInput.addEventListener("change", () => {
         void setAutoSummarize(autoSummaryInput.checked);
     });
+    batchToggle.addEventListener("click", toggleBatchMode);
+    selectAllButton.addEventListener("click", toggleSelectAllVisible);
+    batchDeleteButton.addEventListener("click", () => void trashSelectedItems());
+    document.addEventListener("pointerdown", dismissMoreMenu, true);
+    document.addEventListener("scroll", closeMoreMenu, true);
+    window.addEventListener("resize", closeMoreMenu);
     activeTab.addEventListener("click", () => selectView("active"));
     trashTab.addEventListener("click", () => selectView("trash"));
 
@@ -482,6 +523,8 @@ export default async function mount(root, context) {
         if (state.view === view) {
             return;
         }
+        resetBatchSelection();
+        closeMoreMenu();
         state.view = view;
         state.category = "ALL";
         state.selectedId = "";
@@ -518,6 +561,10 @@ export default async function mount(root, context) {
     }
 
     function renderView() {
+        closeMoreMenu();
+        if (state.view !== "active") {
+            resetBatchSelection();
+        }
         summary.textContent = `${state.activeItems.length} 份资料 · ${state.trashItems.length} 份在回收站`;
         autoSummaryInput.checked = state.autoSummarizeAll;
         activeTab.textContent = `资料库 ${state.activeItems.length}`;
@@ -529,8 +576,25 @@ export default async function mount(root, context) {
         renderCategories();
 
         const visible = sortedFilteredItems();
+        const visibleIds = new Set(visible.map((item) => item.id));
+        state.selectedIds = new Set(
+            [...state.selectedIds].filter((id) => visibleIds.has(id))
+        );
         listCount.textContent = `${visible.length} 项`;
         listTitle.textContent = state.view === "active" ? "资料目录" : "回收站";
+        batchToggle.hidden = state.view !== "active";
+        batchToggle.dataset.mode = state.selectionMode ? "cancel" : "select";
+        batchToggleLabel.textContent = state.selectionMode ? "取消" : "批量删除";
+        batchToggle.setAttribute("aria-pressed", String(state.selectionMode));
+        batchBar.hidden = !state.selectionMode;
+        batchStatus.textContent = `已选择 ${state.selectedIds.size} 项`;
+        selectAllButton.textContent = state.selectedIds.size === visible.length && visible.length
+            ? "取消全选"
+            : "全选当前结果";
+        selectAllButton.disabled = visible.length === 0;
+        batchDeleteButton.disabled = state.selectedIds.size === 0;
+        batchDeleteButton.querySelector("span:last-child").textContent =
+            state.selectedIds.size ? `移入回收站（${state.selectedIds.size}）` : "移入回收站";
         if (state.loading) {
             list.replaceChildren(make("p", "materials-ui-state", "正在读取资料…"));
         } else if (state.error) {
@@ -602,19 +666,107 @@ export default async function mount(root, context) {
         button.addEventListener("click", () => {
             state.category = value;
             state.selectedId = "";
+            resetBatchSelection();
+            closeMoreMenu();
             ensureSelection();
             renderView();
         });
         return button;
     }
 
+    function toggleBatchMode() {
+        if (state.view !== "active") {
+            return;
+        }
+        state.selectionMode = !state.selectionMode;
+        if (!state.selectionMode) {
+            state.selectedIds.clear();
+        }
+        closeMoreMenu();
+        renderView();
+    }
+
+    function resetBatchSelection() {
+        state.selectionMode = false;
+        state.selectedIds.clear();
+    }
+
+    function toggleMaterialSelection(item) {
+        if (state.selectedIds.has(item.id)) {
+            state.selectedIds.delete(item.id);
+        } else {
+            state.selectedIds.add(item.id);
+        }
+        renderView();
+    }
+
+    function toggleSelectAllVisible() {
+        const visible = sortedFilteredItems();
+        const allSelected = visible.length > 0
+            && visible.every((item) => state.selectedIds.has(item.id));
+        if (allSelected) {
+            visible.forEach((item) => state.selectedIds.delete(item.id));
+        } else {
+            visible.forEach((item) => state.selectedIds.add(item.id));
+        }
+        renderView();
+    }
+
+    async function trashSelectedItems() {
+        const items = state.activeItems.filter((item) => state.selectedIds.has(item.id));
+        if (!items.length) {
+            context.toast?.("请先勾选要移入回收站的资料", "error");
+            return;
+        }
+        const confirmed = await confirmDialog.ask(
+            "批量移入回收站",
+            `确认将选中的 ${items.length} 份资料移入项目回收站？删除后可从回收站恢复。`,
+            `移入回收站（${items.length}）`
+        );
+        if (!confirmed) {
+            return;
+        }
+
+        const failures = [];
+        let completed = 0;
+        for (const item of items) {
+            try {
+                await context.executeAction("materials.trash", { id: item.id }, true);
+                completed += 1;
+            } catch (error) {
+                failures.push(`${item.title || item.fileName || item.id}：${error?.message || "删除失败"}`);
+            }
+        }
+        resetBatchSelection();
+        if (completed) {
+            context.toast?.(`已将 ${completed} 份资料移入回收站`, "success");
+        }
+        if (failures.length) {
+            context.toast?.(`${failures.length} 份资料处理失败`, "error");
+        }
+        await refreshData();
+    }
+
     function materialRow(item) {
         const row = make("div", "materials-ui-row");
-        row.dataset.selected = String(item.id === state.selectedId);
+        const checked = state.selectedIds.has(item.id);
+        row.dataset.selected = String(
+            state.selectionMode ? checked : item.id === state.selectedId
+        );
+        row.dataset.selectionMode = String(state.selectionMode);
 
         const select = make("button", "materials-ui-row-main");
         select.type = "button";
-        select.setAttribute("aria-pressed", String(item.id === state.selectedId));
+        select.setAttribute(
+            "aria-pressed",
+            String(state.selectionMode ? checked : item.id === state.selectedId)
+        );
+        if (state.selectionMode) {
+            select.setAttribute(
+                "aria-label",
+                `${checked ? "取消选择" : "选择"} ${item.title || item.fileName || "资料"}`
+            );
+        }
 
         const copy = make("span", "materials-ui-row-copy");
         const rowSummary = summaryLine(item);
@@ -631,38 +783,136 @@ export default async function mount(root, context) {
             ),
             rowSummary
         );
+        if (state.selectionMode) {
+            const indicator = make("span", "materials-ui-row-check");
+            indicator.dataset.checked = String(checked);
+            indicator.innerHTML = context.icon(checked ? "check" : "check-plain", 14);
+            select.append(indicator);
+        }
         select.append(
             materialThumbnail(item),
             copy,
             make("span", "materials-ui-row-date", context.formatDate?.(item.updatedAt) || "")
         );
         select.addEventListener("click", () => {
+            if (state.selectionMode) {
+                toggleMaterialSelection(item);
+                return;
+            }
             state.selectedId = item.id;
+            closeMoreMenu();
             renderView();
         });
         row.append(select);
 
-        if (state.view === "active") {
-            const supported = materialSummarySupported(item.format);
-            const summaryState = state.summaries.get(item.id);
-            const loading = summaryState?.status === "loading";
-            const summaryButton = iconButton(
-                context,
-                "spark",
-                loading
-                    ? "摘要生成中"
-                    : supported
-                        ? summaryState?.status === "ready" ? "重新生成摘要" : "生成摘要"
-                        : "该格式不支持摘要"
-            );
-            summaryButton.classList.add("materials-ui-row-summary-button");
-            summaryButton.disabled = loading || !supported;
-            summaryButton.addEventListener("click", () => {
-                void generateSummary(item, { manual: true });
+        if (state.view === "active" && !state.selectionMode) {
+            const actions = make("div", "materials-ui-row-actions");
+            const openButton = make("button", "materials-ui-row-open");
+            openButton.type = "button";
+            openButton.append(iconNode(context, "arrow", 14), make("span", "", "打开"));
+            openButton.addEventListener("click", () => void openMaterial(item));
+
+            const moreButton = make("button", "materials-ui-row-more");
+            moreButton.type = "button";
+            moreButton.textContent = "⋯";
+            moreButton.setAttribute("aria-label", "更多资料操作");
+            moreButton.setAttribute("aria-haspopup", "menu");
+            moreButton.addEventListener("click", (event) => {
+                event.stopPropagation();
+                openMaterialMoreMenu(item, moreButton);
             });
-            row.append(summaryButton);
+            actions.append(openButton, moreButton);
+            row.append(actions);
         }
         return row;
+    }
+
+    async function openMaterial(item, { chooseApplication = false } = {}) {
+        closeMoreMenu();
+        try {
+            await context.executeAction(
+                chooseApplication ? "materials.openWith" : "materials.open",
+                { id: item.id },
+                true
+            );
+            context.toast?.(
+                chooseApplication ? "已打开应用选择器" : "已请求默认应用打开资料",
+                "success"
+            );
+        } catch (error) {
+            showError(error);
+        }
+    }
+
+    function openMaterialMoreMenu(item, anchor) {
+        closeMoreMenu();
+        moreMenuAnchor = anchor;
+
+        const choose = make("button", "materials-ui-row-menu-item", "选择打开方式…");
+        choose.type = "button";
+        choose.setAttribute("role", "menuitem");
+        choose.prepend(iconNode(context, "arrow", 15));
+        choose.addEventListener("click", () => {
+            void openMaterial(item, { chooseApplication: true });
+        });
+
+        const edit = make("button", "materials-ui-row-menu-item", "编辑资料信息");
+        edit.type = "button";
+        edit.setAttribute("role", "menuitem");
+        edit.prepend(iconNode(context, "file", 15));
+        edit.addEventListener("click", () => {
+            closeMoreMenu();
+            editDialog.open(item);
+        });
+
+        const trash = make("button", "materials-ui-row-menu-item is-danger", "移入回收站");
+        trash.type = "button";
+        trash.setAttribute("role", "menuitem");
+        trash.prepend(iconNode(context, "trash", 15));
+        trash.addEventListener("click", () => {
+            closeMoreMenu();
+            void moveToTrash(item);
+        });
+
+        moreMenu.replaceChildren(choose, edit, trash);
+        moreMenu.hidden = false;
+        positionMoreMenu(anchor);
+        anchor.setAttribute("aria-expanded", "true");
+    }
+
+    function positionMoreMenu(anchor) {
+        const rect = anchor.getBoundingClientRect();
+        const menuRect = moreMenu.getBoundingClientRect();
+        const margin = 8;
+        const maxLeft = window.innerWidth - menuRect.width - margin;
+        let left = Math.max(margin, Math.min(rect.right - menuRect.width, maxLeft));
+        let top = rect.bottom + 6;
+        if (top + menuRect.height > window.innerHeight - margin) {
+            top = Math.max(margin, rect.top - menuRect.height - 6);
+        }
+        moreMenu.style.left = `${left}px`;
+        moreMenu.style.top = `${top}px`;
+    }
+
+    function dismissMoreMenu(event) {
+        if (moreMenu.hidden) {
+            return;
+        }
+        if (event.target instanceof Element
+                && (event.target.closest(".materials-ui-row-menu")
+                    || event.target.closest(".materials-ui-row-more"))) {
+            return;
+        }
+        closeMoreMenu();
+    }
+
+    function closeMoreMenu() {
+        if (!moreMenu.hidden) {
+            moreMenu.hidden = true;
+            moreMenu.replaceChildren();
+        }
+        moreMenuAnchor?.setAttribute("aria-expanded", "false");
+        moreMenuAnchor = null;
     }
 
     function materialThumbnail(item) {
@@ -736,12 +986,26 @@ export default async function mount(root, context) {
         const formatChip = make("span", "materials-ui-format", item.format || "FILE");
         const actions = make("div", "materials-ui-detail-actions");
         if (state.view === "active") {
+            const supported = materialSummarySupported(item.format);
+            const summaryState = state.summaries.get(item.id);
+            const summaryLoading = summaryState?.status === "loading";
+            const summaryButton = iconTextButton(
+                context,
+                "spark",
+                summaryLoading
+                    ? "摘要生成中"
+                    : supported
+                        ? summaryState?.status === "ready" ? "重新生成摘要" : "生成摘要"
+                        : "摘要不支持",
+                "materials-ui-secondary materials-ui-summary-action"
+            );
+            summaryButton.disabled = summaryLoading || !supported;
+            summaryButton.addEventListener("click", () => {
+                void generateSummary(item, { manual: true });
+            });
             const edit = iconButton(context, "file", "编辑资料信息");
-            const trash = iconButton(context, "trash", "移入回收站");
-            trash.classList.add("is-danger");
             edit.addEventListener("click", () => editDialog.open(item));
-            trash.addEventListener("click", () => void moveToTrash(item));
-            actions.append(edit, trash);
+            actions.append(summaryButton, edit);
         } else {
             const restore = iconTextButton(context, "undo", "恢复资料", "materials-ui-secondary");
             restore.addEventListener("click", () => void restoreItem(item));
@@ -787,8 +1051,39 @@ export default async function mount(root, context) {
             tags,
             metadata,
             description,
+            renderDetailSummary(item),
             renderPreview(item)
         );
+    }
+
+    function renderDetailSummary(item) {
+        if (state.view !== "active") {
+            const hiddenSummary = make("span");
+            hiddenSummary.hidden = true;
+            return hiddenSummary;
+        }
+        const panel = make("section", "materials-ui-detail-summary");
+        const heading = make("h3", "materials-ui-detail-summary-title");
+        heading.append(iconNode(context, "spark", 16), make("span", "", "AI 摘要"));
+        const current = state.summaries.get(item.id);
+        let message = "尚未生成摘要";
+        let stateName = "empty";
+        if (!materialSummarySupported(item.format)) {
+            message = "该文件格式暂不支持摘要";
+            stateName = "muted";
+        } else if (current?.status === "loading") {
+            message = "正在生成摘要…";
+            stateName = "loading";
+        } else if (current?.status === "ready" && current.text) {
+            message = current.text;
+            stateName = "ready";
+        } else if (current?.status === "error") {
+            message = current.message || "摘要生成失败";
+            stateName = "error";
+        }
+        panel.dataset.state = stateName;
+        panel.append(heading, make("p", "materials-ui-detail-summary-copy", message));
+        return panel;
     }
 
     function metaRow(label, value) {
@@ -1532,6 +1827,10 @@ export default async function mount(root, context) {
             uploadAlertTimer = null;
         }
         uploadAlert.alert.remove();
+        document.removeEventListener("pointerdown", dismissMoreMenu, true);
+        document.removeEventListener("scroll", closeMoreMenu, true);
+        window.removeEventListener("resize", closeMoreMenu);
+        closeMoreMenu();
         window.removeEventListener("dragend", resetMaterialDragState);
         window.removeEventListener("blur", resetMaterialDragState);
         autoSummaryRunVersion += 1;

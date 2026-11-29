@@ -27,8 +27,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class MaterialsModuleTest {
@@ -92,6 +94,22 @@ class MaterialsModuleTest {
         ))).isTrue();
         assertThat(module.query("materials.list", Map.of(), runtime))
                 .containsEntry("count", 1);
+
+        Path storedFile = runtime.resolveWorkspacePath(
+                "modules/module_materials/files/" + id + "/file.pdf"
+        );
+        ModuleResult opened = module.execute(
+                invocation("materials.open", Map.of("id", id)),
+                runtime
+        );
+        ModuleResult openedWithDialog = module.execute(
+                invocation("materials.openWith", Map.of("id", id)),
+                runtime
+        );
+        assertThat(opened.message()).contains("默认应用");
+        assertThat(openedWithDialog.message()).contains("选择打开方式");
+        verify(runtime).openFile(eq(storedFile));
+        verify(runtime).openFileWithDialog(eq(storedFile));
 
         ModuleInvocation update = invocation(
                 "materials.update",

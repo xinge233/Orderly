@@ -119,12 +119,21 @@ test("module_materials refreshes only on terminal module events", async () => {
     }, moduleId), false);
 });
 
-test("module_materials exposes guarded import, trash, restore and cleanup paths", async () => {
+test("module_materials exposes guarded import, open, batch trash and cleanup paths", async () => {
     const source = await readFile(moduleUrl, "utf8");
 
     assert.match(source, /context\.executeActionWithFile\(/);
     assert.match(source, /"materials\.trash"/);
     assert.match(source, /"materials\.restore"/);
+    assert.match(source, /"materials\.open"/);
+    assert.match(source, /"materials\.openWith"/);
+    assert.match(source, /materials-ui-row-open/);
+    assert.match(source, /materials-ui-row-more/);
+    assert.match(source, /materials-ui-batch-bar/);
+    assert.match(source, /toggleBatchMode/);
+    assert.match(source, /trashSelectedItems/);
+    assert.match(source, /selectedIds/);
+    assert.match(source, /renderDetailSummary/);
     assert.match(source, /new MutationObserver/);
     assert.match(source, /unsubscribeEvents\?\.\(\)/);
     assert.match(source, /confirmDialog\.ask/);

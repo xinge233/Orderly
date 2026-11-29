@@ -82,6 +82,40 @@
       }
     },
     {
+      "id": "materials.open",
+      "title": "打开资料",
+      "description": "使用操作系统默认应用打开资料库中的普通文件。",
+      "risk": "READ_ONLY",
+      "confirmationRequired": false,
+      "parameters": [
+        { "name": "id", "type": "string", "required": true, "description": "资料 ID" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["opened"],
+        "properties": {
+          "opened": { "type": "boolean" }
+        }
+      }
+    },
+    {
+      "id": "materials.openWith",
+      "title": "选择打开方式",
+      "description": "使用系统“打开方式”对话框选择外部应用打开资料。",
+      "risk": "READ_ONLY",
+      "confirmationRequired": false,
+      "parameters": [
+        { "name": "id", "type": "string", "required": true, "description": "资料 ID" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["opened"],
+        "properties": {
+          "opened": { "type": "boolean" }
+        }
+      }
+    },
+    {
       "id": "materials.trash",
       "title": "移入回收站",
       "description": "把资料文件移入项目回收站，不执行物理删除。",
