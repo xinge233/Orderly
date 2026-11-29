@@ -345,8 +345,11 @@ function createSidebarNoticePreview() {
                             `${moduleTitle}主动发出通知。真实通知可组合文字、图片与动效，点击正文进入模块。`
                         );
                         const status = element("span", "preview-sidebar-notice__status");
+                        const statusIcon = element("span", "preview-sidebar-notice__status-icon");
+                        statusIcon.setAttribute("aria-hidden", "true");
+                        statusIcon.innerHTML = icon("check-plain", 13);
                         status.append(
-                            element("span", "preview-sidebar-notice__dot"),
+                            statusIcon,
                             document.createTextNode("侧栏通知 · 12 秒后自动收起")
                         );
                         root.append(eyebrow, heading, copy, status);

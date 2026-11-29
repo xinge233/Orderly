@@ -335,7 +335,9 @@ test("preview console quickly previews module sidebar notices without host side 
 
     assert.match(css, /\.preview-console__sidebar-notice\[data-previewing="true"\]/);
     assert.match(css, /\.preview-sidebar-notice__status/);
-    assert.match(css, /@keyframes preview-sidebar-notice-dot/);
+    assert.match(noticePreview, /icon\("check-plain", 13\)/);
+    assert.match(css, /\.preview-sidebar-notice__status-icon/);
+    assert.doesNotMatch(noticePreview, /preview-sidebar-notice__dot/);
     assert.match(css, /@media \(max-width: 820px\)[\s\S]*?\.preview-console__sidebar-notice/);
 });
 
