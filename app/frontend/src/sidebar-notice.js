@@ -234,11 +234,22 @@ export function createSidebarNoticeController({ layer, enterModule, onChange, on
         });
     };
 
+    const sidebar = layer.ownerDocument.querySelector("#sidebar");
+    const sidebarObserver = new MutationObserver(schedulePosition);
+    if (sidebar) sidebarObserver.observe(sidebar, { attributes: true, attributeFilter: ["class"] });
+
     function positionAll() {
         if (frame != null) {
             window.cancelAnimationFrame(frame);
             frame = null;
         }
+        if (!order.length) return;
+        const fallback = sidebar?.getBoundingClientRect();
+        const collapsedDesktop = fallback && window.matchMedia("(min-width: 821px)").matches
+            && !sidebar.classList.contains("is-expanded");
+        const railWidth = collapsedDesktop
+            ? Number.parseFloat(getComputedStyle(sidebar).getPropertyValue("--sidebar-width"))
+            : NaN;
         const cascadeByModule = new Map();
         order.forEach((id) => {
             const record = notices.get(id);
@@ -250,13 +261,13 @@ export function createSidebarNoticeController({ layer, enterModule, onChange, on
             }
             const cascade = cascadeByModule.get(record.moduleId) ?? 0;
             cascadeByModule.set(record.moduleId, cascade + 1);
-            const sidebar = layer.ownerDocument.querySelector("#sidebar");
-            const fallback = sidebar?.getBoundingClientRect();
             const anchorRect = record.lastAnchor ?? (fallback
                 ? { left: fallback.left, top: 96, right: fallback.right, bottom: 140 }
                 : { left: 0, top: 96, right: 72, bottom: 140 });
             const placed = clampSidebarNoticeRect({
-                anchor: anchorRect,
+                anchor: Number.isFinite(railWidth)
+                    ? { ...anchorRect, right: Math.min(anchorRect.right, fallback.left + railWidth) }
+                    : anchorRect,
                 viewportWidth: window.innerWidth,
                 viewportHeight: window.innerHeight,
                 width: record.width,
@@ -557,6 +568,7 @@ export function createSidebarNoticeController({ layer, enterModule, onChange, on
     }
 
     function destroy() {
+        sidebarObserver.disconnect();
         window.removeEventListener("resize", schedulePosition);
         window.removeEventListener("scroll", schedulePosition, true);
         if (frame != null) {
