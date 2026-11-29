@@ -86,7 +86,8 @@
         min-width: 0;
     }
 
-    .preview-console__ai-motion[data-playing="true"] {
+    .preview-console__ai-motion[data-playing="true"],
+    .preview-console__sidebar-notice[data-previewing="true"] {
         border-color: color-mix(in srgb, var(--color-accent) 58%, var(--color-line));
         background: var(--color-accent-soft);
         color: var(--color-accent-strong);
@@ -107,6 +108,52 @@
     html[data-orderly-preview-scopes="true"] [data-motion-scope] {
         outline: 1px dashed var(--color-secondary);
         outline-offset: 2px;
+    }
+
+    .preview-sidebar-notice__eyebrow {
+        margin: 0 0 var(--space-2);
+        color: var(--color-secondary);
+        font-size: var(--font-size-caption);
+        font-weight: 800;
+        letter-spacing: 0.08em;
+    }
+
+    .preview-sidebar-notice__title {
+        display: block;
+        max-width: 22ch;
+        font-size: 1.1rem;
+        line-height: 1.35;
+    }
+
+    .preview-sidebar-notice__copy {
+        max-width: 34ch;
+        margin: var(--space-2) 0 var(--space-4);
+        color: var(--color-text-soft);
+        font-size: var(--font-size-small);
+        line-height: 1.6;
+    }
+
+    .preview-sidebar-notice__status {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-2);
+        min-height: 30px;
+        padding: 4px var(--space-3);
+        border: 1px solid color-mix(in srgb, var(--color-safe) 30%, var(--color-line));
+        border-radius: 999px;
+        background: var(--color-safe-soft);
+        color: var(--color-safe);
+        font-size: var(--font-size-caption);
+        font-weight: 700;
+    }
+
+    .preview-sidebar-notice__dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: currentColor;
+        box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 14%, transparent);
+        animation: preview-sidebar-notice-dot var(--duration-ai-activity) var(--ease-out) infinite;
     }
 
     .preview-demo-dialog {
@@ -357,6 +404,13 @@
         }
     }
 
+    @keyframes preview-sidebar-notice-dot {
+        50% {
+            opacity: 0.45;
+            transform: scale(0.82);
+        }
+    }
+
     /* Two clipped layers keep the arrow outline visible after it leaves the rounded bubble. */
     .nav-ai-result::before {
         position: absolute;
@@ -403,6 +457,7 @@
         }
 
         .preview-console__actions .preview-console__ai-motion,
+        .preview-console__actions .preview-console__sidebar-notice,
         .preview-console__actions .preview-console__dialog {
             flex: 1 1 0;
             width: auto;

@@ -31,6 +31,7 @@ test("sidebar notice normalizes module-owned body and actions", () => {
 });
 
 test("sidebar notice clamps module size and duration to framework safety bounds", () => {
+    assert.equal(SIDEBAR_NOTICE_LIMITS.minDurationMs, 300);
     const notice = normalizeSidebarNoticeOptions("module_demo", "演示", {
         mode: "transient",
         durationMs: 1,

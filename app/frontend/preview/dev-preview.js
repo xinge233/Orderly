@@ -1,4 +1,5 @@
 import { icon } from "../src/icons.js";
+import { createSidebarNoticeController } from "../src/sidebar-notice.js";
 
 const SETTINGS_KEY = "orderly.settings.v1";
 const MOTION_VALUES = new Set(["gentle", "minimal", "none"]);
@@ -157,6 +158,247 @@ async function playAiModuleCallSequence(button, hint, defaultHint) {
     }
 }
 
+function createSidebarNoticePreview() {
+    let controller = null;
+    let dismissActive = null;
+    let preparing = false;
+    let layerNode = null;
+    let followFrame = null;
+    let followUntil = 0;
+
+    const splitCssTokens = (value) => {
+        const tokens = [];
+        let depth = 0;
+        let start = 0;
+        for (let index = 0; index < value.length; index += 1) {
+            const character = value[index];
+            if (character === "(") {
+                depth += 1;
+            } else if (character === ")") {
+                depth = Math.max(0, depth - 1);
+            } else if (/\s/.test(character) && depth === 0) {
+                const token = value.slice(start, index).trim();
+                if (token) tokens.push(token);
+                start = index + 1;
+            }
+        }
+        const finalToken = value.slice(start).trim();
+        if (finalToken) tokens.push(finalToken);
+        return tokens;
+    };
+
+    const cssLengthToPixels = (value, percentageBasis) => {
+        const normalized = String(value ?? "").trim();
+        if (!normalized) return null;
+        if (/^-?(?:\d+\.?\d*|\.\d+)px$/.test(normalized)) {
+            return Number.parseFloat(normalized);
+        }
+        if (/^-?(?:\d+\.?\d*|\.\d+)%$/.test(normalized)) {
+            return percentageBasis * Number.parseFloat(normalized) / 100;
+        }
+        const calc = normalized.match(
+            /^calc\(\s*(-?(?:\d+\.?\d*|\.\d+))%\s*([+-])\s*(-?(?:\d+\.?\d*|\.\d+))px\s*\)$/
+        );
+        if (!calc) return null;
+        const percentage = Number.parseFloat(calc[1]);
+        const offset = Number.parseFloat(calc[3]) * (calc[2] === "-" ? -1 : 1);
+        return percentageBasis * percentage / 100 + offset;
+    };
+
+    const rightClipInset = (sidebar, width) => {
+        const clipPath = getComputedStyle(sidebar).clipPath;
+        if (!clipPath || clipPath === "none") return 0;
+        const inset = clipPath.match(/^inset\((.*)\)$/);
+        if (!inset) return null;
+        const tokens = splitCssTokens(inset[1]);
+        const rightToken = tokens.length >= 3 ? tokens[1] : tokens.length === 2 ? tokens[1] : tokens[0];
+        const parsed = cssLengthToPixels(rightToken, width);
+        return parsed == null ? null : Math.max(0, Math.min(width, parsed));
+    };
+
+    const activeNotice = () => layerNode?.querySelector(
+        '.module-sidebar-notice[data-notice-key="dev-preview-sidebar-notice"]'
+    ) || null;
+
+    const stopFollowing = () => {
+        if (followFrame != null) {
+            window.cancelAnimationFrame(followFrame);
+            followFrame = null;
+        }
+        followUntil = 0;
+    };
+
+    const positionActiveNotice = () => {
+        const notice = activeNotice();
+        const sidebar = document.querySelector("#sidebar");
+        if (!notice || !sidebar || !window.matchMedia(DESKTOP_SIDEBAR_QUERY).matches) {
+            return;
+        }
+        const sidebarRect = sidebar.getBoundingClientRect();
+        const rootStyle = getComputedStyle(document.documentElement);
+        const collapsedWidth = Number.parseFloat(rootStyle.getPropertyValue("--sidebar-width"))
+            || sidebarRect.width;
+        const clipInset = rightClipInset(sidebar, sidebarRect.width);
+        const visibleRight = clipInset == null
+            ? sidebar.classList.contains("is-expanded")
+                ? sidebarRect.right
+                : Math.min(sidebarRect.right, sidebarRect.left + collapsedWidth)
+            : sidebarRect.right - clipInset;
+        const gap = Number.parseFloat(rootStyle.getPropertyValue("--space-3")) || 12;
+        const viewportMargin = Number.parseFloat(rootStyle.getPropertyValue("--space-2")) || 8;
+        const width = notice.getBoundingClientRect().width;
+        const left = Math.max(
+            viewportMargin,
+            Math.min(visibleRight + gap, window.innerWidth - width - viewportMargin)
+        );
+        notice.style.left = `${left}px`;
+    };
+
+    const followSidebarMotion = (durationMs = 520) => {
+        if (!activeNotice()) {
+            return;
+        }
+        followUntil = Math.max(followUntil, performance.now() + durationMs);
+        if (followFrame != null) {
+            return;
+        }
+        const tick = () => {
+            followFrame = null;
+            positionActiveNotice();
+            if (performance.now() < followUntil) {
+                followFrame = window.requestAnimationFrame(tick);
+            }
+        };
+        followFrame = window.requestAnimationFrame(tick);
+    };
+
+    const sidebar = document.querySelector("#sidebar");
+    if (sidebar) {
+        const sidebarObserver = new MutationObserver(() => followSidebarMotion());
+        sidebarObserver.observe(sidebar, { attributes: true, attributeFilter: ["class"] });
+        window.addEventListener("resize", () => followSidebarMotion(220), { passive: true });
+    }
+
+    return async function toggleSidebarNoticePreview(button, hint, defaultHint) {
+        if (button.dataset.previewing === "true") {
+            dismissActive?.();
+            return;
+        }
+        if (preparing) {
+            return;
+        }
+        const moduleButton = previewModuleButton();
+        const layer = document.querySelector("#module-sidebar-notice-layer");
+        if (!moduleButton || !layer) {
+            hint.textContent = "未找到可预览的模块导航，无法播放侧栏通知。";
+            return;
+        }
+
+        preparing = true;
+        button.disabled = true;
+        button.setAttribute("aria-busy", "true");
+        hint.textContent = "正在准备模块侧栏通知快速预览；不会触发真实模块事件。";
+
+        let openedMobileSidebar = false;
+        try {
+            const sidebar = document.querySelector("#sidebar");
+            if (window.matchMedia("(max-width: 820px)").matches
+                && sidebar && !sidebar.classList.contains("is-open")) {
+                document.querySelector("#mobile-menu")?.click();
+                openedMobileSidebar = sidebar.classList.contains("is-open");
+                if (openedMobileSidebar) {
+                    await delay(220);
+                }
+            }
+
+            if (!controller) {
+                layerNode = layer;
+                controller = createSidebarNoticeController({
+                    layer,
+                    enterModule: async (moduleId) => {
+                        hint.textContent = `已响应通知正文点击（${moduleId}）；预览不会切换真实模块。`;
+                    },
+                    onError: (error) => {
+                        hint.textContent = `侧栏通知预览失败：${error instanceof Error ? error.message : String(error)}`;
+                    }
+                });
+            }
+
+            const moduleId = moduleButton.dataset.moduleId;
+            const moduleTitle = moduleButton.querySelector(".nav-copy strong")?.textContent?.trim()
+                || moduleId;
+            const notice = controller.show(
+                { moduleId, title: moduleTitle },
+                {
+                    key: "dev-preview-sidebar-notice",
+                    title: `${moduleTitle}通知预览`,
+                    mode: "transient",
+                    durationMs: 12000,
+                    width: window.matchMedia(DESKTOP_SIDEBAR_QUERY).matches ? 380 : 340,
+                    height: window.matchMedia(DESKTOP_SIDEBAR_QUERY).matches ? 250 : 232,
+                    renderBody(root) {
+                        const eyebrow = element("p", "preview-sidebar-notice__eyebrow", "MODULE NOTICE");
+                        const heading = element("strong", "preview-sidebar-notice__title", "模块已准备好下一步");
+                        const copy = element(
+                            "p",
+                            "preview-sidebar-notice__copy",
+                            `${moduleTitle}主动发出通知。真实通知可组合文字、图片与动效，点击正文进入模块。`
+                        );
+                        const status = element("span", "preview-sidebar-notice__status");
+                        status.append(
+                            element("span", "preview-sidebar-notice__dot"),
+                            document.createTextNode("侧栏通知 · 12 秒后自动收起")
+                        );
+                        root.append(eyebrow, heading, copy, status);
+                        return () => {
+                            stopFollowing();
+                            layerNode = null;
+                            dismissActive = null;
+                            button.dataset.previewing = "false";
+                            button.setAttribute("aria-pressed", "false");
+                            hint.textContent = defaultHint;
+                            if (openedMobileSidebar) {
+                                openedMobileSidebar = false;
+                                document.querySelector("#mobile-scrim")?.click();
+                            }
+                        };
+                    },
+                    actions: [
+                        {
+                            id: "later",
+                            label: "稍后",
+                            closeOnSelect: true,
+                            onSelect: async () => {}
+                        },
+                        {
+                            id: "open",
+                            label: "知道了",
+                            tone: "primary",
+                            closeOnSelect: true,
+                            onSelect: async () => {}
+                        }
+                    ]
+                }
+            );
+            dismissActive = notice.dismiss;
+            positionActiveNotice();
+            followSidebarMotion();
+            button.dataset.previewing = "true";
+            button.setAttribute("aria-pressed", "true");
+            hint.textContent = "正在预览模块侧栏通知；点击正文、关闭按钮或“知道了”可退出。再次点击控制条按钮也可收起。";
+        } catch (error) {
+            if (openedMobileSidebar) {
+                document.querySelector("#mobile-scrim")?.click();
+            }
+            hint.textContent = `侧栏通知预览失败：${error instanceof Error ? error.message : String(error)}`;
+        } finally {
+            preparing = false;
+            button.disabled = false;
+            button.setAttribute("aria-busy", "false");
+        }
+    };
+}
+
 function element(tagName, className = "", text = "") {
     const node = document.createElement(tagName);
     if (className) {
@@ -306,6 +548,16 @@ function createConsole() {
     aiMotionButton.dataset.playing = "false";
     aiMotionButton.title = "播放 AI 调用模块时的侧栏进度与成功标记动效，仅操作预览界面";
 
+    const sidebarNoticeButton = element(
+        "button",
+        "preview-console__sidebar-notice",
+        "侧栏通知"
+    );
+    sidebarNoticeButton.type = "button";
+    sidebarNoticeButton.dataset.previewing = "false";
+    sidebarNoticeButton.setAttribute("aria-pressed", "false");
+    sidebarNoticeButton.title = "快速预览模块主动发起的侧栏通知，仅操作预览界面";
+
     const dialogButton = element("button", "preview-console__dialog", "弹窗");
     dialogButton.type = "button";
     dialogButton.title = "打开自定义 AI 调用确认弹窗演示，仅操作预览界面";
@@ -330,7 +582,13 @@ function createConsole() {
         "框架样式即时 HMR；主题与模块 CSS 修改后自动刷新。Alt+P 收起。"
     );
 
-    actions.append(aiMotionButton, dialogButton, scopesButton, reloadButton);
+    actions.append(
+        aiMotionButton,
+        sidebarNoticeButton,
+        dialogButton,
+        scopesButton,
+        reloadButton
+    );
 
     consoleNode.append(
         brand,
@@ -356,8 +614,12 @@ function createConsole() {
 
     const defaultHint = hint.textContent;
     const demoDialog = createPreviewDemoDialog(dialogButton, hint, defaultHint);
+    const toggleSidebarNoticePreview = createSidebarNoticePreview();
     aiMotionButton.addEventListener("click", () => {
         void playAiModuleCallSequence(aiMotionButton, hint, defaultHint);
+    });
+    sidebarNoticeButton.addEventListener("click", () => {
+        void toggleSidebarNoticePreview(sidebarNoticeButton, hint, defaultHint);
     });
     dialogButton.addEventListener("click", () => {
         if (demoDialog.open) {
