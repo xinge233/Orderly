@@ -88,9 +88,16 @@ test("framework exposes runtime notice capability and top-level layer", async ()
     const app = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
     const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
     const css = await readFile(new URL("../styles/app.css", import.meta.url), "utf8");
+    const controller = await readFile(new URL("../src/sidebar-notice.js", import.meta.url), "utf8");
 
     assert.match(app, /context\.sidebarNotice|sidebarNotice: Object\.freeze/);
     assert.match(app, /sidebarNoticeController\?\.positionAll\(\)/);
     assert.match(html, /id="module-sidebar-notice-layer"/);
     assert.match(css, /\.module-sidebar-notice-layer/);
+    assert.match(app, /onChange: reconcileDesktopSidebarForNoticeChange/);
+    assert.match(controller, /onChange\?: \(\) => void/);
+    assert.match(controller, /function notifyStateChange\(\)/);
+    assert.match(controller, /notifyStateChange\(\);/);
+    assert.match(controller, /pointerenter", pause/);
+    assert.match(controller, /focusin", focusIn/);
 });
