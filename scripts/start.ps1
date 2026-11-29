@@ -122,6 +122,58 @@ function Invoke-NativeCapture {
     }
 }
 
+function Test-Jdk21 {
+    param([string]$Directory)
+
+    if ([string]::IsNullOrWhiteSpace($Directory)) {
+        return $false
+    }
+    $javaExe = [System.IO.Path]::Combine($Directory, "bin\java.exe")
+    if (-not (Test-Path -LiteralPath $javaExe -PathType Leaf) -or
+            -not (Test-Path -LiteralPath ([System.IO.Path]::Combine($Directory, "bin\javac.exe")) -PathType Leaf)) {
+        return $false
+    }
+    $version = Invoke-NativeCapture -FilePath $javaExe -Arguments @("-version")
+    return $version.ExitCode -eq 0 -and $version.Output -match 'version "21(?:[.+"-])'
+}
+
+function Resolve-Jdk21 {
+    if (Test-Jdk21 $env:JAVA_HOME) {
+        return (Resolve-Path -LiteralPath $env:JAVA_HOME).ProviderPath
+    }
+    foreach ($java in @(Get-Command java.exe -CommandType Application -All -ErrorAction SilentlyContinue)) {
+        $candidate = Split-Path -Parent (Split-Path -Parent $java.Source)
+        if (Test-Jdk21 $candidate) {
+            return $candidate
+        }
+        # java.exe 可能是跳转程序；读取 JVM 自身报告的安装目录。
+        $settings = Invoke-NativeCapture -FilePath $java.Source -Arguments @("-XshowSettings:properties", "-version")
+        if ($settings.ExitCode -eq 0 -and $settings.Output -match '(?m)^\s*java\.home\s*=\s*([^\r\n]+)') {
+            $candidate = $Matches[1].Trim()
+            if (Test-Jdk21 $candidate) {
+                return $candidate
+            }
+        }
+    }
+    $patterns = @(
+        foreach ($programFiles in @($env:ProgramFiles, $env:ProgramW6432) | Where-Object { $_ } | Select-Object -Unique) {
+            Join-Path $programFiles "Java\jdk-21*"
+            Join-Path $programFiles "Eclipse Adoptium\jdk-21*"
+        }
+        if ($env:USERPROFILE) {
+            Join-Path $env:USERPROFILE ".jdks\*21*"
+        }
+    )
+    foreach ($pattern in $patterns) {
+        foreach ($candidate in @(Get-ChildItem -Directory -Path $pattern -ErrorAction SilentlyContinue)) {
+            if (Test-Jdk21 $candidate.FullName) {
+                return $candidate.FullName
+            }
+        }
+    }
+    throw "未找到 JDK 21。请将 JAVA_HOME 指向本机的 JDK 21 安装目录，或将其 bin 目录加入 PATH。"
+}
+
 function Get-FreeTcpPort {
     # 让操作系统分配一个仅回环可用的临时端口；释放后仍由后续健康检查确认实际启动成功。
     $listener = [System.Net.Sockets.TcpListener]::new(
@@ -493,34 +545,20 @@ function Invoke-BackgroundStart {
                     -PassThru
             }
             else {
-            if ($OfflineMode) {
-                $python = Join-Path $repoRoot "ai\.venv\Scripts\python.exe"
-                if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
-                    throw "严格离线启动需要现有 ai/.venv。"
-                }
-            }
-            else {
-                if (-not (Test-Path -LiteralPath $aiEnvScript -PathType Leaf)) {
-                    throw "未找到 Python AI 环境脚本：$aiEnvScript"
-                }
-                $python = & $aiEnvScript
-            }
-            if (-not $python -or -not (Test-Path -LiteralPath $python -PathType Leaf)) {
-                throw "Python AI 环境准备失败。"
-            }
-            $aiProcess = Start-Process `
-                -FilePath $python `
-                -ArgumentList (Join-ProcessArguments @(
-                    "-m",
-                    "orderly_ai",
-                    "--port",
-                    [string]$aiPort
-                )) `
-                -WorkingDirectory $repoRoot `
-                -WindowStyle Hidden `
-                -RedirectStandardOutput $aiOut `
-                -RedirectStandardError $aiErr `
-                -PassThru
+                $python = & $aiEnvScript -Offline:$OfflineMode
+                $aiProcess = Start-Process `
+                    -FilePath $python `
+                    -ArgumentList (Join-ProcessArguments @(
+                        "-m",
+                        "orderly_ai",
+                        "--port",
+                        [string]$aiPort
+                    )) `
+                    -WorkingDirectory $repoRoot `
+                    -WindowStyle Hidden `
+                    -RedirectStandardOutput $aiOut `
+                    -RedirectStandardError $aiErr `
+                    -PassThru
             }
             Wait-AiService -BaseUrl $aiBaseUrl -Token $env:ORDERLY_AI_IPC_TOKEN -Process $aiProcess
             Write-Host "AI 服务已就绪：$aiBaseUrl"
@@ -582,181 +620,164 @@ function Invoke-BackgroundStart {
     }
 }
 
-$runtime = $null
-if (-not [string]::IsNullOrWhiteSpace($RuntimeManifest)) {
-    $runtime = Read-RuntimeManifest $RuntimeManifest
-}
-
-# 源码模式先按内容指纹判断是否需要构建；运行包模式只校验清单中的 JAR。
-if (-not $SkipBuild -and $null -eq $runtime) {
-    $buildArguments = @{
-        SkipTests = $true
-        MaxParallel = $MaxParallel
-    }
-    if ($Offline -or $MavenOffline) {
-        $buildArguments.Offline = $true
-    }
-    if ($MavenOffline -and [string]::IsNullOrWhiteSpace($MavenRepository)) {
-        $MavenRepository = Join-Path $repoRoot "maven-repository"
-    }
-    if (-not [string]::IsNullOrWhiteSpace($MavenRepository)) {
-        $buildArguments.MavenRepository = $MavenRepository
-    }
-    if ($ForceBuild) {
-        Write-Host "强制完整构建：-ForceBuild"
-        & (Join-Path $PSScriptRoot "build.ps1") @buildArguments
-    }
-    else {
-        Invoke-RequiredBuild -BaseBuildArguments $buildArguments
-    }
-}
-
-# 显式校验 JAVA_HOME，而不依赖 PATH，防止构建或启动阶段悄悄切换到其他 JDK。
-if ([string]::IsNullOrWhiteSpace($env:JAVA_HOME)) {
-    throw "JAVA_HOME 未设置；启动必须显式使用 JDK 21。"
-}
-$javaExe = Join-Path $env:JAVA_HOME "bin\java.exe"
-if (-not (Test-Path -LiteralPath $javaExe -PathType Leaf)) {
-    throw "JAVA_HOME 下未找到 java.exe：$javaExe"
-}
-$javaVersion = Invoke-NativeCapture -FilePath $javaExe -Arguments @("-version")
-if ($javaVersion.ExitCode -ne 0 -or $javaVersion.Output -notmatch 'version "(?<major>\d+)' -or [int]$Matches.major -ne 21) {
-    throw "启动需要 JDK 21，当前 JAVA_HOME Java 输出：`n$($javaVersion.Output)"
-}
-
-# 运行包按清单使用固定 JAR；开发模式优先使用构建清单，-SkipBuild 时兼容旧产物。
-if ($null -ne $runtime) {
-    $jar = Get-Item -LiteralPath $runtime.HostJar -Force
-    $modulesRoot = $runtime.ModulesRoot
-    $themesRoot = $runtime.ThemesRoot
-}
-else {
-    $buildManifest = Read-OrderlyBuildManifest $buildManifestPath
-    if ($null -ne $buildManifest -and
-            (Test-OrderlyManifestArtifact `
-                -RepoRoot $repoRoot `
-                -Artifact $buildManifest.host.artifact)) {
-        $jar = Get-Item `
-            -LiteralPath (Join-Path $repoRoot ([string]$buildManifest.host.artifact.path)) `
-            -Force
-    }
-    else {
-        $jar = Get-ChildItem -LiteralPath (Join-Path $hostRoot "target") -Filter "*.jar" -File |
-            Where-Object {
-                $_.Name -notlike "*.original" -and
-                $_.Name -notlike "*-launcher.jar"
-            } |
-            Sort-Object LastWriteTime -Descending |
-            Select-Object -First 1
-    }
-}
-if (-not $jar) {
-    throw "未找到可运行的 host JAR。"
-}
-
-if ($BackgroundModules -or $null -ne $runtime) {
-    Invoke-BackgroundStart `
-        -JavaExecutable $javaExe `
-        -HostJar $jar.FullName `
-        -ModulesDirectory $modulesRoot `
-        -ThemesDirectory $themesRoot `
-        -HttpPort $Port `
-        -AiExecutable $aiExecutablePath `
-        -OfflineMode:$Offline `
-        -SkipMavenTests:(-not $RuntimeManifest) `
-        -UseMavenOffline:($Offline -or $MavenOffline) `
-        -Repository $MavenRepository `
-        -SkipBackgroundModules:($null -ne $runtime)
-    return
-}
-
-$python = ""
-if ([string]::IsNullOrWhiteSpace($AiExecutable) -and $Offline) {
-    # 严格 Maven 离线启动不得触发 ensure-env 的 pip 网络安装；复用已准备好的 AI 环境。
-    $python = Join-Path $repoRoot "ai\.venv\Scripts\python.exe"
-    if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
-        throw "严格离线启动需要现有 ai/.venv；未运行 ensure-env.ps1，也不会联网安装 Python 依赖。"
-    }
-}
-elseif ([string]::IsNullOrWhiteSpace($AiExecutable)) {
-    if (-not (Test-Path -LiteralPath $aiEnvScript -PathType Leaf)) {
-        throw "未找到 Python AI 环境脚本：$aiEnvScript"
-    }
-    $python = & $aiEnvScript
-}
-if ([string]::IsNullOrWhiteSpace($AiExecutable) -and
-        (-not $python -or -not (Test-Path -LiteralPath $python -PathType Leaf))) {
-    throw "Python AI 环境准备失败。"
-}
-
-# 以下所有启动命令都以仓库根为工作目录；finally 必须恢复调用方目录和环境变量。
-Push-Location $repoRoot
-$aiProcess = $null
-$previousToken = $env:ORDERLY_AI_IPC_TOKEN
-$previousAiPort = $env:ORDERLY_AI_PORT
+# 将选定的 JDK 同时传给 Java 宿主和此次启动的 Maven 子进程。
+$previousJavaHome = $env:JAVA_HOME
+$env:JAVA_HOME = Resolve-Jdk21
 try {
-    # 先分配端口和令牌，再启动 Python 并等待健康；Java 只会在 AI 已就绪后启动。
-    $aiPort = Get-FreeTcpPort
-    $aiBaseUrl = "http://127.0.0.1:$aiPort"
-    $aiToken = New-IpcToken
-    $env:ORDERLY_AI_IPC_TOKEN = $aiToken
-    $env:ORDERLY_AI_PORT = [string]$aiPort
+    $runtime = $null
+    if (-not [string]::IsNullOrWhiteSpace($RuntimeManifest)) {
+        $runtime = Read-RuntimeManifest $RuntimeManifest
+    }
 
-    Write-Host "使用 Java：$javaExe"
-    Write-Host "模块目录：$modulesRoot"
-    Write-Host "AI 服务：$aiBaseUrl"
-    Write-Host "本地地址：http://127.0.0.1:$Port/"
-    # Python 作为受控子进程后台运行，日志和生命周期由当前启动会话负责。
-    if (-not [string]::IsNullOrWhiteSpace($AiExecutable)) {
-        $aiProcess = Start-Process `
-            -FilePath $AiExecutable `
-            -ArgumentList (Join-ProcessArguments @("--port", [string]$aiPort)) `
-            -WorkingDirectory (Split-Path -Parent $AiExecutable) `
-            -WindowStyle Hidden `
-            -PassThru
+    # 源码模式先按内容指纹判断是否需要构建；运行包模式只校验清单中的 JAR。
+    if (-not $SkipBuild -and $null -eq $runtime) {
+        $buildArguments = @{
+            SkipTests = $true
+            MaxParallel = $MaxParallel
+        }
+        if ($Offline -or $MavenOffline) {
+            $buildArguments.Offline = $true
+        }
+        if ($MavenOffline -and [string]::IsNullOrWhiteSpace($MavenRepository)) {
+            $MavenRepository = Join-Path $repoRoot "maven-repository"
+        }
+        if (-not [string]::IsNullOrWhiteSpace($MavenRepository)) {
+            $buildArguments.MavenRepository = $MavenRepository
+        }
+        if ($ForceBuild) {
+            Write-Host "强制完整构建：-ForceBuild"
+            & (Join-Path $PSScriptRoot "build.ps1") @buildArguments
+        }
+        else {
+            Invoke-RequiredBuild -BaseBuildArguments $buildArguments
+        }
+    }
+
+    $javaExe = Join-Path $env:JAVA_HOME "bin\java.exe"
+
+    # 运行包按清单使用固定 JAR；开发模式优先使用构建清单，-SkipBuild 时兼容旧产物。
+    if ($null -ne $runtime) {
+        $jar = Get-Item -LiteralPath $runtime.HostJar -Force
+        $modulesRoot = $runtime.ModulesRoot
+        $themesRoot = $runtime.ThemesRoot
     }
     else {
-        $aiProcess = Start-Process -FilePath $python `
-            -ArgumentList @("-m", "orderly_ai", "--port", [string]$aiPort) `
-            -WorkingDirectory $repoRoot `
-            -WindowStyle Hidden `
-            -PassThru
-    }
-    Wait-AiService -BaseUrl $aiBaseUrl -Token $aiToken -Process $aiProcess
-
-    # Java 是前台长驻进程。暂时使用 Continue 以读取真实退出码，随后由本脚本统一转成明确失败。
-    $previousErrorActionPreference = $ErrorActionPreference
-    try {
-        $ErrorActionPreference = "Continue"
-        $hostArguments = @(
-            "-Dorderly.modules-dir=$modulesRoot",
-            "-Dorderly.themes-dir=$themesRoot",
-            "-Dorderly.ai-service.url=$aiBaseUrl",
-            "-jar",
-            $jar.FullName,
-            "--server.port=$Port"
-        )
-        if (-not [string]::IsNullOrWhiteSpace($env:ORDERLY_DATA_DIR)) {
-            $hostArguments = @("-Dorderly.data-dir=$env:ORDERLY_DATA_DIR") + $hostArguments
+        $buildManifest = Read-OrderlyBuildManifest $buildManifestPath
+        if ($null -ne $buildManifest -and
+                (Test-OrderlyManifestArtifact `
+                    -RepoRoot $repoRoot `
+                    -Artifact $buildManifest.host.artifact)) {
+            $jar = Get-Item `
+                -LiteralPath (Join-Path $repoRoot ([string]$buildManifest.host.artifact.path)) `
+                -Force
         }
-        & $javaExe @hostArguments
-        $appExitCode = $LASTEXITCODE
+        else {
+            $jar = Get-ChildItem -LiteralPath (Join-Path $hostRoot "target") -Filter "*.jar" -File |
+                Where-Object {
+                    $_.Name -notlike "*.original" -and
+                    $_.Name -notlike "*-launcher.jar"
+                } |
+                Sort-Object LastWriteTime -Descending |
+                Select-Object -First 1
+        }
+    }
+    if (-not $jar) {
+        throw "未找到可运行的 host JAR。"
+    }
+
+    if ($BackgroundModules -or $null -ne $runtime) {
+        Invoke-BackgroundStart `
+            -JavaExecutable $javaExe `
+            -HostJar $jar.FullName `
+            -ModulesDirectory $modulesRoot `
+            -ThemesDirectory $themesRoot `
+            -HttpPort $Port `
+            -AiExecutable $aiExecutablePath `
+            -OfflineMode:$Offline `
+            -SkipMavenTests:(-not $RuntimeManifest) `
+            -UseMavenOffline:($Offline -or $MavenOffline) `
+            -Repository $MavenRepository `
+            -SkipBackgroundModules:($null -ne $runtime)
+        return
+    }
+
+    $python = ""
+    if ([string]::IsNullOrWhiteSpace($AiExecutable)) {
+        $python = & $aiEnvScript -Offline:$Offline
+    }
+
+    # 以下所有启动命令都以仓库根为工作目录；finally 必须恢复调用方目录和环境变量。
+    Push-Location $repoRoot
+    $aiProcess = $null
+    $previousToken = $env:ORDERLY_AI_IPC_TOKEN
+    $previousAiPort = $env:ORDERLY_AI_PORT
+    try {
+        # 先分配端口和令牌，再启动 Python 并等待健康；Java 只会在 AI 已就绪后启动。
+        $aiPort = Get-FreeTcpPort
+        $aiBaseUrl = "http://127.0.0.1:$aiPort"
+        $aiToken = New-IpcToken
+        $env:ORDERLY_AI_IPC_TOKEN = $aiToken
+        $env:ORDERLY_AI_PORT = [string]$aiPort
+
+        Write-Host "使用 Java：$javaExe"
+        Write-Host "模块目录：$modulesRoot"
+        Write-Host "AI 服务：$aiBaseUrl"
+        Write-Host "本地地址：http://127.0.0.1:$Port/"
+        # Python 作为受控子进程后台运行，日志和生命周期由当前启动会话负责。
+        if (-not [string]::IsNullOrWhiteSpace($AiExecutable)) {
+            $aiProcess = Start-Process `
+                -FilePath $AiExecutable `
+                -ArgumentList (Join-ProcessArguments @("--port", [string]$aiPort)) `
+                -WorkingDirectory (Split-Path -Parent $AiExecutable) `
+                -WindowStyle Hidden `
+                -PassThru
+        }
+        else {
+            $aiProcess = Start-Process -FilePath $python `
+                -ArgumentList @("-m", "orderly_ai", "--port", [string]$aiPort) `
+                -WorkingDirectory $repoRoot `
+                -WindowStyle Hidden `
+                -PassThru
+        }
+        Wait-AiService -BaseUrl $aiBaseUrl -Token $aiToken -Process $aiProcess
+
+        # Java 是前台长驻进程。暂时使用 Continue 以读取真实退出码，随后由本脚本统一转成明确失败。
+        $previousErrorActionPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = "Continue"
+            $hostArguments = @(
+                "-Dorderly.modules-dir=$modulesRoot",
+                "-Dorderly.themes-dir=$themesRoot",
+                "-Dorderly.ai-service.url=$aiBaseUrl",
+                "-jar",
+                $jar.FullName,
+                "--server.port=$Port"
+            )
+            if (-not [string]::IsNullOrWhiteSpace($env:ORDERLY_DATA_DIR)) {
+                $hostArguments = @("-Dorderly.data-dir=$env:ORDERLY_DATA_DIR") + $hostArguments
+            }
+            & $javaExe @hostArguments
+            $appExitCode = $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $previousErrorActionPreference
+        }
+        if ($appExitCode -ne 0) {
+            throw "应用退出码：$appExitCode"
+        }
     }
     finally {
-        $ErrorActionPreference = $previousErrorActionPreference
-    }
-    if ($appExitCode -ne 0) {
-        throw "应用退出码：$appExitCode"
+        # 无论 Java 正常退出、启动失败还是调用方中断，都清理本次创建的 AI 进程并恢复环境，
+        # 防止遗留 Python 服务、临时令牌或工作目录影响下一次启动。
+        if ($aiProcess -and -not $aiProcess.HasExited) {
+            Stop-Process -Id $aiProcess.Id -Force
+            $aiProcess.WaitForExit(5000) | Out-Null
+        }
+        $env:ORDERLY_AI_IPC_TOKEN = $previousToken
+        $env:ORDERLY_AI_PORT = $previousAiPort
+        Pop-Location
     }
 }
 finally {
-    # 无论 Java 正常退出、启动失败还是调用方中断，都清理本次创建的 AI 进程并恢复环境，
-    # 防止遗留 Python 服务、临时令牌或工作目录影响下一次启动。
-    if ($aiProcess -and -not $aiProcess.HasExited) {
-        Stop-Process -Id $aiProcess.Id -Force
-        $aiProcess.WaitForExit(5000) | Out-Null
-    }
-    $env:ORDERLY_AI_IPC_TOKEN = $previousToken
-    $env:ORDERLY_AI_PORT = $previousAiPort
-    Pop-Location
+    $env:JAVA_HOME = $previousJavaHome
 }

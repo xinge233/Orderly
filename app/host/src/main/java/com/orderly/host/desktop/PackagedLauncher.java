@@ -110,8 +110,15 @@ public final class PackagedLauncher {
         Path mavenRepository = appHome.resolve("maven-repository");
         Path aiExecutable = appHome.resolve("ai").resolve("orderly-ai.exe");
         Path startScript = appHome.resolve("scripts").resolve("start.ps1");
+        String windowsDirectory = System.getenv("SystemRoot");
+        if (windowsDirectory == null || windowsDirectory.isBlank()) {
+            windowsDirectory = System.getenv("windir");
+        }
+        if (windowsDirectory == null || windowsDirectory.isBlank()) {
+            throw new IOException("无法从 SystemRoot 或 windir 定位 Windows PowerShell。");
+        }
         Path powerShell = Path.of(
-                System.getenv().getOrDefault("SystemRoot", "C:\\Windows"),
+                windowsDirectory,
                 "System32",
                 "WindowsPowerShell",
                 "v1.0",

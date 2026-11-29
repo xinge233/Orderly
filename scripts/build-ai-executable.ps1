@@ -27,12 +27,6 @@ $targetRoot = [System.IO.Path]::GetFullPath((Join-Path $repoRoot "target"))
 $aiRoot = Join-Path $repoRoot "ai"
 $entryPoint = Join-Path $aiRoot "packaging\orderly_ai_entry.py"
 $aiEnvScript = Join-Path $aiRoot "scripts\ensure-env.ps1"
-$python = if ([string]::IsNullOrWhiteSpace($PythonExecutable)) {
-    Join-Path $aiRoot ".venv\Scripts\python.exe"
-}
-else {
-    [System.IO.Path]::GetFullPath($PythonExecutable)
-}
 $outputRoot = if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     Join-Path $targetRoot "ai-binary"
 }
@@ -55,15 +49,13 @@ $distRoot = Join-Path $outputRoot "dist"
 $workRoot = Join-Path $outputRoot "work"
 $specRoot = Join-Path $outputRoot "spec"
 
-if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
-    if (-not [string]::IsNullOrWhiteSpace($PythonExecutable)) {
-        throw "指定的 AI Python 不存在：$python"
-    }
-    if (-not (Test-Path -LiteralPath $aiEnvScript -PathType Leaf)) {
-        throw "未找到 AI 环境准备脚本：$aiEnvScript"
-    }
-    $python = & $aiEnvScript
+$python = if ([string]::IsNullOrWhiteSpace($PythonExecutable)) {
+    & $aiEnvScript
 }
+else {
+    [System.IO.Path]::GetFullPath($PythonExecutable)
+}
+
 if (-not $python -or -not (Test-Path -LiteralPath $python -PathType Leaf)) {
     throw "AI Python 环境准备失败：$python"
 }

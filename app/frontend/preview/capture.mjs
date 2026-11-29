@@ -8,11 +8,9 @@ const frontendRoot = path.resolve(previewRoot, "..");
 const outputRoot = path.resolve(frontendRoot, "..", "..", "target", "ui-preview");
 const baseUrl = process.env.ORDERLY_PREVIEW_URL || "http://127.0.0.1:5173/";
 
-const edgeCandidates = [
-    path.join(process.env.LOCALAPPDATA || "", "Microsoft", "Edge", "Application", "msedge.exe"),
-    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"
-];
+const edgeCandidates = [process.env.LOCALAPPDATA, process.env["ProgramFiles(x86)"], process.env.ProgramFiles]
+    .filter(Boolean)
+    .map((directory) => path.join(directory, "Microsoft", "Edge", "Application", "msedge.exe"));
 
 async function resolveEdge() {
     for (const candidate of edgeCandidates) {

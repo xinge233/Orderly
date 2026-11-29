@@ -31,12 +31,14 @@
 
 ### 源码开发
 
-源码开发环境要求：支持 Windows PowerShell 5.1 与 PowerShell 7+；另需 JDK 21、Maven 3.9+、Python 3.14。脚本显式使用 `JAVA_HOME\bin\java.exe`，因此必须把 `JAVA_HOME` 指向 JDK 21；即使 PATH 中还有另一个 Java 版本，也不会用于构建或启动。启动脚本会创建或复用 `ai/.venv`，安装 FastAPI、Uvicorn 和测试依赖，然后启动仅监听回环地址的 Python AI 服务。
+源码开发环境要求：支持 Windows PowerShell 5.1 与 PowerShell 7+；另需 JDK 21、Maven 3.9+、Python 3.14。启动入口优先使用有效的 `JAVA_HOME`，也可从 `PATH` 和本机常见的 JDK 安装目录发现 JDK 21。单独执行 `build.ps1` 时需设置 `JAVA_HOME`。启动脚本会创建或复用 `ai/.venv`，安装 FastAPI、Uvicorn 和测试依赖，然后启动仅监听回环地址的 Python AI 服务。
 
 ```powershell
 .\scripts\start.ps1
 .\scripts\start.ps1 -BackgroundModules
 ```
+
+把源码迁移到其他目录或 Windows 账号时，在目标电脑安装上述依赖，再从新目录启动。`ai/.venv` 属于本机生成文件，迁移源码时可以省略；已经复制过来的环境若依赖旧位置，正常启动会用本机 Python 3.14 重建。外部文件根需要按新账号可访问的位置重新授权。
 
 源码启动默认先读取 `target/build-manifest.json` 并校验运行输入与 JAR 哈希。全部有效时直接启动，不调用 Maven；只有对应输入变化、产物缺失或哈希不符时才构建受影响部分。`-ForceBuild` 忽略清单并完整重建，`-SkipBuild` 只用于明确知道产物有效的验证路径。`-BackgroundModules` 在后台上继续监督缺失或新增模块，Java 健康检查通过并打开界面后由 `scripts/build-module-background.ps1` 按队列处理待构建项。首轮构建结束后 `scripts/watch-module-downloads.ps1` 继续监督新下载模块，空闲时不持有仓库构建锁；发现新源码后再执行单模块构建和宿主刷新。后台默认最多同时运行 2 个模块 Maven worker，可在设置弹窗的“系统设置”中调整为 1-4；worker 只生成候选 JAR，校验、原子发布和宿主刷新始终由单一父进程依次完成。启动入口 `启动归序.cmd` 在源码目录使用该模式，在预构建运行包中直接按清单启动且不调用 Maven。
 
