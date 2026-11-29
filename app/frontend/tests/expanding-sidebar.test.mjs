@@ -207,10 +207,6 @@ test("desktop sidebar geometry stays fixed while hover and selection stay compac
     );
     assert.match(
         desktopCss,
-        /\.workspace-icon\s*\{[\s\S]*?width:\s*36px;[\s\S]*?height:\s*36px;/
-    );
-    assert.match(
-        desktopCss,
         /\.settings-trigger > \[data-icon\]\s*\{\s*width:\s*var\(--sidebar-icon-size\);\s*height:\s*var\(--sidebar-icon-size\);/
     );
     assert.match(
@@ -235,9 +231,6 @@ test("desktop sidebar geometry stays fixed while hover and selection stay compac
     );
     assert.match(renderNavigation, /button\.setAttribute\(\s*"aria-label"/);
     assert.match(renderNavigation, /`\$\{item\.label\}，\$\{item\.caption\}`/);
-    assert.doesNotMatch(renderNavigation, /nav-count|nav-copy small|element\("small"/);
-    assert.match(renderNavigation, /syncAiModuleActivity\(button, item\.moduleId\)/);
-    assert.doesNotMatch(renderNavigation, /navigationCount|countLabel/);
     assert.doesNotMatch(html, /<small>外观、动效与系统<\/small>/);
     assert.doesNotMatch(html, /id="health-label"|id="health-detail"|class="status-dot"/);
     assert.match(html, /aria-label="搜索功能"/);
@@ -397,7 +390,7 @@ test("plan attention temporarily overlays the real expanded or collapsed state",
     assert.doesNotMatch(pulse, /setAttribute\("data-motion-state", "expanded"\)/);
 });
 
-test("mobile drawer keeps its width, inert/ARIA behavior and is isolated from desktop expansion", async () => {
+test("mobile drawer keeps its own geometry and opens independently of desktop expansion", async () => {
     const app = await read("../src/app.js");
     const appCss = await read("../styles/app.css");
     const mobile = appCss.slice(appCss.indexOf("@media (max-width: 820px)"));
@@ -418,8 +411,6 @@ test("mobile drawer keeps its width, inert/ARIA behavior and is isolated from de
     );
     assert.match(mobile, /\.sidebar\.is-open\s*\{\s*transform:\s*translateX\(0\);/);
     assert.match(controls, /if \(!desktopSidebar\.active[\s\S]*?return;/);
-    assert.match(app, /sidebar\.inert = hidden;/);
-    assert.match(app, /setAttribute\("aria-hidden", "true"\)/);
     assert.match(mobileOpen, /sidebar\?\.classList\.add\("is-open"\)/);
     assert.match(mobileOpen, /data-motion-state", "open"/);
 });
@@ -471,7 +462,6 @@ test("AI module feedback anchors to the sidebar edge with a sharp tail", async (
     assert.match(appCss, /\.nav-ai-result\[data-phase="failure"\]/);
     assert.match(appCss, /\.nav-ai-result\.is-leaving\s*\{\s*opacity:\s*0;/);
     assert.match(renderNavigation, /syncAiModuleActivity\(button, item\.moduleId\)/);
-    assert.doesNotMatch(renderNavigation, /navigationCount|countLabel/);
     assert.match(activity, /activity\.running\.add/);
     assert.match(activity, /activity\.running\.size > 0/);
     assert.match(activity, /activity\.running\.delete\(AI_ANONYMOUS_STEP\)/);

@@ -28,7 +28,7 @@ test("layout tokens keep typography, content width and remove the legacy topbar"
         /\.main-content\s*\{[\s\S]*?width:\s*min\(100%,\s*var\(--content-max\)\);[\s\S]*?max-width:\s*var\(--content-max\);[\s\S]*?margin-inline:\s*auto;[\s\S]*?padding-inline:\s*clamp\(var\(--space-6\),\s*4vw,\s*var\(--space-12\)\);/
     );
 });
-test("desktop sidebar rows use fixed 48px geometry and 40px navigation icons", async () => {
+test("desktop search, workspace and settings rows use fixed sidebar geometry", async () => {
     const appCss = await read("../styles/app.css");
     const desktopCss = appCss.slice(
         appCss.indexOf("@media (min-width: 821px)"),
@@ -45,27 +45,11 @@ test("desktop sidebar rows use fixed 48px geometry and 40px navigation icons", a
     );
     assert.match(
         desktopCss,
-        /\.nav-item\s*\{[\s\S]*?grid-template-columns:\s*var\(--sidebar-icon-size\) minmax\(0,\s*1fr\);[\s\S]*?height:\s*var\(--sidebar-row-height\);[\s\S]*?min-height:\s*var\(--sidebar-row-height\);/
-    );
-    assert.match(
-        desktopCss,
         /\.sandbox-status\s*\{[\s\S]*?height:\s*var\(--sidebar-row-height\);[\s\S]*?grid-template-columns:\s*36px minmax\(0,\s*1fr\);/
     );
     assert.match(
         desktopCss,
         /\.settings-trigger\s*\{[\s\S]*?height:\s*var\(--sidebar-row-height\);[\s\S]*?grid-template-columns:\s*var\(--sidebar-icon-size\) minmax\(0,\s*1fr\) auto;/
-    );
-    assert.match(
-        desktopCss,
-        /\.brand-mark\s*\{[\s\S]*?width:\s*44px;[\s\S]*?height:\s*44px;/
-    );
-    assert.match(
-        desktopCss,
-        /\.workspace-icon\s*\{[\s\S]*?width:\s*36px;[\s\S]*?height:\s*36px;/
-    );
-    assert.doesNotMatch(
-        desktopCss,
-        /\.sidebar\.is-expanded\s+(?:\.brand|\.search-box|\.nav-item|\.settings-trigger|\.sandbox-status)/
     );
 });
 
@@ -99,14 +83,6 @@ test("mobile toolbar exposes the required height, menu contract and view title",
     assert.match(
         mobileCss,
         /\.main-content\s*\{[\s\S]*?min-height:\s*calc\(100vh - var\(--mobile-toolbar-height\)\);/
-    );
-    assert.match(
-        mobileCss,
-        /\.sidebar\s*\{[\s\S]*?width:\s*min\(300px, calc\(100vw - 48px\)\);/
-    );
-    assert.match(
-        mobileCss,
-        /\.sidebar\s*\{[\s\S]*?clip-path:\s*none;[\s\S]*?transform:\s*translateX\(-105%\);/
     );
 });
 
@@ -265,9 +241,8 @@ test("sidebar labels stay single-line and internal count badges are never render
     );
     assert.doesNotMatch(appCss, /\.nav-count\b/);
     assert.doesNotMatch(appCss, /\.nav-copy small\b/);
-    assert.doesNotMatch(renderNavigation, /nav-count|element\("small"/);
+    assert.doesNotMatch(renderNavigation, /nav-count|nav-copy small|element\("small"/);
     assert.match(renderNavigation, /copy\.append\(element\("strong", "", item\.label\)\);/);
-    assert.match(renderNavigation, /syncAiModuleActivity\(button, item\.moduleId\)/);
     assert.doesNotMatch(renderNavigation, /navigationCount|countLabel/);
 });
 

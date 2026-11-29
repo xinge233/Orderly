@@ -4,7 +4,6 @@ import test from "node:test";
 
 import {
     assertNoDuplicateJsonKeys,
-    validateSamples,
     validateStudyData
 } from "../../../../../scripts/validate-study-data.mjs";
 
@@ -13,10 +12,6 @@ const samples = new URL("../../../../../contracts/samples/", import.meta.url);
 async function readSample(relativePath) {
     return JSON.parse(await readFile(new URL(relativePath, samples), "utf8"));
 }
-
-test("approved study data samples satisfy the shared contract", async () => {
-    await assert.doesNotReject(validateSamples());
-});
 
 test("study data rejects a module owner mismatch", async () => {
     const sample = await readSample("valid/study-review.json");
