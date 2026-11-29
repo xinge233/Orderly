@@ -327,7 +327,8 @@ test("API client addresses module data and control actions", async () => {
     );
     await api.summarizeModuleData(
         "module_materials",
-        "files/material-1/file.md"
+        "files/material-1/file.md",
+        { forceRegenerate: true }
     );
 
     assert.equal(
@@ -349,7 +350,8 @@ test("API client addresses module data and control actions", async () => {
         "summarize-module-data"
     );
     assert.deepEqual(JSON.parse(requests[1].options.body), {
-        storagePath: "files/material-1/file.md"
+        storagePath: "files/material-1/file.md",
+        forceRegenerate: true
     });
 });
 

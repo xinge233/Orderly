@@ -105,6 +105,7 @@ test("module_materials exposes guarded import, trash, restore and cleanup paths"
     assert.match(source, /autoSummarizeAll/);
     assert.match(source, /summaries: MATERIAL_SUMMARY_CACHE/);
     assert.match(source, /context\.summarizeModuleData\(/);
+    assert.match(source, /forceRegenerate: manual && current\?\.status === "ready"/);
     assert.match(source, /context\.saveSettings\(/);
     assert.doesNotMatch(source, /openAiWithText/);
 });
