@@ -93,6 +93,60 @@ test("module_materials skips cached, failed, trashed and unsupported auto summar
     MATERIAL_SUMMARY_CACHE.clear();
 });
 
+test("module_materials fills two summary slots and prioritizes the latest selection", async () => {
+    const { runMaterialAutoSummaryQueue } = await import(moduleUrl);
+    const started = [];
+    const complete = new Map();
+    let selectedId = "second";
+    let running = true;
+    const finished = runMaterialAutoSummaryQueue(
+        ["first", "second", "third", "fourth"].map((id) => ({ id })),
+        {
+            selectedId: () => selectedId,
+            canRun: () => running,
+            generate: ({ id }) => {
+                started.push(id);
+                return new Promise((resolve) => complete.set(id, resolve));
+            }
+        }
+    );
+
+    assert.deepEqual(started, ["second", "first"]);
+    selectedId = "fourth";
+    complete.get("first")();
+    await Promise.resolve();
+    assert.deepEqual(started, ["second", "first", "fourth"]);
+
+    running = false;
+    complete.get("second")();
+    complete.get("fourth")();
+    await finished;
+    assert.deepEqual(started, ["second", "first", "fourth"]);
+});
+
+test("module_materials drains in-flight summaries after a rate limit", async () => {
+    const { runMaterialAutoSummaryQueue } = await import(moduleUrl);
+    const started = [];
+    let completeInFlight;
+    const inFlight = new Promise((resolve) => { completeInFlight = resolve; });
+    const finished = runMaterialAutoSummaryQueue(
+        ["limited", "in-flight", "waiting"].map((id) => ({ id })),
+        {
+            selectedId: () => "",
+            canRun: () => true,
+            generate: ({ id }) => {
+                started.push(id);
+                return id === "limited" ? false : inFlight;
+            }
+        }
+    );
+
+    await Promise.resolve();
+    completeInFlight();
+    await finished;
+    assert.deepEqual(started, ["limited", "in-flight"]);
+});
+
 test("module_materials refreshes only on terminal module events", async () => {
     const { materialDataEvent } = await import(moduleUrl);
     const moduleId = "module_materials";
