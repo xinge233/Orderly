@@ -168,6 +168,104 @@ function element(tagName, className = "", text = "") {
     return node;
 }
 
+function createPreviewDemoDialog(trigger, hint, defaultHint) {
+    const dialog = element("dialog", "preview-demo-dialog");
+    dialog.id = "preview-demo-dialog";
+    dialog.setAttribute("aria-labelledby", "preview-demo-title");
+    dialog.setAttribute("aria-describedby", "preview-demo-description");
+
+    const frame = element("div", "preview-demo-dialog__frame");
+    const head = element("header", "preview-demo-dialog__head");
+    const heading = element("div", "preview-demo-dialog__heading");
+    const badge = element("span", "preview-demo-dialog__badge");
+    badge.innerHTML = icon("spark", 15);
+    badge.append(document.createTextNode("AI 调用预览"));
+    const title = element("h2", "", "确认调用待办模块？");
+    title.id = "preview-demo-title";
+    const description = element(
+        "p",
+        "",
+        "这次演示会展示一次写入动作的确认弹窗。它只操作预览界面，不会请求模型、写入文件或执行 Action。"
+    );
+    description.id = "preview-demo-description";
+    heading.append(badge, title, description);
+
+    const closeButton = element("button", "preview-demo-dialog__close");
+    closeButton.type = "button";
+    closeButton.setAttribute("aria-label", "关闭弹窗演示");
+    closeButton.title = "关闭（Esc）";
+    closeButton.innerHTML = icon("close", 17);
+    head.append(heading, closeButton);
+
+    const body = element("div", "preview-demo-dialog__body");
+    const actionLine = element("div", "preview-demo-dialog__action");
+    const actionIcon = element("span", "preview-demo-dialog__action-icon");
+    actionIcon.innerHTML = icon("route", 20);
+    const actionCopy = element("div", "preview-demo-dialog__action-copy");
+    actionCopy.append(
+        element("strong", "", "在今日清单中创建一条待办"),
+        element("span", "", "AI 将调用“待办”模块，参数会先经过宿主校验。")
+    );
+    const risk = element("span", "preview-demo-dialog__risk", "写入");
+    actionLine.append(actionIcon, actionCopy, risk);
+
+    const facts = element("dl", "preview-demo-dialog__facts");
+    [
+        ["目标模块", "待办"],
+        ["动作类型", "创建待办"],
+        ["保护措施", "执行前快照 · 可回滚"]
+    ].forEach(([label, value]) => {
+        facts.append(element("dt", "", label), element("dd", "", value));
+    });
+
+    const note = element("p", "preview-demo-dialog__note");
+    const noteIcon = element("span", "preview-demo-dialog__note-icon");
+    noteIcon.innerHTML = icon("shield", 16);
+    note.append(
+        noteIcon,
+        document.createTextNode("风险确认、审计记录与回滚能力由宿主统一担保。")
+    );
+    body.append(actionLine, facts, note);
+
+    const footer = element("footer", "preview-demo-dialog__actions");
+    const cancelButton = element("button", "secondary-button", "取消");
+    cancelButton.type = "button";
+    const confirmButton = element("button", "primary-button", "确认调用");
+    confirmButton.type = "button";
+    const confirmIcon = element("span", "preview-demo-dialog__confirm-icon");
+    confirmIcon.innerHTML = icon("check-plain", 15);
+    confirmButton.prepend(confirmIcon);
+    footer.append(cancelButton, confirmButton);
+
+    frame.append(head, body, footer);
+    dialog.append(frame);
+
+    const confirmedHint = "自定义弹窗演示已确认；未执行任何 Action，也未修改宿主数据。";
+    const closeDialog = (returnValue = "") => {
+        hint.textContent = returnValue === "confirm" ? confirmedHint : defaultHint;
+        if (dialog.open) {
+            dialog.close(returnValue);
+        }
+    };
+
+    closeButton.addEventListener("click", () => closeDialog());
+    cancelButton.addEventListener("click", () => closeDialog());
+    confirmButton.addEventListener("click", () => closeDialog("confirm"));
+    dialog.addEventListener("click", (event) => {
+        if (event.target === dialog) {
+            closeDialog();
+        }
+    });
+    dialog.addEventListener("close", () => {
+        if (dialog.returnValue !== "confirm") {
+            hint.textContent = defaultHint;
+        }
+        window.queueMicrotask(() => trigger.focus({ preventScroll: true }));
+    });
+
+    return dialog;
+}
+
 function createConsole() {
     const consoleNode = element("aside", "preview-console");
     consoleNode.dataset.collapsed = "false";
@@ -208,6 +306,11 @@ function createConsole() {
     aiMotionButton.dataset.playing = "false";
     aiMotionButton.title = "播放 AI 调用模块时的侧栏进度与成功标记动效，仅操作预览界面";
 
+    const dialogButton = element("button", "preview-console__dialog", "弹窗");
+    dialogButton.type = "button";
+    dialogButton.title = "打开自定义 AI 调用确认弹窗演示，仅操作预览界面";
+    dialogButton.setAttribute("aria-haspopup", "dialog");
+
     const scopesButton = element("button", "preview-console__scopes", "挂点");
     scopesButton.type = "button";
     scopesButton.title = "显示所有 data-motion-scope 挂点";
@@ -227,7 +330,7 @@ function createConsole() {
         "框架样式即时 HMR；主题与模块 CSS 修改后自动刷新。Alt+P 收起。"
     );
 
-    actions.append(aiMotionButton, scopesButton, reloadButton);
+    actions.append(aiMotionButton, dialogButton, scopesButton, reloadButton);
 
     consoleNode.append(
         brand,
@@ -252,8 +355,18 @@ function createConsole() {
     });
 
     const defaultHint = hint.textContent;
+    const demoDialog = createPreviewDemoDialog(dialogButton, hint, defaultHint);
     aiMotionButton.addEventListener("click", () => {
         void playAiModuleCallSequence(aiMotionButton, hint, defaultHint);
+    });
+    dialogButton.addEventListener("click", () => {
+        if (demoDialog.open) {
+            demoDialog.focus();
+            return;
+        }
+        demoDialog.returnValue = "";
+        hint.textContent = "正在演示自定义 AI 调用确认弹窗；按 Esc、点击遮罩或关闭按钮均可退出。";
+        demoDialog.showModal();
     });
 
     scopesButton.addEventListener("click", () => {
@@ -271,7 +384,7 @@ function createConsole() {
         toggleButton.textContent = collapsed ? "+" : "−";
     });
 
-    return { consoleNode, themeSelect };
+    return { consoleNode, themeSelect, demoDialog };
 }
 
 async function hydrateThemes(themeSelect) {
@@ -320,8 +433,8 @@ function install() {
     if (document.querySelector(".preview-console")) {
         return;
     }
-    const { consoleNode, themeSelect } = createConsole();
-    document.body.append(consoleNode);
+    const { consoleNode, themeSelect, demoDialog } = createConsole();
+    document.body.append(consoleNode, demoDialog);
     hydrateThemes(themeSelect);
 
     document.addEventListener("keydown", (event) => {

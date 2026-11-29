@@ -269,6 +269,26 @@ test("preview console replays AI module-call feedback without host side effects"
     assert.doesNotMatch(css, /preview-ai-ring|ai-launcher__ring|ai-launcher__status/);
 });
 
+test("preview console demonstrates an accessible custom dialog without host side effects", async () => {
+    const preview = await read("../preview/dev-preview.js");
+    const css = await read("../preview/dev-preview.css");
+    const dialogDemo = between(preview, "function createPreviewDemoDialog", "function createConsole");
+
+    assert.match(preview, /element\("button", "preview-console__dialog", "弹窗"\)/);
+    assert.match(preview, /dialogButton\.setAttribute\("aria-haspopup", "dialog"\)/);
+    assert.match(dialogDemo, /element\("dialog", "preview-demo-dialog"\)/);
+    assert.match(dialogDemo, /dialog\.setAttribute\("aria-labelledby", "preview-demo-title"\)/);
+    assert.match(dialogDemo, /dialog\.setAttribute\("aria-describedby", "preview-demo-description"\)/);
+    assert.match(dialogDemo, /dialog\.close\(returnValue\)/);
+    assert.match(dialogDemo, /trigger\.focus\(\{ preventScroll: true \}\)/);
+    assert.match(preview, /demoDialog\.showModal\(\)/);
+    assert.doesNotMatch(dialogDemo, /fetch\(|OrderlyApi|interpretGoal|confirmAiPlan/);
+
+    assert.match(css, /\.preview-demo-dialog::backdrop/);
+    assert.match(css, /\.preview-demo-dialog\[open\][\s\S]*?animation:/);
+    assert.match(css, /@media \(max-width: 620px\)[\s\S]*?\.preview-demo-dialog \{[\s\S]*?max-width: calc\(100vw - 16px\)/);
+});
+
 test("settings provide reusable accessible help tooltips", async () => {
     const app = await read("../src/app.js");
     const css = await read("../styles/app.css");
