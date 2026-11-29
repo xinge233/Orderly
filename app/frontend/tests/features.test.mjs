@@ -327,6 +327,10 @@ test("preview console quickly previews module sidebar notices without host side 
     assert.match(noticePreview, /querySelector\("#mobile-scrim"\)\?\.click\(\)/);
     assert.match(noticePreview, /button\.dataset\.previewing = "true"/);
     assert.match(noticePreview, /dismissActive\?\.\(\)/);
+    assert.match(noticePreview, /sidebar\.classList\.contains\("is-expanded"\)[\s\S]*?sidebarRect\.left \+ collapsedWidth/);
+    assert.match(noticePreview, /new MutationObserver\(\(\) => followSidebarMotion\(\)\)/);
+    assert.match(noticePreview, /window\.requestAnimationFrame\(tick\)/);
+    assert.match(noticePreview, /notice\.style\.left = `\$\{left\}px`/);
     assert.doesNotMatch(noticePreview, /fetch\(|OrderlyApi|interpretGoal|confirmAiPlan|executeAction/);
 
     assert.match(css, /\.preview-console__sidebar-notice\[data-previewing="true"\]/);

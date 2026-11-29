@@ -162,6 +162,122 @@ function createSidebarNoticePreview() {
     let controller = null;
     let dismissActive = null;
     let preparing = false;
+    let layerNode = null;
+    let followFrame = null;
+    let followUntil = 0;
+
+    const splitCssTokens = (value) => {
+        const tokens = [];
+        let depth = 0;
+        let start = 0;
+        for (let index = 0; index < value.length; index += 1) {
+            const character = value[index];
+            if (character === "(") {
+                depth += 1;
+            } else if (character === ")") {
+                depth = Math.max(0, depth - 1);
+            } else if (/\s/.test(character) && depth === 0) {
+                const token = value.slice(start, index).trim();
+                if (token) tokens.push(token);
+                start = index + 1;
+            }
+        }
+        const finalToken = value.slice(start).trim();
+        if (finalToken) tokens.push(finalToken);
+        return tokens;
+    };
+
+    const cssLengthToPixels = (value, percentageBasis) => {
+        const normalized = String(value ?? "").trim();
+        if (!normalized) return null;
+        if (/^-?(?:\d+\.?\d*|\.\d+)px$/.test(normalized)) {
+            return Number.parseFloat(normalized);
+        }
+        if (/^-?(?:\d+\.?\d*|\.\d+)%$/.test(normalized)) {
+            return percentageBasis * Number.parseFloat(normalized) / 100;
+        }
+        const calc = normalized.match(
+            /^calc\(\s*(-?(?:\d+\.?\d*|\.\d+))%\s*([+-])\s*(-?(?:\d+\.?\d*|\.\d+))px\s*\)$/
+        );
+        if (!calc) return null;
+        const percentage = Number.parseFloat(calc[1]);
+        const offset = Number.parseFloat(calc[3]) * (calc[2] === "-" ? -1 : 1);
+        return percentageBasis * percentage / 100 + offset;
+    };
+
+    const rightClipInset = (sidebar, width) => {
+        const clipPath = getComputedStyle(sidebar).clipPath;
+        if (!clipPath || clipPath === "none") return 0;
+        const inset = clipPath.match(/^inset\((.*)\)$/);
+        if (!inset) return null;
+        const tokens = splitCssTokens(inset[1]);
+        const rightToken = tokens.length >= 3 ? tokens[1] : tokens.length === 2 ? tokens[1] : tokens[0];
+        const parsed = cssLengthToPixels(rightToken, width);
+        return parsed == null ? null : Math.max(0, Math.min(width, parsed));
+    };
+
+    const activeNotice = () => layerNode?.querySelector(
+        '.module-sidebar-notice[data-notice-key="dev-preview-sidebar-notice"]'
+    ) || null;
+
+    const stopFollowing = () => {
+        if (followFrame != null) {
+            window.cancelAnimationFrame(followFrame);
+            followFrame = null;
+        }
+        followUntil = 0;
+    };
+
+    const positionActiveNotice = () => {
+        const notice = activeNotice();
+        const sidebar = document.querySelector("#sidebar");
+        if (!notice || !sidebar || !window.matchMedia(DESKTOP_SIDEBAR_QUERY).matches) {
+            return;
+        }
+        const sidebarRect = sidebar.getBoundingClientRect();
+        const rootStyle = getComputedStyle(document.documentElement);
+        const collapsedWidth = Number.parseFloat(rootStyle.getPropertyValue("--sidebar-width"))
+            || sidebarRect.width;
+        const clipInset = rightClipInset(sidebar, sidebarRect.width);
+        const visibleRight = clipInset == null
+            ? sidebar.classList.contains("is-expanded")
+                ? sidebarRect.right
+                : Math.min(sidebarRect.right, sidebarRect.left + collapsedWidth)
+            : sidebarRect.right - clipInset;
+        const gap = Number.parseFloat(rootStyle.getPropertyValue("--space-3")) || 12;
+        const viewportMargin = Number.parseFloat(rootStyle.getPropertyValue("--space-2")) || 8;
+        const width = notice.getBoundingClientRect().width;
+        const left = Math.max(
+            viewportMargin,
+            Math.min(visibleRight + gap, window.innerWidth - width - viewportMargin)
+        );
+        notice.style.left = `${left}px`;
+    };
+
+    const followSidebarMotion = (durationMs = 520) => {
+        if (!activeNotice()) {
+            return;
+        }
+        followUntil = Math.max(followUntil, performance.now() + durationMs);
+        if (followFrame != null) {
+            return;
+        }
+        const tick = () => {
+            followFrame = null;
+            positionActiveNotice();
+            if (performance.now() < followUntil) {
+                followFrame = window.requestAnimationFrame(tick);
+            }
+        };
+        followFrame = window.requestAnimationFrame(tick);
+    };
+
+    const sidebar = document.querySelector("#sidebar");
+    if (sidebar) {
+        const sidebarObserver = new MutationObserver(() => followSidebarMotion());
+        sidebarObserver.observe(sidebar, { attributes: true, attributeFilter: ["class"] });
+        window.addEventListener("resize", () => followSidebarMotion(220), { passive: true });
+    }
 
     return async function toggleSidebarNoticePreview(button, hint, defaultHint) {
         if (button.dataset.previewing === "true") {
@@ -196,6 +312,7 @@ function createSidebarNoticePreview() {
             }
 
             if (!controller) {
+                layerNode = layer;
                 controller = createSidebarNoticeController({
                     layer,
                     enterModule: async (moduleId) => {
@@ -234,6 +351,8 @@ function createSidebarNoticePreview() {
                         );
                         root.append(eyebrow, heading, copy, status);
                         return () => {
+                            stopFollowing();
+                            layerNode = null;
                             dismissActive = null;
                             button.dataset.previewing = "false";
                             button.setAttribute("aria-pressed", "false");
@@ -262,6 +381,8 @@ function createSidebarNoticePreview() {
                 }
             );
             dismissActive = notice.dismiss;
+            positionActiveNotice();
+            followSidebarMotion();
             button.dataset.previewing = "true";
             button.setAttribute("aria-pressed", "true");
             hint.textContent = "正在预览模块侧栏通知；点击正文、关闭按钮或“知道了”可退出。再次点击控制条按钮也可收起。";
