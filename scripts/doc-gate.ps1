@@ -104,19 +104,27 @@ function Invoke-PowerShellScript {
 
 function Invoke-GitText {
     # Git 失败必须立即转成带上下文的异常，避免空输出被误判为“没有文件”或“没有匹配”。
+    # Git for Windows 以 UTF-8 输出路径；Windows PowerShell 5.1 默认按系统 ANSI 码页解码
+    # 外部命令输出，会把中文路径解成乱码并使后续路径校验失败。此处临时按 UTF-8 解码，
+    # 在 finally 还原，不改变脚本其他阶段（尤其是 context.ps1 子进程）的解码行为。
     param(
         [Parameter(Mandatory = $true)][string[]]$Arguments,
         [Parameter(Mandatory = $true)][string]$Purpose
     )
 
     $previousErrorActionPreference = $ErrorActionPreference
+    $previousOutputEncoding = [Console]::OutputEncoding
     try {
         $ErrorActionPreference = "Continue"
+        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+        [Console]::OutputEncoding = $utf8NoBom
+        $OutputEncoding = $utf8NoBom
         $output = (& git -C $repoRoot @Arguments 2>&1) | Out-String
         $exitCode = $LASTEXITCODE
     }
     finally {
         $ErrorActionPreference = $previousErrorActionPreference
+        [Console]::OutputEncoding = $previousOutputEncoding
     }
 
     if ($exitCode -ne 0) {

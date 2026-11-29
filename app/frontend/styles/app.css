@@ -13,6 +13,7 @@ html {
     background: var(--color-canvas);
     color: var(--color-text);
     font-family: var(--font-ui);
+    scrollbar-gutter: stable;
     scroll-behavior: auto;
 }
 

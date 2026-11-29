@@ -384,7 +384,11 @@ export class OrderlyApi {
      * 摘要入口与 AI 对话回合隔离；模块只提交相对资源路径，文件读取、正文抽取、
      * 模型配置检查和结果裁剪均由宿主完成。
      */
-    summarizeModuleData(moduleId, storagePath, options = {}) {
+    summarizeModuleData(
+        moduleId,
+        storagePath,
+        { forceRegenerate = false, ...options } = {}
+    ) {
         return this.request(`/api/modules/${encodeURIComponent(moduleId)}/summary`, {
             ...options,
             method: "POST",
@@ -392,7 +396,7 @@ export class OrderlyApi {
                 ...options.headers,
                 "X-Orderly-Action": "summarize-module-data"
             },
-            body: { storagePath }
+            body: { storagePath, forceRegenerate: forceRegenerate === true }
         });
     }
 

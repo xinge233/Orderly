@@ -4,10 +4,25 @@ import com.orderly.host.ai.AiContracts;
 import com.orderly.host.ai.AiServiceClient;
 import com.orderly.host.api.ApiException;
 import com.orderly.host.moduledata.ModuleDataService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 
 /**
@@ -23,6 +38,10 @@ public class ModuleSummaryService {
     private static final int MAX_INPUT_CHARS = 24_000;
     private static final int MAX_SUMMARY_CHARS = 240;
     private static final int MAX_STORAGE_PATH_CHARS = 1_024;
+    private static final int CACHE_MAX_ENTRIES = 256;
+    private static final long CACHE_TTL_NANOS = Duration.ofMinutes(30).toNanos();
+    private static final String SUMMARY_PROMPT_VERSION = "1";
+    private static final String EXTRACTOR_VERSION = "1";
     private static final Pattern STORAGE_PATH = Pattern.compile(
             "^(?!/)(?!.*\\.\\.)[A-Za-z0-9][A-Za-z0-9._/-]*$"
     );
@@ -46,10 +65,23 @@ public class ModuleSummaryService {
 
     private final ModuleDataService moduleData;
     private final AiServiceClient aiService;
+    private final LongSupplier nanoClock;
+    private final Map<CacheKey, CachedSummary> cache = new LinkedHashMap<>(16, 0.75f, true);
+    private final Map<CacheKey, CompletableFuture<String>> inFlight = new ConcurrentHashMap<>();
 
+    @Autowired
     public ModuleSummaryService(ModuleDataService moduleData, AiServiceClient aiService) {
+        this(moduleData, aiService, System::nanoTime);
+    }
+
+    ModuleSummaryService(
+            ModuleDataService moduleData,
+            AiServiceClient aiService,
+            LongSupplier nanoClock
+    ) {
         this.moduleData = moduleData;
         this.aiService = aiService;
+        this.nanoClock = nanoClock;
     }
 
     /**
@@ -60,8 +92,18 @@ public class ModuleSummaryService {
      * @return 不包含路径或正文的短摘要
      */
     public Summary summarize(String moduleId, String storagePath) {
+        return summarize(moduleId, storagePath, false);
+    }
+
+    /**
+     * 使用当前内存中的 AI 配置生成摘要，并优先复用同一内容与模型配置的结果。
+     *
+     * @param forceRegenerate 为 true 时绕过已有结果，但仍合并相同键的并发计算
+     */
+    public Summary summarize(String moduleId, String storagePath, boolean forceRegenerate) {
         requireContractPath(storagePath);
-        if (!aiService.configured()) {
+        AiContracts.SettingsView settings = aiService.settings();
+        if (!settings.configured()) {
             throw new ApiException(
                     HttpStatus.CONFLICT,
                     "AI_NOT_CONFIGURED",
@@ -70,6 +112,53 @@ public class ModuleSummaryService {
         }
 
         ModuleDataService.ModuleDataAsset asset = moduleData.open(moduleId, storagePath);
+        String contentDigest = sha256(asset.file());
+        CacheKey key = new CacheKey(
+                moduleId,
+                storagePath,
+                contentDigest,
+                settings.settingsVersion(),
+                String.valueOf(settings.mode()),
+                settings.baseUrl(),
+                settings.model(),
+                SUMMARY_PROMPT_VERSION + ":" + EXTRACTOR_VERSION
+        );
+        if (!forceRegenerate) {
+            String cached = cachedSummary(key);
+            if (cached != null) {
+                return new Summary(cached, CacheStatus.HIT);
+            }
+        }
+
+        CompletableFuture<String> owned = new CompletableFuture<>();
+        CompletableFuture<String> existing = inFlight.putIfAbsent(key, owned);
+        if (existing != null) {
+            return new Summary(
+                    await(existing),
+                    forceRegenerate ? CacheStatus.REFRESH : CacheStatus.MISS
+            );
+        }
+
+        try {
+            String summary = generate(asset, contentDigest);
+            storeSummary(key, summary);
+            owned.complete(summary);
+            return new Summary(
+                    summary,
+                    forceRegenerate ? CacheStatus.REFRESH : CacheStatus.MISS
+            );
+        } catch (RuntimeException | Error exception) {
+            owned.completeExceptionally(exception);
+            throw exception;
+        } finally {
+            inFlight.remove(key, owned);
+        }
+    }
+
+    private String generate(
+            ModuleDataService.ModuleDataAsset asset,
+            String contentDigest
+    ) {
         FileContentExtractor.ExtractedText extracted = extract(asset);
         String content = boundedInput(extracted.content());
         if (content.isBlank()) {
@@ -77,6 +166,13 @@ public class ModuleSummaryService {
                     HttpStatus.UNPROCESSABLE_ENTITY,
                     "SUMMARY_CONTENT_EMPTY",
                     "文件中没有提取到可摘要的文本"
+            );
+        }
+        if (!contentDigest.equals(sha256(asset.file()))) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "SUMMARY_FILE_CHANGED",
+                    "资料在生成摘要期间发生变化，请重新生成"
             );
         }
 
@@ -99,7 +195,77 @@ public class ModuleSummaryService {
             );
         }
         requireSafeSummary(summary);
-        return new Summary(summary);
+        return summary;
+    }
+
+    private String cachedSummary(CacheKey key) {
+        long now = nanoClock.getAsLong();
+        synchronized (cache) {
+            CachedSummary cached = cache.get(key);
+            if (cached == null) {
+                return null;
+            }
+            if (cached.expiresAtNanos() <= now) {
+                cache.remove(key);
+                return null;
+            }
+            return cached.summary();
+        }
+    }
+
+    private void storeSummary(CacheKey key, String summary) {
+        long now = nanoClock.getAsLong();
+        synchronized (cache) {
+            cache.entrySet().removeIf(entry -> entry.getValue().expiresAtNanos() <= now);
+            cache.put(key, new CachedSummary(summary, now + CACHE_TTL_NANOS));
+            while (cache.size() > CACHE_MAX_ENTRIES) {
+                var eldest = cache.entrySet().iterator();
+                if (!eldest.hasNext()) {
+                    break;
+                }
+                eldest.next();
+                eldest.remove();
+            }
+        }
+    }
+
+    private String await(CompletableFuture<String> completion) {
+        try {
+            return completion.join();
+        } catch (CompletionException exception) {
+            Throwable cause = exception.getCause();
+            if (cause instanceof RuntimeException runtimeException) {
+                throw runtimeException;
+            }
+            if (cause instanceof Error error) {
+                throw error;
+            }
+            throw new IllegalStateException("并发摘要任务失败", cause);
+        }
+    }
+
+    private String sha256(Path file) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            try (InputStream input = Files.newInputStream(file)) {
+                byte[] buffer = new byte[16 * 1024];
+                int read;
+                while ((read = input.read(buffer)) >= 0) {
+                    if (read > 0) {
+                        digest.update(buffer, 0, read);
+                    }
+                }
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (IOException exception) {
+            throw new ApiException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "SUMMARY_EXTRACTION_FAILED",
+                    "无法读取该文件正文以生成摘要"
+            );
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("运行环境缺少 SHA-256", exception);
+        }
     }
 
     private void requireContractPath(String storagePath) {
@@ -197,7 +363,29 @@ public class ModuleSummaryService {
         return normalized.substring(0, end).trim() + "…";
     }
 
-    /** 摘要响应只包含简短文本，不包含原始路径或文件内容。 */
-    public record Summary(String summary) {
+    /** 缓存状态只描述本次请求是否复用宿主内存结果，不暴露缓存键或文件指纹。 */
+    public enum CacheStatus {
+        HIT,
+        MISS,
+        REFRESH
+    }
+
+    /** 摘要响应只包含简短文本和缓存状态，不包含原始路径、文件内容或缓存键。 */
+    public record Summary(String summary, CacheStatus cacheStatus) {
+    }
+
+    private record CacheKey(
+            String moduleId,
+            String storagePath,
+            String contentDigest,
+            int settingsVersion,
+            String mode,
+            String baseUrl,
+            String model,
+            String computationVersion
+    ) {
+    }
+
+    private record CachedSummary(String summary, long expiresAtNanos) {
     }
 }

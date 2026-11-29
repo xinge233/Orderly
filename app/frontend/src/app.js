@@ -86,10 +86,12 @@ import {
     SettingsStore,
     ThemeManager
 } from "./settings.js";
+import { createNavigationSequencer } from "./navigation.js";
 
 const api = new OrderlyApi();
 const settingsStore = new SettingsStore();
 const themeManager = new ThemeManager();
+const navigationSequencer = createNavigationSequencer();
 const NAV_DRAG_HOLD_MS = 320;
 const NAV_DRAG_MOVE_TOLERANCE = 7;
 const MOBILE_NAV_QUERY = "(max-width: 820px)";
@@ -2665,6 +2667,7 @@ function syncAiModuleActivity(button, moduleId) {
  * @param {{focusView?: boolean}} options 焦点配置
  */
 async function navigate(view, { focusView = false } = {}) {
+    const isCurrent = navigationSequencer.begin();
     state.activeView = view;
     syncHistoryViewRail();
     closeMobileNav();
@@ -2698,17 +2701,19 @@ async function navigate(view, { focusView = false } = {}) {
 
     try {
         if (view === "history") {
-            await loadHistory();
+            await loadHistory({ isCurrent });
         } else if (selectedModule) {
-            await mountModule(selectedModule);
+            await mountModule(selectedModule, isCurrent);
         } else if (buildSource) {
             renderModuleBuildView(buildSource);
         } else {
-            await loadOverview();
+            await loadOverview(isCurrent);
         }
     } catch (error) {
+        if (!isCurrent()) return;
         renderLoadError(error);
     }
+    if (!isCurrent()) return;
     main.dataset.motionState = "view-change";
     main.dataset.motionPhase = "active";
     if (focusView) {
@@ -2756,19 +2761,22 @@ function renderLoadError(error) {
 /**
  * 从模块 JAR 加载并挂载自有视图。
  *
- * 每次切换都会先建立独立容器并替换主内容区，再把有限宿主能力作为 context 注入。
- * 样式加载、动态 import、默认导出校验和 mount 调用共用当前模块的 try/catch，因此
- * 任一失败只替换这一个容器，不污染其他模块或框架级计划/历史状态。
+ * 样式和动态 import 完成前保留加载页，避免主内容区短暂变成空容器。每次切换仍建立
+ * 独立视图并把有限宿主能力作为 context 注入；任一失败只替换当前模块容器，不污染
+ * 其他模块或框架级计划/历史状态。
  *
  * 副作用：向 DOM 添加模块样式和视图，执行受信任的模块脚本，并注册该脚本声明的监听器。
  *
  * @param {object} module 模块契约
+ * @param {() => boolean} isCurrent 当前导航令牌是否仍然有效
  * @returns {Promise<void>}
  */
-async function mountModule(module) {
+async function mountModule(module, isCurrent = () => true) {
     const ui = state.moduleUi[module.moduleId];
     if (!ui) {
-        renderGenericModule(module, state.moduleErrors[module.moduleId] || "模块未提供 UI 清单");
+        if (isCurrent()) {
+            renderGenericModule(module, state.moduleErrors[module.moduleId] || "模块未提供 UI 清单");
+        }
         return;
     }
     const main = document.querySelector("#main-content");
@@ -2783,16 +2791,18 @@ async function mountModule(module) {
     root.dataset.motionState = "ready";
     root.dataset.motionPhase = "active";
     view.append(root);
-    main.replaceChildren(view);
 
     try {
         const styleUrl = `${api.moduleAssetUrl(module.moduleId, ui.style)}?v=${state.moduleAssetVersion}`;
         await loadModuleStyle(module, styleUrl);
+        if (!isCurrent()) return;
         const scriptUrl = `${api.moduleAssetUrl(module.moduleId, ui.script)}?v=${state.moduleAssetVersion}`;
         const moduleScript = await import(scriptUrl);
+        if (!isCurrent()) return;
         if (typeof moduleScript.default !== "function") {
             throw new TypeError("模块 UI 必须默认导出 mount 函数");
         }
+        main.replaceChildren(view);
         const contextElement = motionPreviewMode() ? motionTracedElement : element;
         const baseContext = {
             module,
@@ -2848,8 +2858,8 @@ async function mountModule(module) {
                 const settings = await api.getAiSettings();
                 return settings?.configured === true;
             },
-            summarizeModuleData: (storagePath) =>
-                api.summarizeModuleData(module.moduleId, storagePath),
+            summarizeModuleData: (storagePath, options) =>
+                api.summarizeModuleData(module.moduleId, storagePath, options),
             moduleDataUrl: (relativePath) => api.moduleDataUrl(module.moduleId, relativePath),
             moduleAssetUrl: (assetId) => {
                 const asset = ui.assets?.[String(assetId ?? "")];
@@ -2903,6 +2913,9 @@ async function mountModule(module) {
         }));
     } catch (error) {
         renderModuleFailure(module, root, error);
+        if (isCurrent()) {
+            main.replaceChildren(view);
+        }
     }
 }
 
@@ -3003,8 +3016,9 @@ function renderGenericModule(module, localError = "") {
 }
 
 /** 加载总览和模块声明的摘要查询。 */
-async function loadOverview() {
+async function loadOverview(isCurrent = () => true) {
     await loadOverviewCounts();
+    if (!isCurrent()) return;
     renderNavigation(document.querySelector("#nav-search")?.value ?? "");
     renderOverview();
 }
@@ -3927,7 +3941,11 @@ function pulsePlanModules() {
  *
  * 副作用：覆盖历史相关 state 并重绘当前历史视图。
  */
-async function loadHistory({ quiet = false, preserveScroll = false } = {}) {
+async function loadHistory({
+    quiet = false,
+    preserveScroll = false,
+    isCurrent = () => true
+} = {}) {
     const hasSnapshot = Boolean(
         state.historyLoadedAt || state.events.length || state.historyRuns.length
     );
@@ -3992,7 +4010,7 @@ async function loadHistory({ quiet = false, preserveScroll = false } = {}) {
     }
     state.historyLoading = false;
     state.historyRefreshing = false;
-    if (state.activeView === "history") {
+    if (isCurrent() && state.activeView === "history") {
         renderHistory({ preserveScroll });
     }
 }

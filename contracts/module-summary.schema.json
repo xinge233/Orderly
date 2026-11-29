@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://orderly.local/contracts/module-summary.schema.json",
   "title": "Module summary request and response",
-  "description": "定义模块自有资料摘要的受控请求与安全响应。",
+  "description": "定义模块自有资料摘要的受控请求、进程内缓存复用状态与安全响应。",
   "oneOf": [
     {
       "$ref": "#/$defs/request"
@@ -24,6 +24,10 @@
           "minLength": 1,
           "maxLength": 1024,
           "pattern": "^(?!/)(?!.*\\.\\.)[A-Za-z0-9][A-Za-z0-9._/-]*$"
+        },
+        "forceRegenerate": {
+          "type": "boolean",
+          "default": false
         }
       }
     },
@@ -31,13 +35,22 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "summary"
+        "summary",
+        "cacheStatus"
       ],
       "properties": {
         "summary": {
           "type": "string",
           "minLength": 1,
           "maxLength": 260
+        },
+        "cacheStatus": {
+          "type": "string",
+          "enum": [
+            "HIT",
+            "MISS",
+            "REFRESH"
+          ]
         }
       }
     }
