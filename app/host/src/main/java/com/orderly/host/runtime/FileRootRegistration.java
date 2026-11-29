@@ -15,7 +15,8 @@ public record FileRootRegistration(
         String path,
         boolean read,
         boolean write,
-        boolean delete
+        boolean delete,
+        String volumeIdentity
 ) {
     Path rootPath() {
         return Path.of(path).toAbsolutePath().normalize();

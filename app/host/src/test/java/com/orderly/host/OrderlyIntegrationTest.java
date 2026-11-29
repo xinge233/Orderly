@@ -40,9 +40,11 @@ import java.nio.file.Path;
 import static org.hamcrest.Matchers.containsString;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -192,6 +194,56 @@ class OrderlyIntegrationTest {
                         .content(body.replace("\"confirmed\":true", "\"confirmed\":false")))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("INVALID_FILE_ROOT_REQUEST"));
+    }
+
+    @Test
+    void localVolumeAuthorizationRequiresConfirmationAndIsReadOnly() throws Exception {
+        MvcResult listed = mockMvc.perform(get("/api/file-volumes"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.count").isNumber())
+                .andReturn();
+        var volumes = objectMapper.readTree(listed.getResponse().getContentAsString()).path("volumes");
+        assumeTrue(volumes.isArray() && !volumes.isEmpty());
+        String volumeId = volumes.get(0).path("id").asText();
+        String authorizationBody = objectMapper.writeValueAsString(Map.of("confirmed", true));
+
+        mockMvc.perform(post("/api/file-volumes/{volumeId}/authorize", volumeId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(authorizationBody))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_FILE_VOLUME_REQUEST"));
+
+        MvcResult authorized = mockMvc.perform(post("/api/file-volumes/{volumeId}/authorize", volumeId)
+                        .header("X-Orderly-Action", "authorize-file-volume")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(authorizationBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.root.id").isString())
+                .andExpect(jsonPath("$.root.read").value(true))
+                .andExpect(jsonPath("$.root.write").value(false))
+                .andExpect(jsonPath("$.root.delete").value(false))
+                .andExpect(jsonPath("$.root.path").doesNotExist())
+                .andReturn();
+        String rootId = objectMapper.readTree(authorized.getResponse().getContentAsString())
+                .path("root")
+                .path("id")
+                .asText();
+        mockMvc.perform(put("/api/file-browser-location")
+                        .header("X-Orderly-Action", "save-file-browser-location")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "volumeId", volumeId,
+                                "path", "Windows"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.path").value("Windows"));
+        mockMvc.perform(post("/api/file-roots/{rootId}/revoke", rootId)
+                        .header("X-Orderly-Action", "revoke-file-root"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/file-browser-location"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.volumeId").value(""))
+                .andExpect(jsonPath("$.path").value(""));
     }
 
     @Test

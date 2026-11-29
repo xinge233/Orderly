@@ -191,7 +191,7 @@
     {
       "id": "fs.list",
       "title": "列出目录",
-      "description": "只读列出授权根目录的直接子项。",
+      "description": "只读列出授权根当前目录的直接子项，不递归读取子孙目录。",
       "parameters": [
         { "name": "rootId", "type": "string", "required": false, "description": "授权根 ID；缺省使用应用工作区" },
         { "name": "path", "type": "string", "required": false, "description": "根内相对目录路径" }

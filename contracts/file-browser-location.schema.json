@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orderly.local/contracts/file-browser-location.schema.json",
+  "title": "Orderly File Browser Location",
+  "description": "Last file browser location using an opaque volume identity and root-relative path.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["volumeId", "path"],
+  "properties": {
+    "volumeId": {
+      "type": "string",
+      "oneOf": [
+        { "const": "" },
+        { "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" }
+      ]
+    },
+    "path": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(?![A-Za-z]:)(?!/)(?!.*(?:^|/)\\.\\.?(?:/|$)).*$"
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "count": 1,
+  "volumes": [
+    {
+      "id": "bc23c214-ef67-3eb8-a5eb-c11ec4b9b169",
+      "label": "Local Disk",
+      "driveLetter": "C:",
+      "displayName": "Local Disk (C:)",
+      "removable": false,
+      "systemVolume": true,
+      "fileSystem": "NTFS",
+      "totalSpace": 161061269504,
+      "usableSpace": 36385234944,
+      "authorized": true,
+      "rootId": "f3a9fc3f-05f1-35fb-8433-e9e92e08ea0f"
+    }
+  ]
+}
