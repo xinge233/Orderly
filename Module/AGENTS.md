@@ -350,6 +350,10 @@ export default async function mount(root, context) {
   `durationMs`，长期通知使用 `mode: "persistent"`。多个通知可以并存，后来者层级更高，
   框架可限制数量和单条尺寸。通知 CSS 必须使用主题变量，并遵守三档动效设置。
 - 不得在 `app/frontend/src/app.js` 等框架文件中增加固定视图映射。
+- 模块视图 root 已位于宿主主内容容器内。桌面主网格只预留 72px 侧栏轨道；展开后的
+  272px 侧栏是覆盖层，不改变主内容几何。模块不得读取 `--sidebar-width`、
+  `--sidebar-expanded-width`，不得选择 `.app-shell`、`.app-main`、`.sidebar`、
+  `#sidebar`、`#main-content`，也不得为侧栏预留固定左列。
 - UI 清单无效、资源缺失、加载失败或 Query 失败只影响该模块局部，不得拖垮框架、
   侧边栏或其他模块。
 

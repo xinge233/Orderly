@@ -278,6 +278,10 @@ UI 约束：
 - 前端只从模块 JAR 读取 UI，不会从宿主 fat JAR 或框架目录加载模块业务界面。
 - UI 加载失败或清单无效只应影响该模块的局部显示，不能导致其他模块不可用。
 - 模块样式必须使用主题语义变量，不得硬编码颜色值。
+- 模块 root 已位于宿主主内容容器内。桌面主网格只预留 `72px` 侧栏轨道；展开后的
+  `272px` 侧栏是覆盖层，不改变主内容几何。模块不得读取 `--sidebar-width`、
+  `--sidebar-expanded-width`，不得选择 `.app-shell`、`.app-main`、`.sidebar`、
+  `#sidebar`、`#main-content`，也不得为侧栏预留固定左列。
 
 可选设置声明位于 `module.json` 的 `settings`，可以写成字段数组或
 `{ "fields": [...] }`。字段支持：
