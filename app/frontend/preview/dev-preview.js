@@ -1,5 +1,11 @@
+import { icon } from "../src/icons.js";
+
 const SETTINGS_KEY = "orderly.settings.v1";
 const MOTION_VALUES = new Set(["gentle", "minimal", "none"]);
+const DESKTOP_SIDEBAR_QUERY = "(min-width: 821px)";
+const AI_CALL_RUNNING_MS = 1200;
+const AI_CALL_RESULT_HOLD_MS = 2600;
+const AI_CALL_RESULT_EXIT_MS = 180;
 
 function readSettings() {
     try {
@@ -29,103 +35,120 @@ function delay(milliseconds) {
     });
 }
 
-function parseCssDuration(value, fallback) {
-    const match = String(value ?? "").trim().match(/^(\d+(?:\.\d+)?)(ms|s)$/i);
-    if (!match) {
-        return fallback;
-    }
-    const amount = Number.parseFloat(match[1]);
-    return match[2].toLowerCase() === "s" ? amount * 1000 : amount;
+function previewModuleButton() {
+    const buttons = [...document.querySelectorAll(".nav-item--module[data-module-id]")];
+    return buttons.find((button) => button.classList.contains("is-active"))
+        || buttons.find((button) => button.getClientRects().length > 0)
+        || buttons[0]
+        || null;
 }
 
-async function waitForCondition(condition, timeoutMs = 1600) {
-    const deadline = performance.now() + timeoutMs;
-    while (performance.now() < deadline) {
-        if (condition()) {
-            return true;
-        }
-        await delay(40);
+function positionPreviewAiResult(result, button) {
+    const sidebar = document.querySelector("#sidebar");
+    if (!result || !button?.isConnected || !sidebar
+        || !window.matchMedia(DESKTOP_SIDEBAR_QUERY).matches) {
+        return false;
     }
-    throw new Error("等待 AI 界面状态超时。");
+    const sidebarRect = sidebar.getBoundingClientRect();
+    const rootStyle = getComputedStyle(document.documentElement);
+    const collapsedWidth = Number.parseFloat(rootStyle.getPropertyValue("--sidebar-width"))
+        || sidebarRect.width;
+    const gap = Number.parseFloat(rootStyle.getPropertyValue("--space-2")) || 8;
+    const visibleRight = sidebar.classList.contains("is-expanded")
+        ? sidebarRect.right
+        : Math.min(sidebarRect.right, sidebarRect.left + collapsedWidth);
+    const buttonRect = button.getBoundingClientRect();
+    result.style.left = `${visibleRight + gap}px`;
+    result.style.top = `${buttonRect.top + buttonRect.height / 2}px`;
+    return true;
 }
 
-async function playAiMotionSequence(button, hint, defaultHint) {
+async function playAiModuleCallSequence(button, hint, defaultHint) {
     if (button.dataset.playing === "true") {
         return;
     }
-    const dock = document.querySelector("#ai-dock");
-    const launcher = document.querySelector("#ai-launcher");
-    if (!dock || !launcher) {
-        hint.textContent = "未找到 AI Dock，无法播放动效。";
+    const moduleButton = previewModuleButton();
+    const resultLayer = document.querySelector("#nav-ai-result-layer");
+    if (!moduleButton || !resultLayer) {
+        hint.textContent = "未找到可预览的模块导航，无法播放 AI 调用动效。";
         return;
     }
-    if (["planning", "running"].includes(dock.dataset.mode)) {
-        hint.textContent = "AI 当前正在执行，未覆盖运行中的界面状态。";
+    if (document.querySelector(".nav-item[data-ai-activity]")) {
+        hint.textContent = "侧栏已有 AI 模块调用状态，未叠加预览动效。";
         return;
     }
 
-    const consoleNode = button.closest(".preview-console");
-    const toggleButton = consoleNode?.querySelector(".preview-console__toggle");
-    const shouldRestoreConsole = window.matchMedia("(max-width: 820px)").matches
-        && consoleNode?.dataset.collapsed !== "true";
-    if (shouldRestoreConsole) {
-        consoleNode.dataset.collapsed = "true";
-        if (toggleButton) {
-            toggleButton.textContent = "+";
-        }
-    }
     const root = document.documentElement;
     const previousMotion = root.dataset.motion || "gentle";
-    const style = getComputedStyle(dock);
-    const transitionMs = Math.max(
-        parseCssDuration(style.getPropertyValue("--duration-normal"), 240),
-        parseCssDuration(style.getPropertyValue("--duration-slow"), 420)
-    );
     button.dataset.playing = "true";
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
-    hint.textContent = "正在播放 AI 展开与收起动效；不会请求模型或执行 Action。";
+    hint.textContent = "正在预览 AI 调用模块：侧栏进度条后将显示成功标记；不会请求模型或执行 Action。";
     if (previousMotion === "none") {
         root.dataset.motion = "gentle";
     }
-    root.dataset.orderlyPreviewAiPlaying = "true";
+    root.dataset.orderlyPreviewAiCallPlaying = "true";
 
-    let resultHint = "AI 动效播放完成。";
+    let progress = null;
+    let result = null;
+    let openedMobileSidebar = false;
+    let resultHint = "AI 调用模块动效播放完成。";
     try {
-        if (dock.dataset.panel === "open") {
-            document.querySelector("#ai-plan-close")?.click();
+        const sidebar = document.querySelector("#sidebar");
+        if (window.matchMedia("(max-width: 820px)").matches
+            && sidebar && !sidebar.classList.contains("is-open")) {
+            document.querySelector("#mobile-menu")?.click();
+            openedMobileSidebar = sidebar.classList.contains("is-open");
+            if (openedMobileSidebar) {
+                await delay(220);
+            }
         }
-        if (dock.dataset.composer === "open") {
-            document.querySelector("#ai-composer-close")?.click();
-        }
-        await waitForCondition(
-            () => dock.dataset.panel !== "open" && dock.dataset.composer !== "open",
-            1400
+        moduleButton.dataset.aiActivity = "running";
+        progress = element("span", "nav-ai-progress");
+        progress.setAttribute("role", "progressbar");
+        const moduleLabel = moduleButton.querySelector(".nav-copy strong")?.textContent?.trim() || "模块";
+        progress.setAttribute("aria-label", `AI 正在调用${moduleLabel}`);
+        moduleButton.append(progress);
+        await delay(AI_CALL_RUNNING_MS);
+        progress.remove();
+
+        result = element("span", "nav-ai-result");
+        const resultIcon = element("span", "nav-ai-result__icon");
+        resultIcon.innerHTML = icon("check-plain", 12);
+        result.append(
+            resultIcon,
+            element("span", "sr-only", `AI 调用${moduleLabel}成功`)
         );
-        await delay(Math.min(transitionMs, 420));
-
-        launcher.click();
-        await waitForCondition(() => dock.dataset.composer === "open", 1600);
-        await delay(transitionMs + 520);
-
-        document.querySelector("#ai-composer-close")?.click();
-        await waitForCondition(() => dock.dataset.composer !== "open", 1600);
-        await delay(Math.min(transitionMs, 420));
+        result.setAttribute("role", "status");
+        result.setAttribute("aria-live", "polite");
+        result.dataset.phase = "success";
+        result.dataset.moduleId = moduleButton.dataset.moduleId;
+        moduleButton.dataset.aiActivity = "success";
+        if (window.matchMedia(DESKTOP_SIDEBAR_QUERY).matches) {
+            positionPreviewAiResult(result, moduleButton);
+            resultLayer.append(result);
+        } else {
+            moduleButton.append(result);
+        }
+        await delay(AI_CALL_RESULT_HOLD_MS);
+        result.classList.add("is-leaving");
+        await delay(AI_CALL_RESULT_EXIT_MS);
+        result.remove();
     } catch {
-        resultHint = "AI 入口当前不可用，未播放动效。";
+        resultHint = "AI 调用动效预览中断，未修改其他界面状态。";
     } finally {
-        delete root.dataset.orderlyPreviewAiPlaying;
+        progress?.remove();
+        result?.remove();
+        delete moduleButton.dataset.aiActivity;
+        delete root.dataset.orderlyPreviewAiCallPlaying;
         root.dataset.motion = previousMotion;
+        if (openedMobileSidebar) {
+            document.querySelector("#mobile-scrim")?.click();
+        }
         button.dataset.playing = "false";
         button.disabled = false;
         button.setAttribute("aria-busy", "false");
         hint.textContent = resultHint;
-        if (shouldRestoreConsole && consoleNode?.dataset.collapsed === "true") {
-            consoleNode.dataset.collapsed = "false";
-            if (toggleButton) {
-                toggleButton.textContent = "−";
-            }
-        }
         window.setTimeout(() => {
             if (button.dataset.playing !== "true") {
                 hint.textContent = defaultHint;
@@ -143,6 +166,104 @@ function element(tagName, className = "", text = "") {
         node.textContent = text;
     }
     return node;
+}
+
+function createPreviewDemoDialog(trigger, hint, defaultHint) {
+    const dialog = element("dialog", "preview-demo-dialog");
+    dialog.id = "preview-demo-dialog";
+    dialog.setAttribute("aria-labelledby", "preview-demo-title");
+    dialog.setAttribute("aria-describedby", "preview-demo-description");
+
+    const frame = element("div", "preview-demo-dialog__frame");
+    const head = element("header", "preview-demo-dialog__head");
+    const heading = element("div", "preview-demo-dialog__heading");
+    const badge = element("span", "preview-demo-dialog__badge");
+    badge.innerHTML = icon("spark", 15);
+    badge.append(document.createTextNode("AI 调用预览"));
+    const title = element("h2", "", "确认调用待办模块？");
+    title.id = "preview-demo-title";
+    const description = element(
+        "p",
+        "",
+        "这次演示会展示一次写入动作的确认弹窗。它只操作预览界面，不会请求模型、写入文件或执行 Action。"
+    );
+    description.id = "preview-demo-description";
+    heading.append(badge, title, description);
+
+    const closeButton = element("button", "preview-demo-dialog__close");
+    closeButton.type = "button";
+    closeButton.setAttribute("aria-label", "关闭弹窗演示");
+    closeButton.title = "关闭（Esc）";
+    closeButton.innerHTML = icon("close", 17);
+    head.append(heading, closeButton);
+
+    const body = element("div", "preview-demo-dialog__body");
+    const actionLine = element("div", "preview-demo-dialog__action");
+    const actionIcon = element("span", "preview-demo-dialog__action-icon");
+    actionIcon.innerHTML = icon("route", 20);
+    const actionCopy = element("div", "preview-demo-dialog__action-copy");
+    actionCopy.append(
+        element("strong", "", "在今日清单中创建一条待办"),
+        element("span", "", "AI 将调用“待办”模块，参数会先经过宿主校验。")
+    );
+    const risk = element("span", "preview-demo-dialog__risk", "写入");
+    actionLine.append(actionIcon, actionCopy, risk);
+
+    const facts = element("dl", "preview-demo-dialog__facts");
+    [
+        ["目标模块", "待办"],
+        ["动作类型", "创建待办"],
+        ["保护措施", "执行前快照 · 可回滚"]
+    ].forEach(([label, value]) => {
+        facts.append(element("dt", "", label), element("dd", "", value));
+    });
+
+    const note = element("p", "preview-demo-dialog__note");
+    const noteIcon = element("span", "preview-demo-dialog__note-icon");
+    noteIcon.innerHTML = icon("shield", 16);
+    note.append(
+        noteIcon,
+        document.createTextNode("风险确认、审计记录与回滚能力由宿主统一担保。")
+    );
+    body.append(actionLine, facts, note);
+
+    const footer = element("footer", "preview-demo-dialog__actions");
+    const cancelButton = element("button", "secondary-button", "取消");
+    cancelButton.type = "button";
+    const confirmButton = element("button", "primary-button", "确认调用");
+    confirmButton.type = "button";
+    const confirmIcon = element("span", "preview-demo-dialog__confirm-icon");
+    confirmIcon.innerHTML = icon("check-plain", 15);
+    confirmButton.prepend(confirmIcon);
+    footer.append(cancelButton, confirmButton);
+
+    frame.append(head, body, footer);
+    dialog.append(frame);
+
+    const confirmedHint = "自定义弹窗演示已确认；未执行任何 Action，也未修改宿主数据。";
+    const closeDialog = (returnValue = "") => {
+        hint.textContent = returnValue === "confirm" ? confirmedHint : defaultHint;
+        if (dialog.open) {
+            dialog.close(returnValue);
+        }
+    };
+
+    closeButton.addEventListener("click", () => closeDialog());
+    cancelButton.addEventListener("click", () => closeDialog());
+    confirmButton.addEventListener("click", () => closeDialog("confirm"));
+    dialog.addEventListener("click", (event) => {
+        if (event.target === dialog) {
+            closeDialog();
+        }
+    });
+    dialog.addEventListener("close", () => {
+        if (dialog.returnValue !== "confirm") {
+            hint.textContent = defaultHint;
+        }
+        window.queueMicrotask(() => trigger.focus({ preventScroll: true }));
+    });
+
+    return dialog;
 }
 
 function createConsole() {
@@ -180,10 +301,15 @@ function createConsole() {
 
     const actions = element("div", "preview-console__actions");
 
-    const aiMotionButton = element("button", "preview-console__ai-motion", "AI 动效");
+    const aiMotionButton = element("button", "preview-console__ai-motion", "AI 调用");
     aiMotionButton.type = "button";
     aiMotionButton.dataset.playing = "false";
-    aiMotionButton.title = "播放 AI 输入区展开与收起动效，仅操作预览界面";
+    aiMotionButton.title = "播放 AI 调用模块时的侧栏进度与成功标记动效，仅操作预览界面";
+
+    const dialogButton = element("button", "preview-console__dialog", "弹窗");
+    dialogButton.type = "button";
+    dialogButton.title = "打开自定义 AI 调用确认弹窗演示，仅操作预览界面";
+    dialogButton.setAttribute("aria-haspopup", "dialog");
 
     const scopesButton = element("button", "preview-console__scopes", "挂点");
     scopesButton.type = "button";
@@ -204,7 +330,7 @@ function createConsole() {
         "框架样式即时 HMR；主题与模块 CSS 修改后自动刷新。Alt+P 收起。"
     );
 
-    actions.append(aiMotionButton, scopesButton, reloadButton);
+    actions.append(aiMotionButton, dialogButton, scopesButton, reloadButton);
 
     consoleNode.append(
         brand,
@@ -229,8 +355,18 @@ function createConsole() {
     });
 
     const defaultHint = hint.textContent;
+    const demoDialog = createPreviewDemoDialog(dialogButton, hint, defaultHint);
     aiMotionButton.addEventListener("click", () => {
-        void playAiMotionSequence(aiMotionButton, hint, defaultHint);
+        void playAiModuleCallSequence(aiMotionButton, hint, defaultHint);
+    });
+    dialogButton.addEventListener("click", () => {
+        if (demoDialog.open) {
+            demoDialog.focus();
+            return;
+        }
+        demoDialog.returnValue = "";
+        hint.textContent = "正在演示自定义 AI 调用确认弹窗；按 Esc、点击遮罩或关闭按钮均可退出。";
+        demoDialog.showModal();
     });
 
     scopesButton.addEventListener("click", () => {
@@ -248,7 +384,7 @@ function createConsole() {
         toggleButton.textContent = collapsed ? "+" : "−";
     });
 
-    return { consoleNode, themeSelect };
+    return { consoleNode, themeSelect, demoDialog };
 }
 
 async function hydrateThemes(themeSelect) {
@@ -297,8 +433,8 @@ function install() {
     if (document.querySelector(".preview-console")) {
         return;
     }
-    const { consoleNode, themeSelect } = createConsole();
-    document.body.append(consoleNode);
+    const { consoleNode, themeSelect, demoDialog } = createConsole();
+    document.body.append(consoleNode, demoDialog);
     hydrateThemes(themeSelect);
 
     document.addEventListener("keydown", (event) => {

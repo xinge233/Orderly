@@ -25,6 +25,43 @@ class CodegenServiceTest {
     Path tempDir;
 
     @Test
+    void rejectsGeneratedModuleCssThatDependsOnShellSidebarLayout() throws Exception {
+        TestContext context = contextWithTheme();
+        CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
+        when(runner.propose(any())).thenReturn(new ObjectMapper().readTree("""
+                {
+                  "moduleId": "module_candidate",
+                  "summary": "wrong shell layout",
+                  "steps": [{
+                    "title": "style",
+                    "path": "src/main/resources/orderly-ui/module.css",
+                    "content": ".candidate { margin-left: var(--sidebar-expanded-width); }"
+                  }]
+                }
+                """));
+        CodegenService service = service(
+                context,
+                runner,
+                mock(CodegenPreviewService.class)
+        );
+
+        assertThatThrownBy(() -> service.generate(new CodegenService.GenerateRequest(
+                "module",
+                "create a module",
+                "",
+                "",
+                "paper",
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of()
+        )))
+                .isInstanceOf(com.orderly.host.api.ApiException.class)
+                .hasMessageContaining("不得依赖宿主侧栏或应用壳布局")
+                .hasMessageContaining("--sidebar-expanded-width");
+    }
+
+    @Test
     void generateRequestKeepsMotionAnnotationsAndNodeCatalog() {
         List<Map<String, Object>> nodes = List.of(Map.of(
                 "node", "motion-node-1",
@@ -606,6 +643,7 @@ class CodegenServiceTest {
                   "title": "候选模块",
                   "entry": "module.js",
                   "styles": ["module.css"],
+                  "assets": {"hero": "assets/hero.png"},
                   "views": []
                 }
                 """, "module_candidate", "candidate.query");
@@ -621,6 +659,7 @@ class CodegenServiceTest {
                 .isEqualTo("candidate.query");
         assertThat(root.path("script").asText()).isEqualTo("module.js");
         assertThat(root.path("style").asText()).isEqualTo("module.css");
+        assertThat(root.path("assets").path("hero").asText()).isEqualTo("assets/hero.png");
         assertThat(root.has("schemaVersion")).isFalse();
         assertThat(root.has("entry")).isFalse();
         assertThat(root.has("styles")).isFalse();

@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "view": {
+    "id": "demo",
+    "caption": "演示模块",
+    "icon": "demo"
+  },
+  "examples": [],
+  "assets": {
+    "hero": "icons/hero.png"
+  },
+  "script": "module.js",
+  "style": "module.css"
+}

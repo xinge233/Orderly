@@ -158,6 +158,7 @@
 | `overview` | `entering` | 总览内容首次进入 |
 | `module-card` | `entering`、`reordering` | 卡片进入、拖动排序和落位反馈 |
 | `settings-dialog` | `open`、`closing`、`closed` | 设置弹窗出现和退场 |
+| `module-sidebar-notice` | `opening`、`open`、`closing` | 模块通知出现、停留和退场 |
 | `ai-dialog` | `data-mode`、`data-composer`、`data-panel`、`data-popover` | AI 入口、输入区、计划面板和运行状态 |
 | `feedback` | `idle`、`success`、`error`、`running` | 提示条出现、结果反馈和目标提示 |
 

@@ -403,7 +403,7 @@ if ($moduleIds -contains "module_fs") {
                     actionId = "fs.trash"
                     arguments = @{
                         path = @{
-                            '$fromAction' = 0
+                            '$fromAction' = 1
                             path = @("output", "path")
                         }
                     }

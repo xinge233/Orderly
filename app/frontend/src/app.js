@@ -12,6 +12,7 @@
  */
 import { ApiError, OrderlyApi } from "./api.js";
 import { executionCompletedModules, mountAiDialog } from "./ai-dialog.js";
+import { createSidebarNoticeController } from "./sidebar-notice.js";
 import {
     AI_MODES,
     normalizeAiSettings,
@@ -28,6 +29,7 @@ import {
     EVENT_ORIGIN,
     EVENT_ORIGIN_LABEL,
     RISK_LABEL,
+    STATUS_LABEL,
     flattenText,
     formatDate,
     inferEventOrigin,
@@ -40,6 +42,18 @@ import {
     unwrapList,
     validateConfirmation
 } from "./models.js";
+import {
+    HISTORY_STATUS_FILTERS,
+    executionDurationLabel,
+    filterHistoryEvents,
+    filterHistoryRuns,
+    groupHistoryEventsByDay,
+    hasActiveHistoryFilters,
+    historyClockLabel,
+    historyEventTitle,
+    historyStatusGroup,
+    normalizeHistoryFilters
+} from "./history.js";
 import {
     createModuleMountContext,
     hasSystemAdminPrivilege,
@@ -109,6 +123,7 @@ const NAV_SECTIONS = Object.freeze([
 
 const HISTORY_VIEWS = new Set(["timeline", "summary"]);
 const HISTORY_EVENT_LIMIT = 30;
+const HISTORY_REFRESH_DELAY_MS = 240;
 
 function normalizeInterfaceFlagMap(input) {
     if (!input || typeof input !== "object" || Array.isArray(input)) {
@@ -214,9 +229,21 @@ const state = {
     currentRun: null,
     events: [],
     historyView: "timeline",
+    historyLoading: false,
+    historyRefreshing: false,
+    historyLoadedAt: "",
     historyRuns: [],
     historySource: "",
     historyIssues: [],
+    historyFilters: normalizeHistoryFilters(),
+    historyEventLimit: HISTORY_EVENT_LIMIT,
+    historyRunLimit: HISTORY_EVENT_LIMIT,
+    historyStreamState: "connecting",
+    historyHasNewEvents: false,
+    historyDetailCache: {},
+    historyDetailLoadingId: "",
+    historyDetailErrors: {},
+    historyRollbackTarget: null,
     rollbackFailures: {},
     rollbackBusyId: "",
     settingsSection: "appearance",
@@ -232,6 +259,8 @@ const systemAdminApi = createSystemAdminApi();
 const frameworkEventListeners = new Set();
 let eventStream = null;
 let eventRenderQueued = false;
+let historyRefreshTimer = null;
+let historyDialogTrigger = null;
 let navigationDrag = null;
 let navigationHoldTimer = null;
 let suppressNavigationClickUntil = 0;
@@ -239,6 +268,7 @@ let sidebarOrderRequestGeneration = 0;
 let moduleBuildPollTimer = null;
 let moduleBuildReloadInFlight = false;
 let aiDialog = null;
+let sidebarNoticeController = null;
 const desktopSidebar = {
     active: false,
     expanded: false,
@@ -562,6 +592,18 @@ async function bootstrap() {
     applyPlanningFeatureState(false, { render: false, resetPlan: false });
     hydrateIcons();
     bindGlobalControls();
+    sidebarNoticeController = createSidebarNoticeController({
+        layer: document.querySelector("#module-sidebar-notice-layer"),
+        enterModule: async (moduleId) => {
+            const module = state.modules.find((entry) =>
+                entry.moduleId === moduleId && isModuleVisible(entry));
+            if (!module) {
+                throw new TypeError("通知对应的模块当前不可用");
+            }
+            await navigate(moduleNavigationItem(module).id, { focusView: true });
+        },
+        onError: (error) => toast(errorMessage(error), { error: true })
+    });
     aiDialog = mountAiDialog({
         dock: document.querySelector("#ai-dock"),
         callLayer: document.querySelector("#ai-call-layer"),
@@ -586,6 +628,7 @@ async function bootstrap() {
         onNotice: (message, options) => toast(message, options)
     });
     bindSettingsDialog();
+    bindHistoryDialogs();
     const previewRequest = motionPreviewRequest();
 
     // 目录、偏好、主题、功能开关和 AI 状态彼此独立；使用 allSettled 隔离失败来源，
@@ -918,6 +961,9 @@ function replaceModule(moduleId, patch) {
 function applyCatalogState(catalogs, preferences) {
     state.modules = catalogs.modules;
     state.modulePreferences = reconcileModulePreferences(catalogs.modules, preferences);
+    sidebarNoticeController?.syncModules(
+        catalogs.modules.filter(isModuleVisible).map((module) => module.moduleId)
+    );
 }
 
 function activeViewBecameUnavailable() {
@@ -1511,10 +1557,11 @@ function bindGlobalControls() {
     document.addEventListener("pointermove", moveNavigationDrag, { passive: false });
     document.addEventListener("pointerup", finishNavigationDrag);
     document.addEventListener("pointercancel", cancelNavigationDrag);
-    bindHistoryViewRail();
 
     window.addEventListener("pagehide", () => {
         cancelNavigationDrag();
+        window.clearTimeout(historyRefreshTimer);
+        sidebarNoticeController?.destroy();
         eventStream?.close();
     }, { once: true });
 }
@@ -1530,6 +1577,9 @@ function bindHistoryViewRail() {
                 return;
             }
             state.historyView = view;
+            state.historyEventLimit = HISTORY_EVENT_LIMIT;
+            state.historyRunLimit = HISTORY_EVENT_LIMIT;
+            state.historyHasNewEvents = false;
             syncHistoryViewRail();
             if (state.activeView === "history") {
                 renderHistory();
@@ -1671,6 +1721,7 @@ function setDesktopSidebarExpansion(expanded) {
     }
     sidebar.dataset.motionPhase = "active";
     positionAiModuleResults();
+    sidebarNoticeController?.positionAll();
 }
 
 function expandDesktopSidebarImmediately() {
@@ -1710,6 +1761,7 @@ function desktopSidebarCollapseBlocked() {
         || Boolean(search?.value.trim())
         || navigationDrag?.active === true
         || document.body.classList.contains("is-navigation-dragging")
+        || sidebarNoticeController?.hasVisible() === true
         || dialog?.open === true;
 }
 
@@ -2133,6 +2185,7 @@ function renderNavigation(query = "") {
     if (!container.childElementCount) {
         container.append(element("p", "empty-state", "没有匹配的功能"));
     }
+    sidebarNoticeController?.positionAll();
 }
 
 function beginNavigationDrag(event, button, moduleId) {
@@ -2783,6 +2836,22 @@ async function mountModule(module) {
             summarizeModuleData: (storagePath) =>
                 api.summarizeModuleData(module.moduleId, storagePath),
             moduleDataUrl: (relativePath) => api.moduleDataUrl(module.moduleId, relativePath),
+            moduleAssetUrl: (assetId) => {
+                const asset = ui.assets?.[String(assetId ?? "")];
+                if (!asset) {
+                    throw new TypeError(`模块图片资源未登记：${assetId}`);
+                }
+                return `${api.moduleAssetUrl(module.moduleId, asset)}?v=${state.moduleAssetVersion}`;
+            },
+            sidebarNotice: Object.freeze({
+                show: (options) => {
+                    if (!sidebarNoticeController) {
+                        throw new TypeError("侧栏通知尚未初始化");
+                    }
+                    return sidebarNoticeController.show(module, options);
+                },
+                dismiss: (key) => sidebarNoticeController?.dismiss(module.moduleId, key)
+            }),
             executeActionWithFile: (actionId, argumentsValue, file, confirmed = true) =>
                 api.executeModuleActionWithFile(
                     module.moduleId,
@@ -3660,29 +3729,6 @@ function planScopedEvents() {
 }
 
 /**
- * 把执行事件状态映射为稳定的反馈语义状态。
- *
- * @param {unknown} status 事件状态
- * @returns {string} 语义状态
- */
-function motionStateForStatus(status) {
-    const normalized = String(status ?? "").toUpperCase();
-    if (["RUNNING", "PENDING", "WAITING", "EXECUTING"].includes(normalized)) {
-        return "running";
-    }
-    if (["COMPLETED", "SUCCESS"].includes(normalized)) {
-        return "success";
-    }
-    if (["FAILED", "REJECTED"].includes(normalized)) {
-        return "error";
-    }
-    if (["ROLLED_BACK", "ROLLBACK"].includes(normalized)) {
-        return "warning";
-    }
-    return "info";
-}
-
-/**
  * 渲染事件或执行来源标签。
  *
  * @param {string} origin 来源
@@ -3726,9 +3772,6 @@ function renderTimeline() {
     events.forEach((event, index) => {
         const item = element("li", "timeline-item");
         item.dataset.status = event.status;
-        item.dataset.motionScope = "feedback";
-        item.dataset.motionState = motionStateForStatus(event.status);
-        item.dataset.motionPhase = "active";
         item.append(element(
             "span",
             "timeline-marker",
@@ -3869,22 +3912,33 @@ function pulsePlanModules() {
  *
  * 副作用：覆盖历史相关 state 并重绘当前历史视图。
  */
-async function loadHistory() {
+async function loadHistory({ quiet = false, preserveScroll = false } = {}) {
+    const hasSnapshot = Boolean(
+        state.historyLoadedAt || state.events.length || state.historyRuns.length
+    );
+    state.historyLoading = !quiet && !hasSnapshot;
+    state.historyRefreshing = quiet || hasSnapshot;
+    if (state.activeView === "history") {
+        renderHistory({ preserveScroll });
+    }
     const [executionResult, runResult, eventResult] = await Promise.allSettled([
         api.getExecutions(),
         api.getRuns(),
         api.getEvents()
     ]);
     state.historyIssues = [];
+    let successfulSources = 0;
     if (eventResult.status === "fulfilled") {
         state.events = mergeEvents(
             state.events,
             unwrapList(eventResult.value, ["events"])
         );
+        successfulSources += 1;
     } else {
         state.historyIssues.push({
             scope: "events",
-            message: `事件读取失败：${errorMessage(eventResult.reason)}`
+            message: "事件记录暂时无法更新，当前显示上次成功读取的结果。",
+            detail: errorMessage(eventResult.reason)
         });
     }
 
@@ -3893,19 +3947,23 @@ async function loadHistory() {
         state.historySource = "executions";
         records = unwrapList(executionResult.value, ["executions"])
             .filter((item) => item && typeof item === "object");
+        successfulSources += 1;
     } else if (runResult.status === "fulfilled") {
         state.historySource = "runs";
         records = unwrapList(runResult.value, ["runs"])
             .filter((item) => item && typeof item === "object");
+        successfulSources += 1;
         state.historyIssues.push({
             scope: "summary",
-            message: `执行记录接口不可用，已回退到 /api/runs：${errorMessage(executionResult.reason)}`
+            message: "执行记录暂时无法读取，已显示可用的旧版运行摘要。",
+            detail: errorMessage(executionResult.reason)
         });
     } else {
         state.historySource = "";
         state.historyIssues.push({
             scope: "summary",
-            message: "运行摘要来源暂时不可用。"
+            message: "运行摘要暂时无法读取。",
+            detail: `${errorMessage(executionResult.reason)}；${errorMessage(runResult.reason)}`
         });
     }
     state.historyRuns = records.map((record, index) => {
@@ -3914,84 +3972,261 @@ async function loadHistory() {
             ? normalized
             : { ...normalized, executionId: "" };
     });
-    renderHistory();
+    if (successfulSources) {
+        state.historyLoadedAt = new Date().toISOString();
+    }
+    state.historyLoading = false;
+    state.historyRefreshing = false;
+    if (state.activeView === "history") {
+        renderHistory({ preserveScroll });
+    }
 }
 
 /**
  * 渲染历史记录页及当前选择的视图。
  */
-function renderHistory() {
+function renderHistory({ preserveScroll = false } = {}) {
     const main = document.querySelector("#main-content");
     if (!main) {
         return;
     }
-    syncHistoryViewRail();
-    const sourceLabel = state.historySource === "executions"
-        ? "运行摘要读取自 /api/executions"
-        : state.historySource === "runs"
-            ? "执行记录接口不可用，运行摘要兼容读取自 /api/runs"
-            : "运行摘要来源暂不可用";
-    const issueMessages = state.historyIssues
-        .filter((issue) => issue.scope === state.historyView
-            || (state.historyView === "summary" && issue.scope === "summary")
-            || (state.historyView === "timeline" && issue.scope === "events"))
-        .map((issue) => issue.message);
-    const issueNotice = issueMessages.length
-        ? `<div class="history-notice">${issueMessages
-            .map((message) => `<p>${escapeHtml(message)}</p>`)
-            .join("")}</div>`
-        : "";
-    const viewMarkup = state.historyView === "summary"
-        ? `
-            <section class="panel">
-                <header class="panel__header">
-                    <div>
-                        <p class="eyebrow">EXECUTION SUMMARY</p>
-                        <h2>运行摘要</h2>
-                        <p>${sourceLabel}</p>
-                    </div>
-                    <span class="status-chip">${state.historyRuns.length} 次执行</span>
-                </header>
-                ${issueNotice}
-                <div id="run-list"></div>
-            </section>
-        `
-        : `
-            <section class="panel">
-                <header class="panel__header">
-                    <div>
-                        <p class="eyebrow">EVENT TIMELINE</p>
-                        <h2>事件时间线</h2>
-                        <p>按宿主序号展示计划、AI 直接执行、模块控制与系统事件。</p>
-                    </div>
-                    <span class="status-chip">${state.events.length > HISTORY_EVENT_LIMIT
-                        ? `最近 ${HISTORY_EVENT_LIMIT} / 共 ${state.events.length} 条`
-                        : `共 ${state.events.length} 条`}</span>
-                </header>
-                ${issueNotice}
-                <ol class="timeline" id="history-timeline"></ol>
-            </section>
-        `;
-    main.innerHTML = `
-        <div class="view-stack">
-            <header class="page-heading">
-                <span class="page-heading__icon">${icon("history", 25)}</span>
-                <div>
-                    <p class="eyebrow">LOCAL HISTORY</p>
-                    <h1>历史记录</h1>
-                    <p>审计事件与运行摘要均来自本地宿主；回滚不会删除原始历史。</p>
-                </div>
-                <span class="status-chip">${state.historyView === "timeline" ? "默认时间线" : "运行摘要"}</span>
-            </header>
-            ${viewMarkup}
-        </div>
-    `;
+    const scrollTop = window.scrollY;
+    const page = element("div", "view-stack history-page");
+    const heading = element("header", "page-heading");
+    const headingIcon = element("span", "page-heading__icon");
+    headingIcon.innerHTML = icon("history", 25);
+    const headingCopy = element("div");
+    headingCopy.append(
+        element("p", "eyebrow", "LOCAL HISTORY"),
+        element("h1", "", "历史记录"),
+        element("p", "", "回溯本地操作，检查执行结果，并在需要时安全回滚。")
+    );
+    heading.append(headingIcon, headingCopy);
+
+    const controls = element("section", "history-controls");
+    controls.setAttribute("aria-label", "历史记录筛选与视图");
+    const rail = element("nav", "history-view-rail");
+    rail.id = "history-view-rail";
+    rail.setAttribute("aria-label", "历史记录视图");
+    [["timeline", "事件时间线"], ["summary", "运行摘要"]].forEach(([view, label]) => {
+        const button = element("button", "", label);
+        button.type = "button";
+        button.dataset.historyView = view;
+        button.setAttribute("aria-pressed", String(state.historyView === view));
+        rail.append(button);
+    });
+
+    const tools = element("div", "history-toolbar");
+    const searchLabel = element("label", "history-search");
+    const searchIcon = element("span", "history-search__icon");
+    searchIcon.innerHTML = icon("search", 16);
+    const search = element("input");
+    search.type = "search";
+    search.id = "history-search";
+    search.autocomplete = "off";
+    search.placeholder = state.historyView === "timeline"
+        ? "搜索事件消息、模块或动作"
+        : "搜索执行目标或标识";
+    search.setAttribute("aria-label", search.placeholder);
+    search.value = state.historyFilters.query;
+    searchLabel.append(searchIcon, search);
+
+    const originSelect = element("select", "history-filter");
+    originSelect.id = "history-origin-filter";
+    originSelect.setAttribute("aria-label", "按来源筛选");
+    appendHistorySelectOptions(originSelect, historyOriginOptions(), state.historyFilters.origin);
+    const statusSelect = element("select", "history-filter");
+    statusSelect.id = "history-status-filter";
+    statusSelect.setAttribute("aria-label", "按状态筛选");
+    appendHistorySelectOptions(statusSelect, HISTORY_STATUS_FILTERS, state.historyFilters.status);
+    const clear = element("button", "text-button history-clear", "清除筛选");
+    clear.type = "button";
+    clear.id = "history-clear-filters";
+    clear.disabled = !hasActiveHistoryFilters(state.historyFilters);
+    tools.append(searchLabel, originSelect, statusSelect, clear);
+
+    const syncStatus = element("div", "history-sync");
+    syncStatus.id = "history-sync-status";
+    syncStatus.setAttribute("role", "status");
+    syncStatus.setAttribute("aria-live", "polite");
+    const issues = element("div", "history-issues");
+    issues.id = "history-issues";
+    const content = element("section", "history-content");
+    content.id = "history-content";
+    controls.append(rail, tools, syncStatus, issues);
+    page.append(heading, controls, content);
+    main.replaceChildren(page);
     hydrateIcons(main);
+    main.dataset.motionState = state.historyLoading ? "loading" : "ready";
+    main.dataset.motionPhase = "active";
+    bindHistoryViewRail();
+    bindHistoryControls();
+    renderHistoryIssues();
+    renderHistorySyncStatus();
+    renderHistoryContent();
+    if (preserveScroll) {
+        window.requestAnimationFrame(() => window.scrollTo({ top: scrollTop }));
+    }
+}
+
+function appendHistorySelectOptions(select, options, current) {
+    (Array.isArray(options) ? options : []).forEach((option) => {
+        const node = element("option", "", option.label);
+        node.value = option.value;
+        node.selected = option.value === current;
+        select.append(node);
+    });
+}
+
+function historyOriginOptions() {
+    const origins = new Set([
+        EVENT_ORIGIN.PLAN,
+        EVENT_ORIGIN.AI_DIRECT,
+        EVENT_ORIGIN.AI_PLAN,
+        EVENT_ORIGIN.AI_QUERY,
+        EVENT_ORIGIN.MODULE_CONTROL,
+        EVENT_ORIGIN.SYSTEM,
+        EVENT_ORIGIN.LEGACY,
+        EVENT_ORIGIN.UNKNOWN
+    ]);
+    [...state.events, ...state.historyRuns].forEach((item) => {
+        const origin = String(item?.origin ?? "").toUpperCase();
+        if (origin) origins.add(origin);
+    });
+    return [
+        { value: "ALL", label: "全部来源" },
+        ...[...origins].map((origin) => ({
+            value: origin,
+            label: EVENT_ORIGIN_LABEL[origin] ?? EVENT_ORIGIN_LABEL[EVENT_ORIGIN.UNKNOWN]
+        }))
+    ];
+}
+
+function historyIssuesForCurrentView() {
+    const scope = state.historyView === "summary" ? "summary" : "events";
+    return state.historyIssues.filter((issue) => issue.scope === scope);
+}
+
+function renderHistoryIssues() {
+    const container = document.querySelector("#history-issues");
+    if (!container) return;
+    container.replaceChildren();
+    const issues = historyIssuesForCurrentView();
+    if (!issues.length) return;
+    const notice = element("section", "history-notice");
+    notice.setAttribute("role", "status");
+    notice.append(element("strong", "", "部分历史数据暂时无法更新"));
+    issues.forEach((issue) => {
+        notice.append(element("p", "", issue.message));
+        if (issue.detail) {
+            const support = element("details", "history-notice__support");
+            support.append(
+                element("summary", "", "技术支持信息"),
+                element("code", "", issue.detail)
+            );
+            notice.append(support);
+        }
+    });
+    container.append(notice);
+}
+
+function renderHistorySyncStatus() {
+    const container = document.querySelector("#history-sync-status");
+    if (!container) return;
+    container.replaceChildren();
+    const stateLabel = state.historyLoading
+        ? "正在读取本地记录…"
+        : state.historyRefreshing
+            ? "正在刷新本地记录…"
+            : state.historyLoadedAt
+                ? `已更新 ${formatDate(state.historyLoadedAt)}`
+                : "尚未读取历史记录";
+    const streamLabel = state.historyStreamState === "connected"
+        ? "实时更新已连接"
+        : state.historyStreamState === "reconnecting"
+            ? "实时更新暂停，正在重连"
+            : state.historyStreamState === "unavailable"
+                ? "实时更新不可用"
+                : "正在连接实时更新";
+    const sync = element("span", "history-sync__state", stateLabel);
+    sync.dataset.state = state.historyRefreshing || state.historyLoading
+        ? "busy"
+        : state.historyIssues.length ? "degraded" : "ready";
+    const stream = element("span", "history-sync__stream", streamLabel);
+    stream.dataset.state = state.historyStreamState;
+    container.append(sync, stream);
+    if (state.historyHasNewEvents) {
+        const newEvents = element("button", "text-button history-sync__new", "有新事件");
+        newEvents.type = "button";
+        newEvents.addEventListener("click", () => {
+            state.historyHasNewEvents = false;
+            document.querySelector("#history-content")?.scrollIntoView({ block: "start" });
+            renderHistorySyncStatus();
+            renderHistoryEvents();
+        });
+        container.append(newEvents);
+    }
+}
+
+function renderHistoryContent() {
+    const content = document.querySelector("#history-content");
+    if (!content) return;
+    content.replaceChildren();
     if (state.historyView === "summary") {
-        renderHistoryRuns(state.historyRuns);
+        renderHistoryRuns(filterHistoryRuns(state.historyRuns, state.historyFilters));
     } else {
         renderHistoryEvents();
     }
+}
+
+function bindHistoryControls() {
+    const search = document.querySelector("#history-search");
+    const origin = document.querySelector("#history-origin-filter");
+    const status = document.querySelector("#history-status-filter");
+    const clear = document.querySelector("#history-clear-filters");
+    const update = () => {
+        state.historyFilters = normalizeHistoryFilters({
+            query: search?.value ?? "",
+            origin: origin?.value ?? "ALL",
+            status: status?.value ?? "ALL"
+        });
+        state.historyEventLimit = HISTORY_EVENT_LIMIT;
+        state.historyRunLimit = HISTORY_EVENT_LIMIT;
+        if (clear) clear.disabled = !hasActiveHistoryFilters(state.historyFilters);
+        renderHistoryContent();
+        renderHistorySyncStatus();
+    };
+    search?.addEventListener("input", update);
+    origin?.addEventListener("change", update);
+    status?.addEventListener("change", update);
+    clear?.addEventListener("click", () => {
+        state.historyFilters = normalizeHistoryFilters();
+        if (search) search.value = "";
+        if (origin) origin.value = "ALL";
+        if (status) status.value = "ALL";
+        state.historyEventLimit = HISTORY_EVENT_LIMIT;
+        state.historyRunLimit = HISTORY_EVENT_LIMIT;
+        clear.disabled = true;
+        renderHistoryContent();
+        renderHistorySyncStatus();
+        search?.focus({ preventScroll: true });
+    });
+}
+
+function historySurface(eyebrow, title, description, count) {
+    const surface = element("section", "history-surface");
+    const header = element("header", "history-surface__head");
+    const copy = element("div");
+    copy.append(
+        element("p", "eyebrow", eyebrow),
+        element("h2", "", title),
+        element("p", "", description)
+    );
+    const chip = element("span", "status-chip", count);
+    header.append(copy, chip);
+    const body = element("div", "history-surface__body");
+    surface.append(header, body);
+    return { surface, body, chip };
 }
 
 /**
@@ -4000,64 +4235,92 @@ function renderHistory() {
  * @param {Array<object>} runs 运行列表
  */
 function renderHistoryRuns(runs) {
-    const container = document.querySelector("#run-list");
+    const container = document.querySelector("#history-content");
     if (!container) {
         return;
     }
     container.replaceChildren();
-    if (!runs.length) {
-        const summaryIssue = state.historyIssues
-            .filter((issue) => issue.scope === "summary")
-            .map((issue) => issue.message)
-            .join(" ");
-        container.append(emptyState(
-            "尚无运行摘要",
-            summaryIssue || "计划或 AI 直接执行完成后会在这里留下执行记录。"
-        ));
+    const visibleRuns = runs.slice(0, state.historyRunLimit);
+    const surface = historySurface(
+        "EXECUTION SUMMARY",
+        "运行摘要",
+        state.historySource === "executions"
+            ? "按执行目标查看状态、步骤和可回滚性。"
+            : "执行记录接口不可用时，仅展示可用的旧版运行摘要。",
+        `${visibleRuns.length} / ${runs.length} 次执行`
+    );
+    container.append(surface.surface);
+    if (state.historyLoading && !state.historyLoadedAt) {
+        const loading = element("div", "history-loading-note", "正在读取运行摘要…");
+        loading.setAttribute("role", "status");
+        surface.body.append(loading);
         return;
     }
-    const list = element("div", "run-list");
-    runs.forEach((run) => {
-        const status = String(run.status ?? "COMPLETED").toUpperCase();
-        const row = element("article", "run-row");
-        const copy = element("div");
-        copy.append(
-            element("h3", "", run.goal || "未命名执行")
+    if (!runs.length) {
+        const filtering = hasActiveHistoryFilters(state.historyFilters);
+        const empty = emptyState(
+            filtering ? "没有匹配的执行" : "尚无运行摘要",
+            filtering
+                ? "调整或清除筛选条件后再查看。"
+                : "计划或 AI 直接执行完成后会在这里留下执行记录。"
         );
-        const meta = element("div", "run-meta");
+        if (filtering) {
+            const reset = element("button", "text-button", "清除筛选");
+            reset.type = "button";
+            reset.addEventListener("click", () => {
+                state.historyFilters = normalizeHistoryFilters();
+                renderHistory({ preserveScroll: true });
+            });
+            empty.append(reset);
+        }
+        surface.body.append(empty);
+        return;
+    }
+    const list = element("div", "history-run-list");
+    visibleRuns.forEach((run) => {
+        const status = String(run.status ?? "COMPLETED").toUpperCase();
+        const row = element("article", "history-run");
+        row.dataset.status = status;
+        const copy = element("div");
+        const titleRow = element("div", "history-run__title-row");
+        titleRow.append(element("h3", "", run.goal || "未命名执行"));
+        const statusChip = element("span", "status-chip history-status", historyStatusText(status));
+        statusChip.dataset.status = status;
+        titleRow.append(statusChip);
+        copy.append(titleRow);
+        const meta = element("div", "history-run__meta");
         meta.append(originChip(run.origin));
-        meta.append(element(
-            "span",
-            "",
-            [
-                formatDate(run.createdAt),
-                run.stepCount == null ? "" : `${run.stepCount} 个步骤`,
-                run.displayId.slice(0, 24)
-            ].filter(Boolean).join(" · ")
-        ));
+        const started = run.startedAt || run.createdAt;
+        const duration = executionDurationLabel(started, run.completedAt);
+        [
+            started ? `开始 ${formatDate(started)}` : "",
+            run.completedAt ? `完成 ${formatDate(run.completedAt)}` : "",
+            duration ? `耗时 ${duration}` : "",
+            run.stepCount == null ? "" : `${run.stepCount} 个步骤`
+        ].filter(Boolean).forEach((label) => meta.append(element("span", "", label)));
         copy.append(meta);
         if (run.message) {
-            copy.append(element("p", "", run.message));
+            copy.append(element("p", "history-run__message", run.message));
         }
-        const actions = element("div", "run-actions");
-        const statusChip = element("span", "status-chip run-status", statusLabel(status));
-        statusChip.dataset.status = status;
-        actions.append(statusChip);
+        const actions = element("div", "history-run__actions");
+        const detail = element("button", "text-button", "查看详情");
+        detail.type = "button";
+        detail.disabled = !run.executionId;
+        detail.addEventListener("click", () => void openHistoryExecutionDetail(run, detail));
+        actions.append(detail);
         const decision = executionRollbackDecision(run);
         if (decision.allowed) {
             const button = element(
                 "button",
-                "text-button",
-                state.rollbackBusyId === run.executionId ? "正在回滚…" : "回滚执行"
+                "text-button history-danger-action",
+                state.rollbackBusyId === run.executionId ? "正在回滚…" : "回滚"
             );
             button.type = "button";
             button.disabled = Boolean(state.rollbackBusyId);
-            button.addEventListener("click", () => void rollbackHistoryExecution(run));
+            button.addEventListener("click", () => openHistoryRollbackDialog(run, button));
             actions.append(button);
         } else if (decision.reason) {
-            const note = element("span", "run-action-note", "不可回滚");
-            note.title = decision.reason;
-            actions.append(note);
+            copy.append(element("p", "history-run__reason", `不可回滚：${decision.reason}`));
         }
         if (state.rollbackFailures[run.executionId]) {
             copy.append(element(
@@ -4069,7 +4332,16 @@ function renderHistoryRuns(runs) {
         row.append(copy, actions);
         list.append(row);
     });
-    container.append(list);
+    surface.body.append(list);
+    if (runs.length > visibleRuns.length) {
+        const more = element("button", "secondary-button history-load-more", "显示更多执行");
+        more.type = "button";
+        more.addEventListener("click", () => {
+            state.historyRunLimit += HISTORY_EVENT_LIMIT;
+            renderHistoryRuns(runs);
+        });
+        surface.body.append(more);
+    }
 }
 
 /**
@@ -4091,13 +4363,192 @@ function executionRollbackDecision(run) {
             reason: run.rollbackDisabledReason || "宿主标记当前执行不可回滚。"
         };
     }
-    if (state.rollbackFailures[run.executionId]) {
-        return {
-            allowed: false,
-            reason: `上次回滚失败：${state.rollbackFailures[run.executionId]}`
-        };
-    }
     return { allowed: true, reason: "" };
+}
+
+function closeHistoryDialog(dialog) {
+    if (dialog?.open) dialog.close();
+}
+
+function bindHistoryDialogs() {
+    const detail = document.querySelector("#history-detail-dialog");
+    const rollback = document.querySelector("#history-rollback-dialog");
+    document.querySelector("#close-history-detail")?.addEventListener("click", () => {
+        closeHistoryDialog(detail);
+    });
+    document.querySelector("#cancel-history-rollback")?.addEventListener("click", () => {
+        closeHistoryDialog(rollback);
+    });
+    document.querySelector("#dismiss-history-rollback")?.addEventListener("click", () => {
+        closeHistoryDialog(rollback);
+    });
+    document.querySelector("#confirm-history-rollback")?.addEventListener("click", () => {
+        const run = state.historyRollbackTarget;
+        if (run) void rollbackHistoryExecution(run);
+    });
+    detail?.addEventListener("click", (event) => {
+        if (event.target === detail) closeHistoryDialog(detail);
+    });
+    rollback?.addEventListener("click", (event) => {
+        if (event.target === rollback) closeHistoryDialog(rollback);
+    });
+    [detail, rollback].forEach((dialog) => {
+        dialog?.addEventListener("close", () => {
+            dialog.dataset.motionState = "closed";
+            dialog.dataset.motionPhase = "idle";
+            if (dialog === rollback) state.historyRollbackTarget = null;
+            const trigger = historyDialogTrigger;
+            historyDialogTrigger = null;
+            if (trigger?.isConnected) {
+                window.queueMicrotask(() => trigger.focus({ preventScroll: true }));
+            }
+        });
+    });
+}
+
+function openHistoryRollbackDialog(run, trigger) {
+    const decision = executionRollbackDecision(run);
+    if (!decision.allowed) {
+        toast(decision.reason, { error: true });
+        return;
+    }
+    const dialog = document.querySelector("#history-rollback-dialog");
+    if (!dialog) return;
+    historyDialogTrigger = trigger;
+    state.historyRollbackTarget = run;
+    const title = document.querySelector("#history-rollback-title");
+    const copy = document.querySelector("#history-rollback-copy");
+    const details = document.querySelector("#history-rollback-details");
+    const confirm = document.querySelector("#confirm-history-rollback");
+    if (title) title.textContent = "确认回滚这次执行？";
+    if (copy) {
+        copy.textContent = `“${run.goal || "未命名执行"}”将按已记录步骤逆序执行回滚。原始事件、审计记录和回滚结果仍会保留。`;
+    }
+    if (details) {
+        details.replaceChildren();
+        const list = element("dl", "history-dialog__facts");
+        appendHistoryDetail(list, "执行状态", historyStatusText(run.status));
+        appendHistoryDetail(list, "执行来源", EVENT_ORIGIN_LABEL[run.origin] ?? "来源未知");
+        appendHistoryDetail(list, "步骤数量", run.stepCount == null ? "" : `${run.stepCount}`);
+        details.append(list);
+    }
+    if (confirm) {
+        confirm.disabled = Boolean(state.rollbackBusyId);
+        confirm.textContent = state.rollbackBusyId === run.executionId ? "正在回滚…" : "确认回滚";
+    }
+    dialog.dataset.motionState = "open";
+    dialog.dataset.motionPhase = "active";
+    dialog.showModal();
+}
+
+async function openHistoryExecutionDetail(run, trigger) {
+    const executionId = String(run?.executionId ?? "");
+    const dialog = document.querySelector("#history-detail-dialog");
+    if (!executionId || !dialog) {
+        toast("该运行摘要没有可读取的执行记录 ID。", { error: true });
+        return;
+    }
+    historyDialogTrigger = trigger;
+    dialog.dataset.motionState = "open";
+    dialog.dataset.motionPhase = "active";
+    if (!dialog.open) dialog.showModal();
+    setText(document, "#history-detail-title", run.goal || "执行详情");
+    setText(document, "#history-detail-subtitle", "读取本次执行的步骤和结果摘要。");
+    if (state.historyDetailCache[executionId]) {
+        renderHistoryExecutionDetail(executionId);
+        return;
+    }
+    state.historyDetailLoadingId = executionId;
+    delete state.historyDetailErrors[executionId];
+    renderHistoryExecutionDetail(executionId);
+    try {
+        const record = await api.getExecution(executionId);
+        state.historyDetailCache[executionId] = record && typeof record === "object"
+            ? record
+            : {};
+    } catch (error) {
+        state.historyDetailErrors[executionId] = errorMessage(error);
+    } finally {
+        if (state.historyDetailLoadingId === executionId) {
+            state.historyDetailLoadingId = "";
+        }
+        if (dialog.open) renderHistoryExecutionDetail(executionId);
+    }
+}
+
+function renderHistoryExecutionDetail(executionId) {
+    const container = document.querySelector("#history-detail-content");
+    if (!container) return;
+    container.replaceChildren();
+    const record = state.historyDetailCache[executionId];
+    const error = state.historyDetailErrors[executionId];
+    const loading = state.historyDetailLoadingId === executionId;
+    if (loading && !record) {
+        const note = element("div", "history-loading-note", "正在读取执行详情…");
+        note.setAttribute("role", "status");
+        container.append(note);
+        return;
+    }
+    if (error && !record) {
+        const failure = element("section", "history-detail-error");
+        failure.append(
+            element("strong", "", "执行详情暂时无法读取"),
+            element("p", "", error)
+        );
+        const retry = element("button", "text-button", "重试");
+        retry.type = "button";
+        retry.addEventListener("click", () => {
+            const run = state.historyRuns.find((item) => item.executionId === executionId);
+            if (run) void openHistoryExecutionDetail(run, historyDialogTrigger);
+        });
+        failure.append(retry);
+        container.append(failure);
+        return;
+    }
+    if (!record) return;
+    if (error) {
+        container.append(element("p", "inline-error", `刷新详情失败：${error}`));
+    }
+    const facts = element("dl", "history-dialog__facts");
+    appendHistoryDetail(facts, "目标", record.goal);
+    appendHistoryDetail(facts, "状态", historyStatusText(record.status));
+    appendHistoryDetail(facts, "来源", EVENT_ORIGIN_LABEL[String(record.origin ?? "").toUpperCase()] ?? "来源未知");
+    appendHistoryDetail(facts, "开始", record.startedAt || record.createdAt ? formatDate(record.startedAt || record.createdAt) : "");
+    appendHistoryDetail(facts, "完成", record.completedAt ? formatDate(record.completedAt) : "");
+    appendHistoryDetail(facts, "耗时", executionDurationLabel(record.startedAt || record.createdAt, record.completedAt));
+    container.append(facts);
+
+    const steps = Array.isArray(record.steps) ? record.steps : [];
+    const list = element("ol", "history-detail-steps");
+    if (!steps.length) {
+        list.append(element("li", "history-detail-steps__empty", "没有可展示的步骤。"));
+    }
+    steps.forEach((step, index) => {
+        const status = String(step?.status ?? "WAITING").toUpperCase();
+        const item = element("li", "history-detail-step");
+        item.dataset.status = status;
+        const head = element("div", "history-detail-step__head");
+        head.append(element("strong", "", step?.title || `步骤 ${index + 1}`));
+        const chip = element("span", "status-chip history-status", historyStatusText(status));
+        chip.dataset.status = status;
+        head.append(chip);
+        const meta = element("div", "history-detail-step__meta");
+        [step?.moduleId, step?.actionId, RISK_LABEL[step?.risk] ?? step?.risk]
+            .filter(Boolean)
+            .forEach((value) => meta.append(element("code", "", String(value))));
+        item.append(head, meta);
+        if (step?.message) item.append(element("p", "", step.message));
+        list.append(item);
+    });
+    container.append(element("h3", "history-dialog__section-title", "执行步骤"), list);
+
+    const counts = element("p", "history-detail-summary");
+    counts.textContent = [
+        `执行事件 ${Array.isArray(record.events) ? record.events.length : 0} 条`,
+        `输出记录 ${Object.keys(record.outputs ?? {}).length} 项`,
+        `快照 ${Object.keys(record.snapshots ?? {}).length} 项`
+    ].join(" · ");
+    container.append(counts);
 }
 
 /**
@@ -4114,17 +4565,18 @@ async function rollbackHistoryExecution(run) {
         return;
     }
     state.rollbackBusyId = run.executionId;
-    renderHistory();
+    closeHistoryDialog(document.querySelector("#history-rollback-dialog"));
+    renderHistory({ preserveScroll: true });
     try {
         await api.rollbackExecution(run.executionId);
         delete state.rollbackFailures[run.executionId];
         toast("执行记录已回滚，原始事件与历史仍保留。");
         state.rollbackBusyId = "";
-        await loadHistory();
+        await loadHistory({ quiet: true, preserveScroll: true });
     } catch (error) {
         state.rollbackBusyId = "";
         state.rollbackFailures[run.executionId] = errorMessage(error);
-        renderHistory();
+        renderHistory({ preserveScroll: true });
         toast(`回滚失败：${errorMessage(error)}`, { error: true });
     }
 }
@@ -4133,40 +4585,132 @@ async function rollbackHistoryExecution(run) {
  * 渲染历史事件。
  */
 function renderHistoryEvents() {
-    const timeline = document.querySelector("#history-timeline");
-    if (!timeline) {
+    const container = document.querySelector("#history-content");
+    if (!container) {
         return;
     }
-    const events = state.events.slice(-HISTORY_EVENT_LIMIT);
-    timeline.replaceChildren();
+    container.replaceChildren();
+    const filtered = filterHistoryEvents(state.events, state.historyFilters);
+    const events = filtered.slice(0, state.historyEventLimit);
+    const surface = historySurface(
+        "EVENT TIMELINE",
+        "事件时间线",
+        "从最新事件开始，查看本地操作、来源和诊断信息。",
+        `${events.length} / ${filtered.length} 条`
+    );
+    container.append(surface.surface);
+    if (state.historyLoading && !state.historyLoadedAt) {
+        const loading = element("div", "history-loading-note", "正在读取事件时间线…");
+        loading.setAttribute("role", "status");
+        surface.body.append(loading);
+        return;
+    }
     if (!events.length) {
-        timeline.append(emptyState("尚无事件", "当前没有可展示的执行审计。"));
+        const filtering = hasActiveHistoryFilters(state.historyFilters);
+        const empty = emptyState(
+            filtering ? "没有匹配的事件" : "尚无事件",
+            filtering
+                ? "调整或清除筛选条件后再查看。"
+                : "计划、AI 操作和模块控制产生的事件会显示在这里。"
+        );
+        if (filtering) {
+            const reset = element("button", "text-button", "清除筛选");
+            reset.type = "button";
+            reset.addEventListener("click", () => {
+                state.historyFilters = normalizeHistoryFilters();
+                renderHistory({ preserveScroll: true });
+            });
+            empty.append(reset);
+        }
+        surface.body.append(empty);
         return;
     }
-    events.forEach((event, index) => {
-        const item = element("li", "timeline-item");
-        item.dataset.status = event.status;
-        item.dataset.motionScope = "feedback";
-        item.dataset.motionState = motionStateForStatus(event.status);
-        item.dataset.motionPhase = "active";
-        item.append(element("span", "timeline-marker", String(event.sequence ?? index + 1).slice(-3)));
-        const copy = element("span", "timeline-copy");
-        const heading = element("span", "timeline-heading");
-        heading.append(
-            element("strong", "", statusLabel(event.status)),
-            originChip(event.origin)
+    const groups = groupHistoryEventsByDay(events);
+    groups.forEach((group) => {
+        const section = element("section", "history-day");
+        const groupHeader = element("header", "history-day__head");
+        groupHeader.append(
+            element("h3", "", group.label),
+            element("span", "", `${group.events.length} 条`)
         );
-        copy.append(
-            heading,
-            element("p", "", event.message || event.title)
-        );
-        item.append(copy, element(
-            "span",
-            "timeline-time",
-            event.timestamp ? formatDate(event.timestamp) : "—"
-        ));
-        timeline.append(item);
+        const timeline = element("ol", "history-timeline");
+        group.events.forEach((event) => {
+            const status = String(event.status ?? "COMPLETED").toUpperCase();
+            const item = element("li", "history-event");
+            item.dataset.status = status;
+            item.dataset.origin = event.origin;
+            const marker = element("span", "history-event__marker");
+            marker.innerHTML = icon(historyStatusIcon(status), 15);
+            const details = element("details", "history-event__details");
+            const summary = element("summary", "history-event__summary");
+            const copy = element("span", "history-event__copy");
+            copy.append(element("strong", "", historyEventTitle(event)));
+            const meta = element("span", "history-event__meta");
+            meta.append(originChip(event.origin));
+            const statusChip = element("span", "status-chip history-status", historyStatusText(status));
+            statusChip.dataset.status = status;
+            meta.append(statusChip);
+            [event.moduleId, event.actionId]
+                .filter(Boolean)
+                .forEach((label) => meta.append(element("code", "", label)));
+            copy.append(meta);
+            summary.append(copy, element("time", "history-event__time", historyClockLabel(event)));
+            const body = element("div", "history-event__body");
+            if (event.message && event.message !== historyEventTitle(event)) {
+                body.append(element("p", "", event.message));
+            }
+            const detailList = element("dl", "history-event__details-list");
+            [
+                ["事件类型", event.type],
+                ["模块", event.moduleId],
+                ["动作", event.actionId],
+                ["计划", event.planId],
+                ["步骤", event.stepId],
+                ["序号", event.sequence == null ? "" : String(event.sequence)]
+            ].forEach(([label, value]) => appendHistoryDetail(detailList, label, value));
+            if (detailList.childElementCount) body.append(detailList);
+            details.append(summary, body);
+            item.append(marker, details);
+            timeline.append(item);
+        });
+        section.append(groupHeader, timeline);
+        surface.body.append(section);
     });
+    if (filtered.length > events.length) {
+        const more = element("button", "secondary-button history-load-more", "显示更多事件");
+        more.type = "button";
+        more.addEventListener("click", () => {
+            state.historyEventLimit += HISTORY_EVENT_LIMIT;
+            renderHistoryEvents();
+        });
+        surface.body.append(more);
+    }
+}
+
+function historyStatusIcon(status) {
+    const group = historyStatusGroup(status);
+    if (group === "SUCCESS") return "check-plain";
+    if (group === "FAILED") return "alert";
+    if (group === "ATTENTION") return "undo";
+    if (group === "RUNNING") return "refresh";
+    return "info";
+}
+
+function historyStatusText(status) {
+    const normalized = String(status ?? "").trim().toUpperCase();
+    if (Object.hasOwn(STATUS_LABEL, normalized)) return STATUS_LABEL[normalized];
+    const group = historyStatusGroup(normalized);
+    if (group === "SUCCESS") return "成功";
+    if (group === "FAILED") return "失败";
+    if (group === "ATTENTION") return "需要关注";
+    if (group === "RUNNING") return "进行中";
+    return "已记录";
+}
+
+function appendHistoryDetail(list, label, value) {
+    const text = String(value ?? "").trim();
+    if (!text) return;
+    list.append(element("dt", "", label), element("dd", "", text));
 }
 
 /**
@@ -4225,8 +4769,12 @@ function connectEventStream() {
             aiDialog?.handleInvocationEvent?.(event);
             state.events = mergeEvents(state.events, [event]);
             emitFrameworkEvent(event);
-            if (event.planId && state.plan?.planId && event.planId !== state.plan.planId) {
-                return;
+            if (state.activeView === "history" && state.historyLoadedAt) {
+                state.historyHasNewEvents = true;
+            }
+            if (["COMPLETED", "FAILED", "ROLLED_BACK", "PARTIALLY_ROLLED_BACK",
+                "ROLLBACK_FAILED", "FAILED_PARTIALLY_ROLLED_BACK"].includes(event.status)) {
+                scheduleHistoryRefresh();
             }
             if (!eventRenderQueued) {
                 eventRenderQueued = true;
@@ -4234,14 +4782,33 @@ function connectEventStream() {
                     eventRenderQueued = false;
                     applyEventStatuses();
                     renderTimeline();
-                    renderHistoryEvents();
+                    if (state.activeView === "history") {
+                        renderHistoryEvents();
+                        renderHistorySyncStatus();
+                    }
                 });
             }
         },
         onError: () => {
-            // EventSource 自带重连；连接错误不作为任务失败。
+            state.historyStreamState = "reconnecting";
+            if (state.activeView === "history") renderHistorySyncStatus();
         }
     });
+    state.historyStreamState = eventStream?.source ? "connecting" : "unavailable";
+    eventStream?.source?.addEventListener("open", () => {
+        state.historyStreamState = "connected";
+        if (state.activeView === "history") renderHistorySyncStatus();
+    });
+}
+
+function scheduleHistoryRefresh() {
+    if (state.activeView !== "history") return;
+    window.clearTimeout(historyRefreshTimer);
+    historyRefreshTimer = window.setTimeout(() => {
+        if (state.activeView === "history") {
+            void loadHistory({ quiet: true, preserveScroll: true });
+        }
+    }, HISTORY_REFRESH_DELAY_MS);
 }
 
 /**

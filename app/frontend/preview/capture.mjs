@@ -176,6 +176,96 @@ try {
         }
     }));
 
+    const showPreviewNotices = async (page) => {
+        const anchor = page.locator(".nav-item--module[data-module-id]").first();
+        await anchor.hover();
+        await page.waitForTimeout(260);
+        await page.evaluate(async () => {
+            const moduleAnchor = document.querySelector(".nav-item--module[data-module-id]");
+            const moduleId = moduleAnchor?.dataset.moduleId;
+            const moduleTitle = moduleAnchor?.querySelector("strong")?.textContent || moduleId;
+            if (!moduleId) throw new Error("预览中没有可锚定的模块");
+            const { createSidebarNoticeController } = await import("/src/sidebar-notice.js");
+            window.__previewNotices = createSidebarNoticeController({
+                layer: document.querySelector("#module-sidebar-notice-layer"),
+                enterModule: async () => {},
+                onError: (error) => console.error(error)
+            });
+            window.__previewNotices.show(
+                { moduleId, title: moduleTitle },
+                {
+                    key: "preview-primary",
+                    title: `${moduleTitle}通知`,
+                    mode: "persistent",
+                    width: 380,
+                    height: 260,
+                    renderBody(root) {
+                        const eyebrow = document.createElement("p");
+                        eyebrow.textContent = "MODULE NOTICE";
+                        const heading = document.createElement("strong");
+                        heading.textContent = "模块主动发出的通知";
+                        const copy = document.createElement("p");
+                        copy.textContent = "正文可组合文字、图片与动效；点击正文进入模块。";
+                        const motion = document.createElement("span");
+                        motion.className = "preview-notice-motion";
+                        root.append(eyebrow, heading, copy, motion);
+                    },
+                    actions: [
+                        {
+                            id: "refresh",
+                            label: "刷新",
+                            closeOnSelect: false,
+                            onSelect: async () => {}
+                        },
+                        {
+                            id: "dismiss",
+                            label: "关闭",
+                            tone: "primary",
+                            closeOnSelect: true,
+                            onSelect: async () => {}
+                        }
+                    ]
+                }
+            );
+            window.__previewNotices.show(
+                { moduleId, title: moduleTitle },
+                {
+                    key: "preview-secondary",
+                    title: `${moduleTitle}后续通知`,
+                    mode: "transient",
+                    durationMs: 15000,
+                    width: 340,
+                    height: 190,
+                    renderBody(root) {
+                        const heading = document.createElement("strong");
+                        heading.textContent = "后弹出的通知位于更高层级";
+                        const copy = document.createElement("p");
+                        copy.textContent = "多个通知可以同时存在，并沿同一模块锚点错位显示。";
+                        root.append(heading, copy);
+                    }
+                }
+            );
+        });
+        await page.locator(".module-sidebar-notice").first().waitFor();
+        await page.waitForTimeout(320);
+    };
+
+    results.push(await capturePage(browser, {
+        filename: "module-notice-1440x900.png",
+        viewport: { width: 1440, height: 900 },
+        setup: showPreviewNotices
+    }));
+
+    results.push(await capturePage(browser, {
+        filename: "module-notice-390x844.png",
+        viewport: { width: 390, height: 844 },
+        setup: async (page) => {
+            await page.locator("#mobile-menu").click();
+            await page.locator("#sidebar.is-open").waitFor();
+            await showPreviewNotices(page);
+        }
+    }));
+
     results.push(await capturePage(browser, {
         filename: "overview-motion-none-1440x900.png",
         viewport: { width: 1440, height: 900 },

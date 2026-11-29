@@ -72,7 +72,9 @@ export const EVENT_ORIGIN = Object.freeze({
     AI_QUERY: "AI_QUERY",
     AI_PLAN: "AI_PLAN",
     MODULE_CONTROL: "MODULE_CONTROL",
-    SYSTEM: "SYSTEM"
+    SYSTEM: "SYSTEM",
+    LEGACY: "LEGACY",
+    UNKNOWN: "UNKNOWN"
 });
 
 export const EVENT_ORIGIN_LABEL = Object.freeze({
@@ -81,7 +83,9 @@ export const EVENT_ORIGIN_LABEL = Object.freeze({
     [EVENT_ORIGIN.AI_QUERY]: "AI 查询",
     [EVENT_ORIGIN.AI_PLAN]: "AI 计划",
     [EVENT_ORIGIN.MODULE_CONTROL]: "模块控制",
-    [EVENT_ORIGIN.SYSTEM]: "系统"
+    [EVENT_ORIGIN.SYSTEM]: "系统",
+    [EVENT_ORIGIN.LEGACY]: "旧版记录",
+    [EVENT_ORIGIN.UNKNOWN]: "来源未知"
 });
 
 const LIST_KEYS = [
@@ -746,6 +750,7 @@ export function mergeEvents(current = [], incoming = []) {
  */
 export function normalizeEvent(raw, fallbackIndex = 0) {
     const source = raw && typeof raw === "object" ? raw : {};
+    const originEvidence = eventOriginEvidence(source);
     const sequenceValue = source.sequence ?? source.seq ?? source.eventSeq;
     const sequence = Number.isFinite(Number(sequenceValue))
         ? Number(sequenceValue)
@@ -760,7 +765,10 @@ export function normalizeEvent(raw, fallbackIndex = 0) {
         stepId: String(source.stepId ?? source.step ?? ""),
         moduleId: String(source.moduleId ?? source.module ?? ""),
         actionId: String(source.actionId ?? source.action ?? ""),
-        origin: inferEventOrigin(source),
+        origin: originEvidence.source === "unknown"
+            ? EVENT_ORIGIN.UNKNOWN
+            : originEvidence.origin,
+        originSource: originEvidence.source,
         title: String(
             source.title
             ?? source.message
@@ -785,9 +793,20 @@ export function normalizeEvent(raw, fallbackIndex = 0) {
  */
 export function inferEventOrigin(raw) {
     const source = raw && typeof raw === "object" ? raw : {};
+    return eventOriginEvidence(source).origin;
+}
+
+/**
+ * 记录来源判断的证据，避免旧事件无法判断时被展示成真实系统事件。
+ *
+ * @param {unknown} raw 原始记录
+ * @returns {{origin: string, source: "explicit"|"inferred"|"unknown"}} 来源证据
+ */
+function eventOriginEvidence(raw) {
+    const source = raw && typeof raw === "object" ? raw : {};
     const explicit = normalizeOrigin(source.origin);
     if (explicit) {
-        return explicit;
+        return { origin: explicit, source: "explicit" };
     }
     const type = String(
         source.type
@@ -797,24 +816,24 @@ export function inferEventOrigin(raw) {
         ?? ""
     ).toUpperCase();
     if (type.includes("AI_DIRECT") || type === "DIRECT") {
-        return EVENT_ORIGIN.AI_DIRECT;
+        return { origin: EVENT_ORIGIN.AI_DIRECT, source: "inferred" };
     }
     if (type.includes("AI_QUERY")) {
-        return EVENT_ORIGIN.AI_QUERY;
+        return { origin: EVENT_ORIGIN.AI_QUERY, source: "inferred" };
     }
     if (type.includes("AI_PLAN")) {
-        return EVENT_ORIGIN.AI_PLAN;
+        return { origin: EVENT_ORIGIN.AI_PLAN, source: "inferred" };
     }
     if (type.includes("MODULE_CONTROL")) {
-        return EVENT_ORIGIN.MODULE_CONTROL;
+        return { origin: EVENT_ORIGIN.MODULE_CONTROL, source: "inferred" };
     }
     if (type.includes("SYSTEM")) {
-        return EVENT_ORIGIN.SYSTEM;
+        return { origin: EVENT_ORIGIN.SYSTEM, source: "inferred" };
     }
     if (type.includes("PLAN") || source.planId) {
-        return EVENT_ORIGIN.PLAN;
+        return { origin: EVENT_ORIGIN.PLAN, source: "inferred" };
     }
-    return EVENT_ORIGIN.SYSTEM;
+    return { origin: EVENT_ORIGIN.SYSTEM, source: "unknown" };
 }
 
 /**
@@ -842,6 +861,7 @@ function normalizeOrigin(value) {
  */
 export function normalizeExecutionRecord(raw, fallbackIndex = 0) {
     const source = raw && typeof raw === "object" ? raw : {};
+    const originEvidence = eventOriginEvidence(source);
     const status = String(source.status ?? "COMPLETED").toUpperCase();
     const executionId = String(
         source.executionId
@@ -861,12 +881,18 @@ export function normalizeExecutionRecord(raw, fallbackIndex = 0) {
         executionId,
         displayId,
         planId: String(source.planId ?? ""),
-        origin: inferEventOrigin(source),
+        origin: originEvidence.source === "unknown"
+            ? EVENT_ORIGIN.UNKNOWN
+            : originEvidence.origin,
+        originSource: originEvidence.source,
         goal,
         message: String(source.message ?? source.summary ?? ""),
         status,
         stepCount: Number.isInteger(stepCountValue) && stepCountValue >= 0 ? stepCountValue : null,
         createdAt: String(source.createdAt ?? source.finishedAt ?? source.timestamp ?? source.time ?? ""),
+        startedAt: String(source.startedAt ?? ""),
+        completedAt: String(source.completedAt ?? ""),
+        updatedAt: String(source.updatedAt ?? ""),
         canRollback: typeof canRollbackValue === "boolean"
             ? canRollbackValue
             : false,

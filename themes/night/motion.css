@@ -24,6 +24,12 @@
         animation: orderly-target-pulse var(--duration-slow) var(--ease-spring) infinite;
     }
 
+    html[data-theme="night"] [data-motion-scope="module-sidebar-notice"] {
+        transition:
+            opacity var(--duration-normal) var(--ease-out),
+            transform var(--duration-normal) var(--ease-out);
+    }
+
     html[data-theme="night"] [data-motion-scope="sidebar"] {
         transition: clip-path var(--duration-sidebar) var(--ease-out);
     }

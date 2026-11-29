@@ -46,8 +46,10 @@ Module/
             ├─ module.json
             ├─ module.js
             ├─ module.css
-            └─ icons/              # 可选模块专属单色图标
-               └─ example.svg
+            ├─ icons/              # 可选模块专属单色图标
+            │  └─ example.svg
+            └─ assets/             # 可选通知正文图片
+               └─ example.png
 ```
 
 以下内容是必需的：
@@ -75,6 +77,10 @@ Module/
 
 图标只允许单文件 SVG 或 PNG，单枚不超过 256 KiB。框架内置 `file`、`check`、
 `calendar`、`spark`、`route`、`modules` 等通用图标仍可直接引用，不必复制进模块。
+
+侧栏通知如需图片，必须放入 `orderly-ui/assets/` 并通过 `assets` 映射登记。首版只允许
+PNG 和 JPEG，单个图片不超过 8 MiB；运行时通过 `context.moduleAssetUrl(assetId)` 获取
+本地 URL，不接受远端地址或数据 URI。
 
 模块如果使用 `contracts/study-data.schema.json`，还必须把只读数据本体放在
 自己的 `src/main/resources/orderly-data/<moduleId>.json`，不得建立集中式学习数据目录，
@@ -272,6 +278,10 @@ UI 约束：
 - 前端只从模块 JAR 读取 UI，不会从宿主 fat JAR 或框架目录加载模块业务界面。
 - UI 加载失败或清单无效只应影响该模块的局部显示，不能导致其他模块不可用。
 - 模块样式必须使用主题语义变量，不得硬编码颜色值。
+- 模块 root 已位于宿主主内容容器内。桌面主网格只预留 `72px` 侧栏轨道；展开后的
+  `272px` 侧栏是覆盖层，不改变主内容几何。模块不得读取 `--sidebar-width`、
+  `--sidebar-expanded-width`，不得选择 `.app-shell`、`.app-main`、`.sidebar`、
+  `#sidebar`、`#main-content`，也不得为侧栏预留固定左列。
 
 可选设置声明位于 `module.json` 的 `settings`，可以写成字段数组或
 `{ "fields": [...] }`。字段支持：
@@ -292,13 +302,51 @@ export default async function mount(root, context) {
     // context.module / context.ui：模块契约和 UI 清单
     // context.query(...)：调用模块声明的通用查询
     // context.element / context.icon：创建主题一致的界面元素和图标
+    // context.moduleAssetUrl(assetId)：读取清单 assets 登记的本地图片 URL
+    // context.sidebarNotice.show(...)：显示锚定到本模块侧栏行的通知
     // context.fileRoots：宿主本地文件根授权与短时读取令牌入口
+    // context.settings / context.saveSettings(...)：宿主校验后的模块设置与持久化入口
     // context.toast / context.fillCommand / context.openAiWithText / context.formatDate：
     //   宿主交互辅助能力
 }
 ```
 
 不要在 `app/frontend/src/app.js` 中添加该模块的固定视图映射或业务加载函数。
+
+### 运行时侧栏通知
+
+通知只在模块 UI 已经加载后由模块主动显示，不是常驻入口。正文和按钮可以由模块自由组合
+文字、登记图片和 CSS 动效：
+
+```js
+context.sidebarNotice.show({
+    key: "refresh-result",
+    title: "资料已刷新",
+    mode: "transient",
+    durationMs: 5000,
+    width: 380,
+    height: 260,
+    renderBody(root) {
+        const heading = context.element("strong", "", "已读取最新本地资料");
+        const image = context.element("img", "my-notice-image");
+        image.src = context.moduleAssetUrl("hero");
+        image.alt = "资料预览";
+        root.append(heading, image);
+    },
+    actions: [{
+        id: "refresh",
+        label: "再次刷新",
+        closeOnSelect: true,
+        async onSelect() {
+            await context.query("example.list");
+        }
+    }]
+});
+```
+
+点击正文进入模块主界面；按钮区域不会触发跳转。`mode: "persistent"` 表示保持到用户
+关闭或模块撤销，`mode: "transient"` 使用模块提供的 `durationMs`。多个通知可以并存，
+后创建的通知层级更高。按钮仍在当前模块上下文中调用 Query/Action，不能访问其他模块。
 
 ## 8. 构建与启动
 
