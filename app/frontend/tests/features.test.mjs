@@ -311,6 +311,30 @@ test("preview console demonstrates an accessible custom dialog without host side
     assert.match(css, /@media \(max-width: 620px\)[\s\S]*?\.preview-demo-dialog \{[\s\S]*?max-width: calc\(100vw - 16px\)/);
 });
 
+test("preview console quickly previews module sidebar notices without host side effects", async () => {
+    const preview = await read("../preview/dev-preview.js");
+    const css = await read("../preview/dev-preview.css");
+    const noticePreview = between(preview, "function createSidebarNoticePreview", "function element");
+
+    assert.match(preview, /import \{ createSidebarNoticeController \} from "\.\.\/src\/sidebar-notice\.js";/);
+    assert.match(preview, /element\(\s*"button",\s*"preview-console__sidebar-notice",\s*"侧栏通知"\s*\)/);
+    assert.match(noticePreview, /querySelector\("#module-sidebar-notice-layer"\)/);
+    assert.match(noticePreview, /createSidebarNoticeController\(\{/);
+    assert.match(noticePreview, /key: "dev-preview-sidebar-notice"/);
+    assert.match(noticePreview, /mode: "transient"/);
+    assert.match(noticePreview, /durationMs: 12000/);
+    assert.match(noticePreview, /querySelector\("#mobile-menu"\)\?\.click\(\)/);
+    assert.match(noticePreview, /querySelector\("#mobile-scrim"\)\?\.click\(\)/);
+    assert.match(noticePreview, /button\.dataset\.previewing = "true"/);
+    assert.match(noticePreview, /dismissActive\?\.\(\)/);
+    assert.doesNotMatch(noticePreview, /fetch\(|OrderlyApi|interpretGoal|confirmAiPlan|executeAction/);
+
+    assert.match(css, /\.preview-console__sidebar-notice\[data-previewing="true"\]/);
+    assert.match(css, /\.preview-sidebar-notice__status/);
+    assert.match(css, /@keyframes preview-sidebar-notice-dot/);
+    assert.match(css, /@media \(max-width: 820px\)[\s\S]*?\.preview-console__sidebar-notice/);
+});
+
 test("settings provide reusable accessible help tooltips", async () => {
     const app = await read("../src/app.js");
     const css = await read("../styles/app.css");
