@@ -1,6 +1,7 @@
 package com.orderly.host.runtime;
 
 import com.orderly.host.contract.ContractCatalog;
+import com.orderly.host.modulecontrol.ModulePreferencesService;
 import jakarta.annotation.PostConstruct;
 import org.springframework.stereotype.Component;
 
@@ -17,10 +18,16 @@ public class ModuleBootstrap {
 
     private final ContractCatalog catalog;
     private final WorkspaceRuntime runtime;
+    private final ModulePreferencesService preferences;
 
-    public ModuleBootstrap(ContractCatalog catalog, WorkspaceRuntime runtime) {
+    public ModuleBootstrap(
+            ContractCatalog catalog,
+            WorkspaceRuntime runtime,
+            ModulePreferencesService preferences
+    ) {
         this.catalog = catalog;
         this.runtime = runtime;
+        this.preferences = preferences;
     }
 
     /**
@@ -32,6 +39,9 @@ public class ModuleBootstrap {
     @PostConstruct
     public void initializeModules() {
         catalog.validateSystemModules();
-        catalog.initializeModules(runtime);
+        for (var module : catalog.businessModules()) {
+            runtime.setModuleEnabled(module.moduleId(), preferences.isEnabled(module.moduleId()));
+        }
+        catalog.initializeModules(runtime::bindModule);
     }
 }

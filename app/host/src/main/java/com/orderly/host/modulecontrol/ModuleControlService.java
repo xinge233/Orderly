@@ -6,7 +6,9 @@ import com.orderly.host.contract.ContractCatalog;
 import com.orderly.host.contract.ModuleContract;
 import com.orderly.host.contract.ModuleEntry;
 import com.orderly.host.event.ExecutionJournal;
+import com.orderly.host.reminder.ReminderScheduler;
 import com.orderly.kernel.RiskLevel;
+import jakarta.annotation.PostConstruct;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -31,19 +33,30 @@ public class ModuleControlService {
     private final ModuleControlCoordinator coordinator;
     private final InterfaceUsageRegistry usage;
     private final ExecutionJournal journal;
+    private final ReminderScheduler reminders;
 
     public ModuleControlService(
             ContractCatalog catalog,
             ModulePreferencesService preferences,
             ModuleControlCoordinator coordinator,
             InterfaceUsageRegistry usage,
-            ExecutionJournal journal
+            ExecutionJournal journal,
+            ReminderScheduler reminders
     ) {
         this.catalog = catalog;
         this.preferences = preferences;
         this.coordinator = coordinator;
         this.usage = usage;
         this.journal = journal;
+        this.reminders = reminders;
+    }
+
+    /** 在模块初始化后同步启用态，保证停用模块的提醒不会进入调度或关闭快照。 */
+    @PostConstruct
+    public void initializeReminderActivation() {
+        for (ModuleContract module : catalog.businessModules()) {
+            reminders.setModuleEnabled(module.moduleId(), preferences.isEnabled(module.moduleId()));
+        }
     }
 
     /** 返回全部业务模块及当前启用状态，不包含系统模块。 */
@@ -78,6 +91,7 @@ public class ModuleControlService {
         ModuleContract module = requireBusinessModule(moduleId);
         java.util.function.Supplier<ModuleEntry> operation = () -> {
             preferences.setEnabled(moduleId, enabled);
+            reminders.setModuleEnabled(moduleId, enabled);
             journal.append(
                     "MODULE_CONTROL",
                     "MODULE_CONTROL",
@@ -295,6 +309,7 @@ public class ModuleControlService {
             boolean changed = previous != enabled;
             if (changed) {
                 preferences.setEnabled(moduleId, enabled);
+                reminders.setModuleEnabled(moduleId, enabled);
                 journal.append(
                         "MODULE_CONTROL",
                         "MODULE_CONTROL",

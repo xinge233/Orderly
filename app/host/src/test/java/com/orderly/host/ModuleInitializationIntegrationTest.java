@@ -36,7 +36,7 @@ class ModuleInitializationIntegrationTest {
         runtime.writeItems("todos", List.of());
         runtime.writeItems("calendar", List.of());
 
-        catalog.initializeModules(runtime);
+        catalog.initializeModules(runtime::bindModule);
 
         assertThat(runtime.readItems("todos")).isEmpty();
         assertThat(runtime.readItems("calendar")).isEmpty();
@@ -48,7 +48,7 @@ class ModuleInitializationIntegrationTest {
         assertThat(note).exists();
 
         runtime.moveToTrash(note, "module-init-test", "seed-file");
-        catalog.initializeModules(runtime);
+        catalog.initializeModules(runtime::bindModule);
 
         assertThat(note).doesNotExist();
     }

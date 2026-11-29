@@ -6,13 +6,18 @@ import com.orderly.kernel.AuthorizedFileRoot;
 import com.orderly.kernel.FileEntry;
 import com.orderly.kernel.FileReadResult;
 import com.orderly.kernel.FileWriteResult;
+import com.orderly.kernel.ModuleReminder;
 import com.orderly.kernel.ModuleRuntime;
+import com.orderly.host.reminder.ReminderScheduler;
 import com.orderly.kernel.TrashEntry;
 import jakarta.annotation.PostConstruct;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.awt.Desktop;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -90,9 +95,11 @@ public class WorkspaceRuntime implements ModuleRuntime {
     private final Path stateRoot;
     private final Path fileRootsFile;
     private final ObjectMapper objectMapper;
+    private final ReminderScheduler reminders;
     private Path workspaceReal;
     private List<FileRootRegistration> fileRoots = List.of();
     private final Map<String, ReadGrant> readGrants = new ConcurrentHashMap<>();
+    private final ThreadLocal<String> activeReminderOwner = new ThreadLocal<>();
 
     /**
      * 计算应用数据、工作区、回收站和集合状态的规范化路径。
@@ -101,9 +108,16 @@ public class WorkspaceRuntime implements ModuleRuntime {
      * 进程工作目录为基准；后续文件操作只有在 {@link #initialize()} 成功后才有完整
      * 的真实路径边界信息。</p>
      */
+    /** 兼容不启动 Spring 的宿主单元测试；提醒能力由三参构造器注入。 */
+    public WorkspaceRuntime(String dataDirectory, ObjectMapper objectMapper) {
+        this(dataDirectory, objectMapper, null);
+    }
+
+    @Autowired
     public WorkspaceRuntime(
             @Value("${orderly.data-dir:.orderly-data}") String dataDirectory,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            ReminderScheduler reminders
     ) {
         this.dataRoot = Path.of(dataDirectory).toAbsolutePath().normalize();
         this.workspaceRoot = dataRoot.resolve("workspace").normalize();
@@ -111,6 +125,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
         this.stateRoot = dataRoot.resolve("state").normalize();
         this.fileRootsFile = dataRoot.resolve("file-roots.json");
         this.objectMapper = objectMapper;
+        this.reminders = reminders;
     }
 
     /**
@@ -830,6 +845,70 @@ public class WorkspaceRuntime implements ModuleRuntime {
         } catch (IOException exception) {
             throw new IllegalStateException("写入模块集合失败：" + collection, exception);
         }
+    }
+
+    /**
+     * 为单个模块创建绑定 owner 的运行时代理。
+     *
+     * <p>提醒写入时使用宿主绑定的模块 ID，模块自身无权指定或覆盖 owner。代理先设置
+     * 当前线程的绑定上下文，再调用共享运行时；其他文件与集合能力保持原行为。</p>
+     */
+    public ModuleRuntime bindModule(String moduleId) {
+        String normalized = moduleId == null ? "" : moduleId.trim();
+        if (!normalized.matches("[A-Za-z0-9_-]{1,128}")) {
+            throw new IllegalArgumentException("模块标识非法：" + moduleId);
+        }
+        return (ModuleRuntime) Proxy.newProxyInstance(
+                ModuleRuntime.class.getClassLoader(),
+                new Class<?>[]{ModuleRuntime.class},
+                (proxy, method, arguments) -> {
+                    String previous = activeReminderOwner.get();
+                    activeReminderOwner.set(normalized);
+                    try {
+                        return method.invoke(this, arguments);
+                    } catch (InvocationTargetException exception) {
+                        Throwable cause = exception.getCause();
+                        if (cause instanceof RuntimeException runtimeException) {
+                            throw runtimeException;
+                        }
+                        if (cause instanceof Error error) {
+                            throw error;
+                        }
+                        throw new IllegalStateException(cause);
+                    } finally {
+                        if (previous == null) {
+                            activeReminderOwner.remove();
+                        } else {
+                            activeReminderOwner.set(previous);
+                        }
+                    }
+                }
+        );
+    }
+
+    /** 由宿主生命周期服务同步模块启用态，模块自身不能修改。 */
+    public void setModuleEnabled(String moduleId, boolean enabled) {
+        if (this.reminders == null) {
+            throw new IllegalStateException("宿主提醒服务尚未初始化");
+        }
+        this.reminders.setModuleEnabled(moduleId, enabled);
+    }
+
+    /**
+     * 用当前绑定模块的快照替换全部提醒。
+     *
+     * <p>owner 来自宿主创建的模块作用域代理，模块不能自行传入其他模块 ID。</p>
+     */
+    @Override
+    public void replaceReminders(List<ModuleReminder> reminders) {
+        if (this.reminders == null) {
+            throw new IllegalStateException("宿主提醒服务尚未初始化");
+        }
+        String moduleId = activeReminderOwner.get();
+        if (moduleId == null || moduleId.isBlank()) {
+            throw new IllegalStateException("提醒写入缺少宿主模块绑定");
+        }
+        this.reminders.replaceModuleReminders(moduleId, reminders);
     }
 
     /** 生成随机 UUID；不检查是否与已有回收站或模块实体重名。 */

@@ -537,6 +537,42 @@ textarea.calendar-field {
     outline-offset: 1px;
 }
 
+.calendar-reminder-settings {
+    display: grid;
+    grid-template-columns: minmax(8rem, auto) minmax(0, 1fr);
+    align-items: end;
+    gap: var(--space-2);
+    padding: var(--space-3);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface-muted);
+}
+
+.calendar-reminder-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--color-text);
+    font-size: 0.8rem;
+    cursor: pointer;
+}
+
+.calendar-reminder-note {
+    grid-column: 1 / -1;
+    margin: 0;
+    color: var(--color-text-faint);
+    font-size: 0.72rem;
+}
+
+.calendar-reminder-chip {
+    width: fit-content;
+    padding: 2px var(--space-2);
+    border: 1px solid var(--color-line);
+    border-radius: 999px;
+    background: var(--color-surface-muted);
+    color: var(--color-text-soft);
+}
+
 .calendar-dialog-footer {
     justify-content: flex-end;
     flex-wrap: wrap;
@@ -629,5 +665,9 @@ textarea.calendar-field {
 
     .calendar-dialog-footer > button {
         flex: 1 1 auto;
+    }
+
+    .calendar-reminder-settings {
+        grid-template-columns: 1fr;
     }
 }

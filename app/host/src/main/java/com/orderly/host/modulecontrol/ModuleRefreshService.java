@@ -173,7 +173,7 @@ public class ModuleRefreshService {
                 ModuleContract module;
                 try (ContractCatalog.PreparedModule prepared = catalog.prepareModule(
                         jar,
-                        runtime,
+                        runtime::bindModule,
                         objectMapper
                 )) {
                     prepared.commit();

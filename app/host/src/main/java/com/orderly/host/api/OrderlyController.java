@@ -28,6 +28,7 @@ import com.orderly.host.moduledata.ModuleDataService;
 import com.orderly.host.moduledata.ModuleUploadService;
 import com.orderly.host.plan.PlanService;
 import com.orderly.host.plan.PlanView;
+import com.orderly.host.reminder.ReminderScheduler;
 import com.orderly.host.runtime.ModuleSummaryService;
 import com.orderly.host.runtime.WorkspaceRuntime;
 import com.orderly.kernel.AuthorizedFileRoot;
@@ -100,6 +101,7 @@ public class OrderlyController {
     private final AiQueryService aiQueries;
     private final AiInterpretService aiInterpret;
     private final ExecutionRecordStore records;
+    private final ReminderScheduler reminders;
 
     public OrderlyController(
             ContractCatalog catalog,
@@ -124,7 +126,8 @@ public class OrderlyController {
             AiServiceClient aiServiceClient,
             AiQueryService aiQueries,
             AiInterpretService aiInterpret,
-            ExecutionRecordStore records
+            ExecutionRecordStore records,
+            ReminderScheduler reminders
     ) {
         this.catalog = catalog;
         this.plans = plans;
@@ -149,6 +152,7 @@ public class OrderlyController {
         this.aiQueries = aiQueries;
         this.aiInterpret = aiInterpret;
         this.records = records;
+        this.reminders = reminders;
     }
 
     /** 只返回 Java 宿主自身存活状态，不探测可选 AI 服务。 */
@@ -805,6 +809,49 @@ public class OrderlyController {
         return journal.subscribe();
     }
 
+    /** 返回指定序号之后的提醒到点通知；桌面壳按窗口状态决定是否展示。 */
+    @GetMapping("/system/reminders/notifications")
+    public ReminderScheduler.NotificationBatch reminderNotifications(
+            @RequestParam(name = "after", defaultValue = "0") long after
+    ) {
+        if (after < 0) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_REMINDER_SEQUENCE",
+                    "提醒序号不能为负数"
+            );
+        }
+        return reminders.notificationsAfter(after);
+    }
+
+    /** 返回关闭前可注册到 Windows 的计划提醒快照。 */
+    @GetMapping("/system/reminders/pending")
+    public ReminderScheduler.PendingBatch pendingReminders() {
+        return reminders.pendingForShutdown();
+    }
+
+    /** 桌面壳确认已经展示、抑制或处理提醒失败。 */
+    @PostMapping("/system/reminders/ack")
+    public Map<String, Object> acknowledgeReminder(@RequestBody ReminderAckRequest request) {
+        if (request == null) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_REMINDER_ACK",
+                    "提醒确认请求不能为空"
+            );
+        }
+        try {
+            boolean acknowledged = reminders.acknowledge(request.seq(), request.status());
+            return Map.of("acknowledged", acknowledged);
+        } catch (IllegalArgumentException exception) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_REMINDER_ACK",
+                    exception.getMessage()
+            );
+        }
+    }
+
     /** 启用或停用业务模块；系统模块和运行中占用由治理服务拒绝。 */
     @PatchMapping("/modules/{moduleId}/activation")
     public ModuleEntry activation(
@@ -1032,6 +1079,10 @@ public class OrderlyController {
             );
         }
         return moduleFolder.open();
+    }
+
+    /** 桌面提醒确认请求。 */
+    public record ReminderAckRequest(long seq, String status) {
     }
 
     /** 旧版计划创建的入站目标。 */

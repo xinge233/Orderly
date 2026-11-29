@@ -9,9 +9,14 @@ namespace Orderly.Desktop
         [STAThread]
         private static int Main(string[] args)
         {
+            AppIdentity.Apply();
             if (args.Length == 2 && String.Equals(args[0], "--self-test", StringComparison.Ordinal))
             {
                 return SelfTest.Run(args[1]);
+            }
+            if (args.Length == 2 && String.Equals(args[0], "--notify-reminder", StringComparison.Ordinal))
+            {
+                return ScheduledNotificationRunner.Run(args[1]);
             }
 
             LaunchOptions options = null;

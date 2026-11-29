@@ -12,8 +12,10 @@
       "confirmationRequired": true,
       "parameters": [
         { "name": "title", "type": "string", "required": true, "description": "日程标题" },
-        { "name": "startAt", "type": "string", "required": true, "description": "开始时间；优先使用带时区 ISO-8601，例如 2026-11-17T23:00:00+08:00，也接受本地时间 2026-11-17T23:00 或 2026-11-17 23:00" },
-        { "name": "endAt", "type": "string", "required": false, "description": "结束时间；格式与开始时间相同" }
+        { "name": "startAt", "type": "string", "required": true, "description": "开始时间；优先使用带时区 ISO-8601，例如 2026-11-17T23:00:30+08:00，也接受带毫秒的 ISO-8601，以及本地时间 2026-11-17T23:00:30 或 2026-11-17 23:00:30" },
+        { "name": "endAt", "type": "string", "required": false, "description": "结束时间；格式与开始时间相同" },
+        { "name": "reminderEnabled", "type": "boolean", "required": false, "description": "是否启用本地提醒" },
+        { "name": "reminderOffsetMinutes", "type": "integer", "required": false, "description": "提前提醒分钟数，0-10080，默认 10" }
       ],
       "outputSchema": {
         "type": "object",
@@ -27,7 +29,10 @@
               "title": { "type": "string" },
               "startAt": { "type": "string" },
               "endAt": { "type": "string" },
-              "status": { "type": "string" }
+              "status": { "type": "string" },
+              "reminderEnabled": { "type": "boolean" },
+              "reminderOffsetMinutes": { "type": "integer" },
+              "remindAt": { "type": "string" }
             }
           }
         }
@@ -42,7 +47,9 @@
       "parameters": [
         { "name": "eventId", "type": "string", "required": true, "description": "日程 ID" },
         { "name": "newStartAt", "type": "string", "required": true, "description": "新的开始时间；格式同 startAt" },
-        { "name": "newEndAt", "type": "string", "required": false, "description": "新的结束时间；格式同 startAt" }
+        { "name": "newEndAt", "type": "string", "required": false, "description": "新的结束时间；格式同 startAt" },
+        { "name": "reminderEnabled", "type": "boolean", "required": false, "description": "是否启用本地提醒；省略时保留原设置" },
+        { "name": "reminderOffsetMinutes", "type": "integer", "required": false, "description": "提前提醒分钟数；省略时保留原设置" }
       ],
       "outputSchema": {
         "type": "object",
@@ -100,7 +107,9 @@
         { "name": "title", "type": "string", "required": true, "description": "待办标题" },
         { "name": "dueAt", "type": "string", "required": false, "description": "截止时间；格式同 startAt" },
         { "name": "category", "type": "string", "required": false, "description": "分类" },
-        { "name": "annotation", "type": "string", "required": false, "description": "批注" }
+        { "name": "annotation", "type": "string", "required": false, "description": "批注" },
+        { "name": "reminderEnabled", "type": "boolean", "required": false, "description": "是否启用本地提醒" },
+        { "name": "reminderOffsetMinutes", "type": "integer", "required": false, "description": "提前提醒分钟数，0-10080，默认 10" }
       ],
       "outputSchema": {
         "type": "object",
@@ -112,7 +121,10 @@
             "properties": {
               "id": { "type": "string" },
               "title": { "type": "string" },
-              "status": { "type": "string" }
+              "status": { "type": "string" },
+              "reminderEnabled": { "type": "boolean" },
+              "reminderOffsetMinutes": { "type": "integer" },
+              "remindAt": { "type": "string" }
             }
           }
         }
@@ -129,7 +141,9 @@
         { "name": "title", "type": "string", "required": false, "description": "新标题" },
         { "name": "dueAt", "type": "string", "required": false, "description": "新截止时间；格式同 startAt" },
         { "name": "category", "type": "string", "required": false, "description": "新分类" },
-        { "name": "annotation", "type": "string", "required": false, "description": "新批注" }
+        { "name": "annotation", "type": "string", "required": false, "description": "新批注" },
+        { "name": "reminderEnabled", "type": "boolean", "required": false, "description": "是否启用本地提醒；省略时保留原设置" },
+        { "name": "reminderOffsetMinutes", "type": "integer", "required": false, "description": "提前提醒分钟数；省略时保留原设置" }
       ],
       "outputSchema": {
         "type": "object",
@@ -237,7 +251,7 @@
             "type": "array",
             "items": {
               "type": "object",
-              "required": ["id", "title", "startAt", "endAt", "status", "createdAt", "updatedAt"],
+              "required": ["id", "title", "startAt", "endAt", "status", "createdAt", "updatedAt", "reminderEnabled", "reminderOffsetMinutes", "remindAt"],
               "properties": {
                 "id": { "type": "string" },
                 "title": { "type": "string" },
@@ -293,7 +307,10 @@
                 "category",
                 "annotation",
                 "createdAt",
-                "updatedAt"
+                "updatedAt",
+                "reminderEnabled",
+                "reminderOffsetMinutes",
+                "remindAt"
               ],
               "properties": {
                 "id": { "type": "string" },
@@ -303,7 +320,10 @@
                 "category": { "type": "string" },
                 "annotation": { "type": "string" },
                 "createdAt": { "type": "string" },
-                "updatedAt": { "type": "string" }
+                "updatedAt": { "type": "string" },
+                "reminderEnabled": { "type": "boolean" },
+                "reminderOffsetMinutes": { "type": "integer" },
+                "remindAt": { "type": "string" }
               }
             }
           },

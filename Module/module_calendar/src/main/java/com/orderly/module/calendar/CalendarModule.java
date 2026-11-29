@@ -2,6 +2,7 @@ package com.orderly.module.calendar;
 
 import com.orderly.kernel.FileEntry;
 import com.orderly.kernel.ModuleInvocation;
+import com.orderly.kernel.ModuleReminder;
 import com.orderly.kernel.ModuleResult;
 import com.orderly.kernel.ModuleRuntime;
 import com.orderly.kernel.OrderlyModule;
@@ -16,7 +17,9 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoField;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -54,8 +57,20 @@ public final class CalendarModule implements OrderlyModule {
     private static final Pattern SAFE_UPLOAD = Pattern.compile(
             "uploads/[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
     );
-    private static final DateTimeFormatter LOCAL_INPUT =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+    /**
+     * 兼容旧版本地输入，并接受秒和最多九位小数秒；ISO-8601 的 T 格式由 ISO_LOCAL_DATE_TIME 处理。
+     */
+    private static final DateTimeFormatter LOCAL_INPUT = new DateTimeFormatterBuilder()
+            .appendPattern("yyyy-MM-dd HH:mm")
+            .optionalStart()
+            .appendPattern(":ss")
+            .optionalStart()
+            .appendFraction(ChronoField.NANO_OF_SECOND, 0, 9, true)
+            .optionalEnd()
+            .optionalEnd()
+            .toFormatter();
+    private static final int DEFAULT_REMINDER_MINUTES = 10;
+    private static final int MAX_REMINDER_MINUTES = 10_080;
 
     /**
      * 返回与模块契约一致的稳定模块标识。
@@ -77,30 +92,39 @@ public final class CalendarModule implements OrderlyModule {
     @Override
     public void initialize(ModuleRuntime runtime) {
         if (!runtime.hasItems(EVENTS)) {
-            runtime.writeItems(EVENTS, List.of(Map.of(
-                    "id", "calendar-seed-1",
-                    "title", "项目评审",
-                    "startAt", "2026-11-18T10:00:00+08:00",
-                    "endAt", "2026-11-18T11:00:00+08:00",
-                    "status", "SCHEDULED",
-                    "createdAt", "2026-11-10T09:00:00+08:00",
-                    "updatedAt", "2026-11-10T09:00:00+08:00"
-            )));
+            Map<String, Object> seed = new LinkedHashMap<>();
+            seed.put("id", "calendar-seed-1");
+            seed.put("title", "项目评审");
+            seed.put("startAt", "2026-11-18T10:00:00+08:00");
+            seed.put("endAt", "2026-11-18T11:00:00+08:00");
+            seed.put("status", "SCHEDULED");
+            seed.put("reminderEnabled", false);
+            seed.put("reminderOffsetMinutes", DEFAULT_REMINDER_MINUTES);
+            seed.put("remindAt", "");
+            seed.put("createdAt", "2026-11-10T09:00:00+08:00");
+            seed.put("updatedAt", "2026-11-10T09:00:00+08:00");
+            runtime.writeItems(EVENTS, List.of(Map.copyOf(seed)));
         } else {
             migrateLegacyEvents(runtime);
         }
         if (!runtime.hasItems(TODOS)) {
-            runtime.writeItems(TODOS, List.of(Map.of(
-                    "id", "calendar-todo-seed-1",
-                    "title", "完成季度复盘",
-                    "dueAt", "2026-11-20T18:00:00+08:00",
-                    "status", "OPEN",
-                    "category", "工作",
-                    "annotation", "整理本季度关键结果与下季度重点。",
-                    "createdAt", "2026-11-10T09:00:00+08:00",
-                    "updatedAt", "2026-11-10T09:00:00+08:00"
-            )));
+            Map<String, Object> seed = new LinkedHashMap<>();
+            seed.put("id", "calendar-todo-seed-1");
+            seed.put("title", "完成季度复盘");
+            seed.put("dueAt", "2026-11-20T18:00:00+08:00");
+            seed.put("status", "OPEN");
+            seed.put("category", "工作");
+            seed.put("annotation", "整理本季度关键结果与下季度重点。");
+            seed.put("reminderEnabled", false);
+            seed.put("reminderOffsetMinutes", DEFAULT_REMINDER_MINUTES);
+            seed.put("remindAt", "");
+            seed.put("createdAt", "2026-11-10T09:00:00+08:00");
+            seed.put("updatedAt", "2026-11-10T09:00:00+08:00");
+            runtime.writeItems(TODOS, List.of(Map.copyOf(seed)));
+        } else {
+            migrateLegacyTodos(runtime);
         }
+        syncReminders(runtime);
     }
 
     /**
@@ -132,11 +156,51 @@ public final class CalendarModule implements OrderlyModule {
                 event.put("status", "SCHEDULED");
                 changed = true;
             }
+            changed |= migrateReminderFields(event, "startAt");
             events.set(index, event);
         }
         if (changed) {
             runtime.writeItems(EVENTS, events);
         }
+    }
+
+    /** 补齐旧版待办的提醒字段，不改变既有标题、截止时间或状态。 */
+    private void migrateLegacyTodos(ModuleRuntime runtime) {
+        List<Map<String, Object>> todos = new ArrayList<>(runtime.readItems(TODOS));
+        boolean changed = false;
+        for (int index = 0; index < todos.size(); index++) {
+            Map<String, Object> todo = new LinkedHashMap<>(todos.get(index));
+            changed |= migrateReminderFields(todo, "dueAt");
+            todos.set(index, todo);
+        }
+        if (changed) {
+            runtime.writeItems(TODOS, todos);
+        }
+    }
+
+    /** 为缺少提醒元数据的记录补入关闭状态和默认提前量。 */
+    private boolean migrateReminderFields(Map<String, Object> item, String baseField) {
+        boolean changed = false;
+        if (!(item.get("reminderEnabled") instanceof Boolean)) {
+            item.put("reminderEnabled", false);
+            changed = true;
+        }
+        Object offsetValue = item.get("reminderOffsetMinutes");
+        if (!(offsetValue instanceof Number)) {
+            item.put("reminderOffsetMinutes", DEFAULT_REMINDER_MINUTES);
+            changed = true;
+        }
+        if (!(item.get("remindAt") instanceof String)) {
+            int offset = existingReminderOffset(item);
+            item.put(
+                    "remindAt",
+                    Boolean.TRUE.equals(item.get("reminderEnabled"))
+                            ? reminderAt(text(item.get(baseField)), offset)
+                            : ""
+            );
+            changed = true;
+        }
+        return changed;
     }
 
     /**
@@ -190,19 +254,39 @@ public final class CalendarModule implements OrderlyModule {
      */
     @Override
     public ModuleResult execute(ModuleInvocation invocation, ModuleRuntime runtime) {
-        return switch (invocation.actionId()) {
-            case "calendar.event.create" -> createEvent(invocation, runtime);
-            case "calendar.event.reschedule", "calendar.reschedule" ->
-                    rescheduleEvent(invocation, runtime);
-            case "calendar.event.cancel" -> cancelEvent(invocation, runtime);
-            case "calendar.todo.create" -> createTodo(invocation, runtime);
-            case "calendar.todo.update" -> updateTodo(invocation, runtime);
-            case "calendar.todo.complete" -> changeTodoStatus(invocation, runtime, "COMPLETED");
-            case "calendar.todo.reopen" -> changeTodoStatus(invocation, runtime, "OPEN");
-            case "calendar.space.create" -> createSpace(invocation, runtime);
-            case "calendar.space.delete" -> deleteSpace(invocation, runtime);
-            default -> throw new IllegalArgumentException("未知日程动作：" + invocation.actionId());
-        };
+        String actionId = invocation.actionId();
+        String collection = actionId.startsWith("calendar.todo.") ? TODOS
+                : actionId.startsWith("calendar.event.") || actionId.equals("calendar.reschedule")
+                ? EVENTS
+                : null;
+        List<Map<String, Object>> before = collection == null
+                ? null
+                : copy(runtime.readItems(collection));
+        try {
+            return switch (actionId) {
+                case "calendar.event.create" -> createEvent(invocation, runtime);
+                case "calendar.event.reschedule", "calendar.reschedule" ->
+                        rescheduleEvent(invocation, runtime);
+                case "calendar.event.cancel" -> cancelEvent(invocation, runtime);
+                case "calendar.todo.create" -> createTodo(invocation, runtime);
+                case "calendar.todo.update" -> updateTodo(invocation, runtime);
+                case "calendar.todo.complete" -> changeTodoStatus(invocation, runtime, "COMPLETED");
+                case "calendar.todo.reopen" -> changeTodoStatus(invocation, runtime, "OPEN");
+                case "calendar.space.create" -> createSpace(invocation, runtime);
+                case "calendar.space.delete" -> deleteSpace(invocation, runtime);
+                default -> throw new IllegalArgumentException("未知日程动作：" + invocation.actionId());
+            };
+        } catch (RuntimeException exception) {
+            if (before != null) {
+                try {
+                    runtime.writeItems(collection, before);
+                    syncReminders(runtime);
+                } catch (RuntimeException restoreFailure) {
+                    exception.addSuppressed(restoreFailure);
+                }
+            }
+            throw exception;
+        }
     }
 
     /**
@@ -238,9 +322,11 @@ public final class CalendarModule implements OrderlyModule {
         }
         if (invocation.actionId().startsWith("calendar.todo.")) {
             runtime.writeItems(TODOS, castItems(snapshot.get("items")));
+            syncReminders(runtime);
             return ModuleResult.completed("已撤销待办变更");
         }
         runtime.writeItems(EVENTS, castItems(snapshot.get("items")));
+        syncReminders(runtime);
         return ModuleResult.completed("已撤销日程变更");
     }
 
@@ -375,8 +461,10 @@ public final class CalendarModule implements OrderlyModule {
         event.put("status", "SCHEDULED");
         event.put("createdAt", Instant.now().toString());
         event.put("updatedAt", event.get("createdAt"));
+        applyReminderFields(event, startAt, invocation, false);
         items.add(Map.copyOf(event));
         runtime.writeItems(EVENTS, items);
+        syncReminders(runtime);
         return new ModuleResult("已创建日程：" + title, Map.of("event", event));
     }
 
@@ -418,8 +506,15 @@ public final class CalendarModule implements OrderlyModule {
         after.put("startAt", newStartAt);
         after.put("endAt", newEndAt);
         after.put("updatedAt", Instant.now().toString());
+        if (invocation.arguments().containsKey("reminderEnabled")
+                || invocation.arguments().containsKey("reminderOffsetMinutes")) {
+            applyReminderFields(after, newStartAt, invocation, true);
+        } else {
+            refreshExistingReminder(after, newStartAt);
+        }
         items.set(index, Map.copyOf(after));
         runtime.writeItems(EVENTS, items);
+        syncReminders(runtime);
         return new ModuleResult(
                 "已调整日程“" + text(after.get("title")) + "”的时间",
                 Map.of("before", before, "after", after)
@@ -444,6 +539,7 @@ public final class CalendarModule implements OrderlyModule {
         after.put("updatedAt", Instant.now().toString());
         items.set(index, Map.copyOf(after));
         runtime.writeItems(EVENTS, items);
+        syncReminders(runtime);
         return new ModuleResult(
                 "已取消日程：" + text(after.get("title")),
                 Map.of("before", before, "after", after)
@@ -470,8 +566,10 @@ public final class CalendarModule implements OrderlyModule {
         item.put("annotation", optional(invocation, "annotation", ""));
         item.put("createdAt", Instant.now().toString());
         item.put("updatedAt", item.get("createdAt"));
+        applyReminderFields(item, dueAt, invocation, false);
         items.add(Map.copyOf(item));
         runtime.writeItems(TODOS, items);
+        syncReminders(runtime);
         return new ModuleResult("已创建待办：" + title, Map.of("item", item));
     }
 
@@ -491,6 +589,7 @@ public final class CalendarModule implements OrderlyModule {
         Map<String, Object> before = new LinkedHashMap<>(items.get(index));
         Map<String, Object> after = new LinkedHashMap<>(before);
         boolean changed = false;
+        boolean dueChanged = false;
         for (String field : List.of("title", "dueAt", "category", "annotation")) {
             if (!invocation.arguments().containsKey(field)) {
                 continue;
@@ -501,9 +600,17 @@ public final class CalendarModule implements OrderlyModule {
             }
             if (field.equals("dueAt") && !value.isBlank()) {
                 value = normalizeDateTime(value);
+                dueChanged = true;
             }
             after.put(field, value);
             changed = true;
+        }
+        if (invocation.arguments().containsKey("reminderEnabled")
+                || invocation.arguments().containsKey("reminderOffsetMinutes")) {
+            applyReminderFields(after, text(after.get("dueAt")), invocation, true);
+            changed = true;
+        } else if (dueChanged) {
+            refreshExistingReminder(after, text(after.get("dueAt")));
         }
         if (!changed) {
             throw new IllegalArgumentException("待办更新至少需要一个可修改字段");
@@ -511,6 +618,7 @@ public final class CalendarModule implements OrderlyModule {
         after.put("updatedAt", Instant.now().toString());
         items.set(index, Map.copyOf(after));
         runtime.writeItems(TODOS, items);
+        syncReminders(runtime);
         return new ModuleResult(
                 "已更新待办：" + text(after.get("title")),
                 Map.of("before", before, "after", after)
@@ -540,6 +648,7 @@ public final class CalendarModule implements OrderlyModule {
         after.put("updatedAt", Instant.now().toString());
         items.set(index, Map.copyOf(after));
         runtime.writeItems(TODOS, items);
+        syncReminders(runtime);
         return new ModuleResult(
                 ("COMPLETED".equals(status) ? "已完成待办：" : "已重开待办：")
                         + text(after.get("title")),
@@ -732,11 +841,160 @@ public final class CalendarModule implements OrderlyModule {
         }
     }
 
+    /** 写入或更新条目的提醒字段；基础时间变化时同步重算 remindAt。 */
+    private void applyReminderFields(
+            Map<String, Object> item,
+            String baseAt,
+            ModuleInvocation invocation,
+            boolean preserveExisting
+    ) {
+        boolean enabled = preserveExisting
+                && Boolean.TRUE.equals(item.get("reminderEnabled"));
+        int offset = existingReminderOffset(item);
+        if (invocation.arguments().containsKey("reminderEnabled")) {
+            enabled = booleanArgument(invocation, "reminderEnabled", false);
+        }
+        if (invocation.arguments().containsKey("reminderOffsetMinutes")) {
+            offset = integerArgument(invocation, "reminderOffsetMinutes", DEFAULT_REMINDER_MINUTES);
+        }
+        item.put("reminderEnabled", enabled);
+        item.put("reminderOffsetMinutes", offset);
+        item.put("remindAt", enabled ? reminderAt(baseAt, offset) : "");
+    }
+
+    /** 基础时间变化但调用方未修改提醒设置时，保留原提醒开关并重算时刻。 */
+    private void refreshExistingReminder(Map<String, Object> item, String baseAt) {
+        boolean enabled = Boolean.TRUE.equals(item.get("reminderEnabled"));
+        int offset = existingReminderOffset(item);
+        item.put("reminderEnabled", enabled);
+        item.put("reminderOffsetMinutes", offset);
+        item.put("remindAt", enabled ? reminderAt(baseAt, offset) : "");
+    }
+
+    /** 根据基础时间与提前分钟数计算带本地偏移的提醒时刻。 */
+    private String reminderAt(String baseAt, int offsetMinutes) {
+        if (baseAt == null || baseAt.isBlank()) {
+            throw new IllegalArgumentException("设置提醒前需要先填写日程时间或待办截止时间");
+        }
+        return OffsetDateTime.parse(normalizeDateTime(baseAt))
+                .minusMinutes(offsetMinutes)
+                .toString();
+    }
+
+    private int existingReminderOffset(Map<String, Object> item) {
+        Object value = item.get("reminderOffsetMinutes");
+        if (value instanceof Number number) {
+            return clampReminderMinutes(number.intValue());
+        }
+        if (value != null) {
+            try {
+                return clampReminderMinutes(Integer.parseInt(value.toString().trim()));
+            } catch (NumberFormatException ignored) {
+                // 旧数据中的非法值按默认提前量修复。
+            }
+        }
+        return DEFAULT_REMINDER_MINUTES;
+    }
+
+    private int integerArgument(ModuleInvocation invocation, String key, int fallback) {
+        Object value = invocation.arguments().get(key);
+        if (value == null) {
+            return fallback;
+        }
+        if (value instanceof Number number) {
+            return clampReminderMinutes(number.intValue());
+        }
+        try {
+            return clampReminderMinutes(Integer.parseInt(value.toString().trim()));
+        } catch (NumberFormatException exception) {
+            throw new IllegalArgumentException(key + " 必须是整数分钟");
+        }
+    }
+
+    private int clampReminderMinutes(int value) {
+        if (value < 0 || value > MAX_REMINDER_MINUTES) {
+            throw new IllegalArgumentException(
+                    "提醒提前量必须在 0 到 " + MAX_REMINDER_MINUTES + " 分钟之间"
+            );
+        }
+        return value;
+    }
+
+    private boolean booleanArgument(ModuleInvocation invocation, String key, boolean fallback) {
+        Object value = invocation.arguments().get(key);
+        if (value == null) {
+            return fallback;
+        }
+        if (value instanceof Boolean bool) {
+            return bool;
+        }
+        String normalized = value.toString().trim().toLowerCase();
+        return switch (normalized) {
+            case "true", "1", "yes" -> true;
+            case "false", "0", "no" -> false;
+            default -> throw new IllegalArgumentException(key + " 必须是布尔值");
+        };
+    }
+
+    /**
+     * 把当前所有有效日程与待办提醒整体同步给宿主。
+     *
+     * <p>仅登记未来提醒；取消、完成、删除或停用提醒的条目会自动从宿主快照移除。
+     * 模块不接触系统通知 API。</p>
+     */
+    private void syncReminders(ModuleRuntime runtime) {
+        Instant now = Instant.now();
+        List<ModuleReminder> reminders = new ArrayList<>();
+        for (Map<String, Object> event : runtime.readItems(EVENTS)) {
+            if ("SCHEDULED".equals(text(event.get("status")))) {
+                addReminder(reminders, "event:", "日程 · ", event, now);
+            }
+        }
+        for (Map<String, Object> todo : runtime.readItems(TODOS)) {
+            if (!"COMPLETED".equals(text(todo.get("status")))) {
+                addReminder(reminders, "todo:", "待办 · ", todo, now);
+            }
+        }
+        runtime.replaceReminders(reminders);
+    }
+
+    private void addReminder(
+            List<ModuleReminder> reminders,
+            String idPrefix,
+            String titlePrefix,
+            Map<String, Object> item,
+            Instant now
+    ) {
+        if (!Boolean.TRUE.equals(item.get("reminderEnabled"))) {
+            return;
+        }
+        String id = text(item.get("id"));
+        String remindAt = text(item.get("remindAt"));
+        if (id.isBlank() || remindAt.isBlank()) {
+            throw new IllegalStateException("启用提醒的条目缺少 ID 或提醒时间");
+        }
+        Instant instant;
+        try {
+            instant = OffsetDateTime.parse(normalizeDateTime(remindAt)).toInstant();
+        } catch (RuntimeException exception) {
+            throw new IllegalStateException("条目提醒时间无效：" + id, exception);
+        }
+        if (!instant.isAfter(now)) {
+            return;
+        }
+        String title = text(item.get("title"));
+        if (title.length() > 180) {
+            title = title.substring(0, 180);
+        }
+        reminders.add(new ModuleReminder(idPrefix + id, titlePrefix + title, instant));
+    }
+
     /**
      * 将调用参数中的时间统一为带系统时区偏移的 ISO-8601 字符串。
      *
-     * <p>接受带偏移 ISO-8601、本地 ISO-8601 和 {@code yyyy-MM-dd HH:mm}；本地时间使用宿主
-     * JVM 系统时区补全偏移。空值与所有不支持格式均被拒绝。</p>
+     * <p>接受带偏移 ISO-8601、本地 ISO-8601 和 {@code yyyy-MM-dd HH:mm[:ss[.fff]]}；
+     * 本地时间使用宿主 JVM 系统时区补全偏移。秒和可选小数秒不会在规范化时丢失。
+     * 空值与所有不支持格式均被拒绝。</p>
      */
     private String normalizeDateTime(String value) {
         String input = value == null ? "" : value.trim();
@@ -759,7 +1017,7 @@ public final class CalendarModule implements OrderlyModule {
                 }
             }
             throw new IllegalArgumentException(
-                    "时间必须为带时区 ISO-8601、本地 ISO-8601 或 yyyy-MM-dd HH:mm：" + input
+                    "时间必须为带时区 ISO-8601、本地 ISO-8601 或 yyyy-MM-dd HH:mm[:ss[.fff]]：" + input
             );
         }
     }

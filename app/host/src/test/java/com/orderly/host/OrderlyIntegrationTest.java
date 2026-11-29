@@ -12,8 +12,10 @@ import com.orderly.host.modulecontrol.ModuleControlService;
 import com.orderly.host.plan.PlanService;
 import com.orderly.host.plan.PlanStatus;
 import com.orderly.host.plan.PlanView;
+import com.orderly.host.reminder.ReminderScheduler;
 import com.orderly.host.runtime.WorkspaceRuntime;
 import com.orderly.host.system.SystemFeatureService;
+import com.orderly.kernel.ModuleReminder;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,6 +31,8 @@ import org.springframework.mock.web.MockMultipartFile;
 
 import java.util.List;
 import java.util.Map;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.UUID;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -87,9 +91,44 @@ class OrderlyIntegrationTest {
     @Autowired
     private ObjectMapper objectMapper;
 
+    @Autowired
+    private ReminderScheduler reminders;
+
     @BeforeEach
     void enablePlanning() {
         features.setPlanningEnabled(true);
+    }
+
+    @Test
+    void reminderEndpointsExposeOwnerBoundPendingRemindersAndRejectNegativeSequence()
+            throws Exception {
+        try {
+            runtime.bindModule("module_calendar").replaceReminders(List.of(
+                    new ModuleReminder(
+                            "event:integration-reminder",
+                            "日程 · 集成提醒",
+                            Instant.now().plus(Duration.ofDays(1))
+                    )
+            ));
+
+            mockMvc.perform(get("/api/system/reminders/pending"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.totalCount").value(1))
+                    .andExpect(jsonPath("$.items[0].moduleId").value("module_calendar"))
+                    .andExpect(jsonPath("$.items[0].reminderId").value("event:integration-reminder"));
+
+            mockMvc.perform(get("/api/system/reminders/notifications")
+                            .queryParam("after", "0"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.items").isArray());
+
+            mockMvc.perform(get("/api/system/reminders/notifications")
+                            .queryParam("after", "-1"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("INVALID_REMINDER_SEQUENCE"));
+        } finally {
+            reminders.cancelModule("module_calendar");
+        }
     }
 
     @Test
