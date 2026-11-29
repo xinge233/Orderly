@@ -231,6 +231,28 @@ test("frontend gates plan surfaces with host state and keeps history independent
     assert.match(html, /id="history-rollback-dialog"/);
 });
 
+test("running history rows stay static instead of reusing feedback pulse motion", async () => {
+    const app = await read("../src/app.js");
+    const executionTimeline = between(
+        app,
+        "function renderTimeline",
+        "function renderRunSummary"
+    );
+    const historyTimeline = between(
+        app,
+        "function renderHistoryEvents",
+        "function historyStatusIcon"
+    );
+
+    for (const timeline of [executionTimeline, historyTimeline]) {
+        assert.doesNotMatch(timeline, /dataset\.motionScope\s*=\s*"feedback"/);
+        assert.doesNotMatch(timeline, /dataset\.motionState\s*=\s*motionStateForStatus/);
+    }
+    assert.doesNotMatch(app, /function motionStateForStatus/);
+    assert.match(historyTimeline, /item\.dataset\.status = status;/);
+    assert.match(historyTimeline, /historyStatusText\(status\)/);
+});
+
 test("motion preview iframes do not hold host event-stream connections", async () => {
     const app = await read("../src/app.js");
     const bootstrap = between(app, "async function bootstrap", "async function loadModuleUis");

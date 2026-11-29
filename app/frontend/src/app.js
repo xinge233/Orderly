@@ -3729,29 +3729,6 @@ function planScopedEvents() {
 }
 
 /**
- * 把执行事件状态映射为稳定的反馈语义状态。
- *
- * @param {unknown} status 事件状态
- * @returns {string} 语义状态
- */
-function motionStateForStatus(status) {
-    const normalized = String(status ?? "").toUpperCase();
-    if (["RUNNING", "PENDING", "WAITING", "EXECUTING"].includes(normalized)) {
-        return "running";
-    }
-    if (["COMPLETED", "SUCCESS"].includes(normalized)) {
-        return "success";
-    }
-    if (["FAILED", "REJECTED"].includes(normalized)) {
-        return "error";
-    }
-    if (["ROLLED_BACK", "ROLLBACK"].includes(normalized)) {
-        return "warning";
-    }
-    return "info";
-}
-
-/**
  * 渲染事件或执行来源标签。
  *
  * @param {string} origin 来源
@@ -3795,9 +3772,6 @@ function renderTimeline() {
     events.forEach((event, index) => {
         const item = element("li", "timeline-item");
         item.dataset.status = event.status;
-        item.dataset.motionScope = "feedback";
-        item.dataset.motionState = motionStateForStatus(event.status);
-        item.dataset.motionPhase = "active";
         item.append(element(
             "span",
             "timeline-marker",
@@ -4665,9 +4639,6 @@ function renderHistoryEvents() {
             const item = element("li", "history-event");
             item.dataset.status = status;
             item.dataset.origin = event.origin;
-            item.dataset.motionScope = "feedback";
-            item.dataset.motionState = motionStateForStatus(status);
-            item.dataset.motionPhase = "active";
             const marker = element("span", "history-event__marker");
             marker.innerHTML = icon(historyStatusIcon(status), 15);
             const details = element("details", "history-event__details");
