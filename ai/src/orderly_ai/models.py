@@ -243,6 +243,31 @@ class MemoryPreferences(CamelModel):
     collision: Literal["禁止覆盖"] | None = Field(default=None, alias="同名文件")
 
 
+class ChatRequest(CamelModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=False)
+
+    message: str = Field(min_length=1, max_length=4000, pattern=r"\S")
+    conversation_id: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"\S")
+    client_request_id: str = Field(min_length=1, max_length=200, pattern=r"\S")
+
+
+class ChatResetRequest(CamelModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=False)
+
+    conversation_id: str = Field(min_length=1, max_length=200, pattern=r"\S")
+
+
+class ChatReply(CamelModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=False)
+
+    reply: str = Field(min_length=1, max_length=12000)
+    task_goal: str | None = Field(default=None, min_length=1, max_length=4000)
+
+
+class ChatView(ChatReply):
+    conversation_id: str = Field(min_length=1, max_length=200)
+
+
 class TurnRequest(CamelModel):
     """Java 发起的单回合目标请求。
 

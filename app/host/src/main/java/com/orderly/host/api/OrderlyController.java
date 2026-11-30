@@ -268,6 +268,14 @@ public class OrderlyController {
         return features.setAiPlanEnabled(request.enabled());
     }
 
+    @PutMapping("/system/features/ai-chat")
+    public Map<String, Object> updateAiChatFeature(@RequestBody PlanningFeatureRequest request) {
+        if (request == null || request.enabled() == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "enabled 必须是布尔值");
+        }
+        return features.setAiChatEnabled(request.enabled());
+    }
+
     /** 返回带运行态启用标志的业务模块目录。 */
     @GetMapping("/modules")
     public List<ModuleEntry> modules() {

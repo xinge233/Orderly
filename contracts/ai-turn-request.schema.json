@@ -17,6 +17,10 @@
         { "type": "null" }
       ]
     },
+    "requireConfirmation": {
+      "type": "boolean",
+      "description": "要求写入或删除先预览确认，用于从聊天提交任务。"
+    },
     "clientRequestId": {
       "type": "string",
       "minLength": 1,

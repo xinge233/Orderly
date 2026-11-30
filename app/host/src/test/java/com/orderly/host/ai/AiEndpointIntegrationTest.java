@@ -20,6 +20,8 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -88,6 +90,44 @@ class AiEndpointIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.aiService").value("UP"))
                 .andExpect(jsonPath("$.aiConfigured").value(true));
+    }
+
+    @Test
+    void chatIsOptInAndOnlyReturnsTextAndAnUnsubmittedTaskGoal() throws Exception {
+        String payload = """
+                {"message":"帮我创建目录","clientRequestId":"chat-integration"}
+                """;
+        try {
+            mockMvc.perform(post("/api/ai/chat").contentType(MediaType.APPLICATION_JSON).content(payload))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("AI_CHAT_DISABLED"));
+            verify(aiService, never()).chat(any());
+
+            mockMvc.perform(put("/api/system/features/ai-chat")
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":true}"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.aiChatEnabled").value(true));
+            when(aiService.chat(any())).thenReturn(new AiContracts.ChatResponse(
+                    "chat-integration", "{\"kind\":\"ACTIONS\"}", "创建归档目录"
+            ));
+            mockMvc.perform(post("/api/ai/chat").contentType(MediaType.APPLICATION_JSON).content(payload))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.reply").value("{\"kind\":\"ACTIONS\"}"))
+                    .andExpect(jsonPath("$.taskGoal").value("创建归档目录"))
+                    .andExpect(jsonPath("$.execution").doesNotExist())
+                    .andExpect(jsonPath("$.actions").doesNotExist());
+            verify(aiService, never()).createTurn(any(), any());
+            verify(aiService, never()).continueWithQueryResults(any(), any());
+
+            mockMvc.perform(post("/api/ai/chat/reset")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"conversationId\":\"chat-integration\"}"))
+                    .andExpect(status().isNoContent());
+            verify(aiService).resetChat(new AiContracts.ChatResetRequest("chat-integration"));
+        } finally {
+            mockMvc.perform(put("/api/system/features/ai-chat")
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":false}"))
+                    .andExpect(status().isOk());
+        }
     }
 
     @Test

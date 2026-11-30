@@ -190,6 +190,33 @@ public class AiServiceClient {
         }
     }
 
+    /** 聊天仅接收文本回复和可选的纯文本任务建议。 */
+    public AiContracts.ChatResponse chat(AiContracts.ChatRequest request) {
+        JsonNode body = requestJson("POST", "/v1/chat", request, turnTimeout);
+        if (!body.isObject() || body.size() < 2 || body.size() > 3
+                || !validChatText(body.get("conversationId"), 200)
+                || !validChatText(body.get("reply"), 12000)
+                || (body.size() == 3 && !validChatText(body.get("taskGoal"), 4000))) {
+            throw invalidResponse("AI 聊天响应格式非法");
+        }
+        String taskGoal = body.has("taskGoal") ? body.get("taskGoal").asText() : null;
+        return new AiContracts.ChatResponse(body.get("conversationId").asText(), body.get("reply").asText(), taskGoal);
+    }
+
+    public void resetChat(AiContracts.ChatResetRequest request) {
+        HttpResponse<Void> response = send(
+                "POST", "/v1/chat/reset", request, requestTimeout, HttpResponse.BodyHandlers.discarding()
+        );
+        if (response.statusCode() != 204) {
+            throw invalidResponse("AI 聊天会话未能清空");
+        }
+    }
+
+    private boolean validChatText(JsonNode value, int maxLength) {
+        return value != null && value.isTextual() && !value.asText().isBlank()
+                && value.asText().codePointCount(0, value.asText().length()) <= maxLength;
+    }
+
     /** 使用整回合默认时限发送首次 AI 回合。 */
     public AiContracts.ServiceDecision createTurn(AiContracts.ServiceTurnRequest request) {
         return createTurn(request, turnTimeout);

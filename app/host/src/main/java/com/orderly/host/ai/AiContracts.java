@@ -94,9 +94,20 @@ public final class AiContracts {
     public record TurnRequest(
             String goal,
             String conversationId,
-            String clientRequestId
+            String clientRequestId,
+            boolean requireConfirmation
     ) {
+        public TurnRequest(String goal, String conversationId, String clientRequestId) {
+            this(goal, conversationId, clientRequestId, false);
+        }
     }
+
+    public record ChatRequest(String message, String conversationId, String clientRequestId) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ChatResponse(String conversationId, String reply, String taskGoal) {}
+
+    public record ChatResetRequest(String conversationId) {}
 
     /**
      * 宿主返回给前端的结构化回合结果。

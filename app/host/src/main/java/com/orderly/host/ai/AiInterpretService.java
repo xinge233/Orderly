@@ -151,6 +151,7 @@ public class AiInterpretService {
                 ReplayedTurn replay = replayedTurns.get(replayKey);
                 if (replay != null && now.isBefore(replay.expiresAt())) {
                     if (!replay.goal().equals(goal)
+                            || replay.requireConfirmation() != request.requireConfirmation()
                             || !Objects.equals(
                                     replay.requestedConversationId(),
                                     requestedConversationId
@@ -169,13 +170,15 @@ public class AiInterpretService {
                         clientRequestId,
                         budget,
                         settings,
-                        aiPlanEnabled
+                        aiPlanEnabled,
+                        request.requireConfirmation()
                 );
                 replayedTurns.put(
                         replayKey,
                         new ReplayedTurn(
                                 goal,
                                 requestedConversationId,
+                                request.requireConfirmation(),
                                 response,
                                 Instant.now().plus(REPLAY_TTL)
                         )
@@ -201,7 +204,8 @@ public class AiInterpretService {
             String clientRequestId,
             AiServiceClient.TurnBudget budget,
             AiContracts.SettingsView settings,
-            boolean aiPlanEnabled
+            boolean aiPlanEnabled,
+            boolean requireConfirmation
     ) {
         List<AiContracts.ToolModule> modules = enabledToolModules();
         AiMemoryService.Snapshot memorySnapshot = memory == null
@@ -233,7 +237,8 @@ public class AiInterpretService {
                 List.of(),
                 true,
                 budget,
-                memorySnapshot
+                memorySnapshot,
+                requireConfirmation
         );
         if (memory != null) memory.observe(goal, conversationId);
         return response;
@@ -256,7 +261,8 @@ public class AiInterpretService {
             List<AiContracts.QueryResult> attachedQueryResults,
             boolean queryAllowed,
             AiServiceClient.TurnBudget budget,
-            AiMemoryService.Snapshot memorySnapshot
+            AiMemoryService.Snapshot memorySnapshot,
+            boolean requireConfirmation
     ) {
         String kind = decision.kind() == null
                 ? ""
@@ -279,7 +285,8 @@ public class AiInterpretService {
                     decision,
                     settings,
                     aiPlanEnabled,
-                    attachedQueryResults
+                    attachedQueryResults,
+                    requireConfirmation
             );
             case "QUERY" -> {
                 if (!queryAllowed) {
@@ -325,7 +332,8 @@ public class AiInterpretService {
                             queryResults,
                             false,
                             budget,
-                            memorySnapshot
+                            memorySnapshot,
+                            requireConfirmation
                     );
                     trackMemoryUse(goal, memorySnapshot, decision.queries(), response);
                     yield response;
@@ -507,7 +515,8 @@ public class AiInterpretService {
             AiContracts.ServiceDecision decision,
             AiContracts.SettingsView settings,
             boolean aiPlanEnabled,
-            List<AiContracts.QueryResult> queryResults
+            List<AiContracts.QueryResult> queryResults,
+            boolean requireConfirmation
     ) {
         requireActions(decision);
         List<AiActionService.ActionCall> calls = toCalls(decision.actions());
@@ -533,8 +542,8 @@ public class AiInterpretService {
             );
         }
 
-        boolean needsConfirmation = queryResults != null && !queryResults.isEmpty()
-                && preview.highestRisk() != RiskLevel.READ_ONLY;
+        boolean needsConfirmation = preview.highestRisk() != RiskLevel.READ_ONLY
+                && (requireConfirmation || (queryResults != null && !queryResults.isEmpty()));
         if (needsConfirmation && aiPlanEnabled) {
             return planResponse(conversationId, goal, decision, queryResults);
         }
@@ -1017,6 +1026,7 @@ public class AiInterpretService {
     private record ReplayedTurn(
             String goal,
             String requestedConversationId,
+            boolean requireConfirmation,
             AiContracts.TurnResponse response,
             Instant expiresAt
     ) {

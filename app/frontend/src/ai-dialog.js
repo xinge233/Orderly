@@ -518,6 +518,9 @@ export function mountAiDialog({
     acknowledgeMemoryGreeting = async () => {},
     revokeMemoryGreeting = async () => {},
     openMemorySettings = () => {},
+    sendChat = async () => { throw new Error("AI 聊天接口未配置。"); },
+    resetChat = async () => {},
+    openChatSettings = () => {},
     beforeAiTurn = async () => true,
     onAiSettingsChanged = () => {},
     getAiPanelWidth = () => AI_PANEL_WIDTH_LIMITS.default,
@@ -534,6 +537,10 @@ export function mountAiDialog({
         launcher: dock.querySelector("#ai-launcher"),
         launcherIcon: dock.querySelector("#ai-launcher-icon"),
         composer: dock.querySelector("#ai-composer"),
+        modeToolbar: dock.querySelector("#ai-conversation-modes"),
+        taskMode: dock.querySelector("#ai-mode-task"),
+        chatMode: dock.querySelector("#ai-mode-chat"),
+        newChat: dock.querySelector("#ai-chat-new"),
         composerForm: dock.querySelector("#ai-composer-form"),
         inlineKey: dock.querySelector("#ai-inline-api-key"),
         composerInput: dock.querySelector("#ai-composer-input"),
@@ -575,6 +582,14 @@ export function mountAiDialog({
         query: null,
         execution: null,
         conversationId: "",
+        chatEnabled: false,
+        conversationMode: "task",
+        chatConversationId: "",
+        lastChatResponseAt: 0,
+        chatTaskConversationId: "",
+        chatTaskAwaitingReply: false,
+        chatTurns: [],
+        chatError: "",
         settings: normalizeSettings(getAiSettings()),
         requestGeneration: 0,
         busy: false,
@@ -795,7 +810,7 @@ export function mountAiDialog({
             free ? 720 : 860
         );
         const basePlanWidth = normalizeAiPanelWidth(dialog.panelWidth);
-        const composerHeight = nodes.composerForm.offsetHeight
+        const composerHeight = nodes.composer.offsetHeight
             || cssPixels(style.getPropertyValue("--ai-composer-height"), 68);
         const gap = cssPixels(style.getPropertyValue("--space-3"), 12);
         const layout = resolveAiSurfaceLayout({
@@ -1013,7 +1028,8 @@ export function mountAiDialog({
                 "failed",
                 "question",
                 "error",
-                "query"
+                "query",
+                "chatting"
             ].includes(dialog.mode);
         const expanded = composerOpen || planOpen;
         const running = dialog.mode === "running";
@@ -1037,6 +1053,20 @@ export function mountAiDialog({
         dock.dataset.draggable = String(canDragAiDock(dialog));
         dock.dataset.demo = configured ? "false" : "true";
         dock.dataset.aiConfigured = String(configured);
+        dock.dataset.chatEnabled = String(dialog.chatEnabled);
+        const chatting = dialog.conversationMode === "chat";
+        if (nodes.modeToolbar) {
+            nodes.modeToolbar.hidden = !dialog.chatEnabled;
+            nodes.taskMode.disabled = busy;
+            nodes.chatMode.disabled = busy;
+            nodes.newChat.disabled = busy;
+            nodes.taskMode.setAttribute("aria-pressed", String(!chatting));
+            nodes.chatMode.setAttribute("aria-pressed", String(chatting));
+            nodes.newChat.hidden = !chatting;
+        }
+        nodes.composerInput.placeholder = chatting && !dialog.chatTaskAwaitingReply
+            ? "输入聊天消息"
+            : dialog.chatTaskAwaitingReply ? "补充任务所需的信息" : "告诉 AI 你想完成什么";
 
         nodes.composer.setAttribute("aria-hidden", String(!composerOpen));
         nodes.composer.inert = !composerOpen;
@@ -1062,12 +1092,14 @@ export function mountAiDialog({
         if (nodes.demoBadgeCompact) {
             nodes.demoBadgeCompact.textContent = configured ? "已确认" : "确认 API";
         }
+        const taskButtonLabel = configured ? "生成" : "确认";
+        const taskButtonDescription = configured ? "生成 AI 结果" : "确认 API Key";
         if (nodes.composerSend.lastElementChild) {
-            nodes.composerSend.lastElementChild.textContent = configured ? "生成" : "确认";
+            nodes.composerSend.lastElementChild.textContent = configured && chatting ? "发送" : taskButtonLabel;
         }
         nodes.composerSend.setAttribute(
             "aria-label",
-            configured ? "生成 AI 结果" : "确认 API Key"
+            configured && chatting ? "发送 AI 消息" : taskButtonDescription
         );
 
         nodes.launcher.dataset.status = running
@@ -1763,7 +1795,52 @@ export function mountAiDialog({
 
     // renderPlan 只负责状态到视图的映射：错误、Query、澄清、执行结果和待确认计划
     // 互斥展示。真正的 Action/计划执行必须经过宿主回调，不能由渲染路径触发。
+    function renderChat() {
+        nodes.planEyebrow.textContent = "AI 聊天";
+        nodes.planTitle.textContent = dialog.busy ? "正在回复…" : "聊天";
+        nodes.run.hidden = true;
+        nodes.risk.hidden = true;
+        const rows = [];
+        for (const turn of dialog.chatTurns) {
+            const user = elementText("li", "ai-chat-message", "");
+            user.append(elementText("strong", "", "你"), elementText("p", "", turn.message));
+            const reply = elementText("li", "ai-chat-message", "");
+            reply.append(elementText("strong", "", "AI"), elementText("p", "", turn.reply));
+            if (turn.taskGoal) {
+                const task = elementText("div", "ai-chat-task", "");
+                task.append(elementText("strong", "", "待提交任务"), elementText("p", "", turn.taskGoal));
+                const submit = elementText("button", "text-button", turn.submitted ? "已提交任务" : "提交任务");
+                submit.type = "button";
+                submit.disabled = dialog.busy || turn.submitted;
+                submit.addEventListener("click", async () => {
+                    if (dialog.busy || turn.submitted) return;
+                    expireChatContext();
+                    if (!dialog.chatTurns.includes(turn)) {
+                        renderChat();
+                        return;
+                    }
+                    dialog.chatTaskConversationId = "";
+                    dialog.chatTaskAwaitingReply = false;
+                    turn.submitted = true;
+                    await submitGoal(turn.taskGoal);
+                });
+                task.append(submit);
+                reply.append(task);
+            }
+            rows.push(user, reply);
+        }
+        if (dialog.chatError) rows.push(elementText("li", "ai-chat-message", dialog.chatError));
+        nodes.planList.replaceChildren(...rows);
+        nodes.planList.scrollTop = nodes.planList.scrollHeight;
+        updateSurfaces();
+    }
+
     function renderPlan() {
+        if (dialog.mode === "chatting") {
+            renderChat();
+            return;
+        }
+        nodes.risk.hidden = false;
         nodes.run.hidden = false;
         if (dialog.error && !dialog.plan && !dialog.question && !dialog.query) {
             nodes.planEyebrow.textContent = "AI 暂不可用";
@@ -1783,6 +1860,15 @@ export function mountAiDialog({
             nodes.planEyebrow.textContent = "AI 需要澄清";
             nodes.planTitle.textContent = dialog.question.prompt || "请补充信息";
             nodes.planList.replaceChildren();
+            if (dialog.question.suggestChat && dialog.conversationMode === "task") {
+                const option = elementText("li", "ai-question-option", "");
+                const button = elementText("button", "text-button",
+                    dialog.chatEnabled ? "切换到聊天" : "打开聊天设置");
+                button.type = "button";
+                button.addEventListener("click", () => dialog.chatEnabled ? switchConversationMode("chat") : openChatSettings());
+                option.append(button);
+                nodes.planList.append(option);
+            }
             const options = Array.isArray(dialog.question.options)
                 ? dialog.question.options
                 : [];
@@ -1850,7 +1936,8 @@ export function mountAiDialog({
             const meta = document.createElement("small");
             meta.textContent = `${action.moduleId || "未知模块"} · ${riskLabel(action.risk)}`;
             copy.append(title, meta);
-            if (dialog.plan.queryResults?.length && action.arguments) {
+            if ((dialog.plan.queryResults?.length || dialog.plan.pendingActions || dialog.conversationMode === "chat")
+                && action.arguments) {
                 const details = document.createElement("details");
                 details.append(elementText("summary", "", "查看待确认参数"));
                 const args = { ...action.arguments };
@@ -2203,9 +2290,98 @@ export function mountAiDialog({
         }
     }
 
+    function expireChatContext() {
+        if (dialog.chatConversationId && performance.now() - dialog.lastChatResponseAt >= 600_000) {
+            dialog.chatConversationId = "";
+            dialog.chatTurns = [];
+        }
+    }
+
+    function switchConversationMode(mode) {
+        if (dialog.busy || (mode === "chat" && !dialog.chatEnabled)) return;
+        if (mode === "chat") expireChatContext();
+        dialog.conversationMode = mode;
+        dialog.chatTaskAwaitingReply = false;
+        clearPlan();
+        const configured = dialog.settings.configured;
+        const chatting = configured && mode === "chat";
+        setState({
+            mode: chatting ? "chatting" : configured ? "composing" : "unconfigured",
+            composerOpen: true,
+            panelOpen: chatting,
+            focus: configured ? nodes.composerInput : nodes.inlineKey
+        });
+    }
+
+    async function submitChatMessage(message) {
+        expireChatContext();
+        const generation = ++dialog.requestGeneration;
+        dialog.busy = true;
+        dialog.chatError = "";
+        setState({ mode: "chatting", composerOpen: true, panelOpen: true });
+        try {
+            const response = await sendChat({
+                message,
+                conversationId: dialog.chatConversationId || null,
+                clientRequestId: globalThis.crypto?.randomUUID?.()
+                    ?? "chat-" + Date.now() + "-" + Math.random().toString(36).slice(2)
+            });
+            if (generation !== dialog.requestGeneration) return;
+            if (typeof response?.reply !== "string" || typeof response.conversationId !== "string") {
+                throw new Error("AI 聊天响应格式非法。");
+            }
+            if (dialog.chatConversationId && response.conversationId !== dialog.chatConversationId) {
+                dialog.chatTurns = [];
+            }
+            dialog.chatConversationId = response.conversationId;
+            dialog.lastChatResponseAt = performance.now();
+            dialog.chatTurns = [...dialog.chatTurns, {
+                message, reply: response.reply, taskGoal: response.taskGoal, submitted: false
+            }].slice(-6);
+            nodes.composerInput.value = "";
+        } catch (error) {
+            if (generation !== dialog.requestGeneration) return;
+            dialog.chatError = error?.message || "AI 聊天请求失败。";
+        } finally {
+            if (generation === dialog.requestGeneration) {
+                dialog.busy = false;
+                setState({ mode: "chatting", focus: nodes.composerInput });
+            }
+        }
+    }
+
+    async function startNewChat() {
+        if (dialog.busy) return;
+        const generation = ++dialog.requestGeneration;
+        dialog.busy = true;
+        updateSurfaces();
+        try {
+            if (dialog.chatConversationId) await resetChat(dialog.chatConversationId);
+            if (generation !== dialog.requestGeneration) return;
+            dialog.chatConversationId = "";
+            dialog.chatTaskConversationId = "";
+            dialog.chatTaskAwaitingReply = false;
+            dialog.chatTurns = [];
+            dialog.chatError = "";
+            nodes.composerInput.value = "";
+        } catch (error) {
+            if (generation !== dialog.requestGeneration) return;
+            dialog.chatError = error?.message || "无法清空聊天会话。";
+        } finally {
+            if (generation === dialog.requestGeneration) {
+                dialog.busy = false;
+                switchConversationMode("chat");
+            }
+        }
+    }
+
     function openComposer() {
         if (!dialog.enabled) return;
         void showMemoryGreeting();
+        if (dialog.conversationMode === "chat") {
+            switchConversationMode("chat");
+            return;
+        }
         clearPlan();
         dialog.conversationId = "";
         dialog.popoverOpen = false;
@@ -2337,15 +2513,21 @@ export function mountAiDialog({
 
     // 每个自然语言回合递增 requestGeneration；较慢的旧响应即使晚到也会被丢弃。
     // clientRequestId 交给宿主去重，避免网络重试造成重复写入。
-    async function submitGoal() {
+    async function submitGoal(chatTaskGoal) {
+        if (dialog.busy) return;
         if (!dialog.settings.configured) {
             await connectTemporaryApi();
             return;
         }
-        const goal = nodes.composerInput.value.trim();
+        const goal = (chatTaskGoal ?? nodes.composerInput.value).trim();
         if (!goal) {
             onNotice("请输入自然语言指令。", { error: true });
             nodes.composerInput.focus({ preventScroll: true });
+            return;
+        }
+        const fromChat = dialog.conversationMode === "chat";
+        if (fromChat && chatTaskGoal === undefined && !dialog.chatTaskAwaitingReply) {
+            await submitChatMessage(goal);
             return;
         }
         const generation = ++dialog.requestGeneration;
@@ -2377,20 +2559,28 @@ export function mountAiDialog({
             beginInvocationTracking();
             const response = await interpretGoal({
                 goal,
-                conversationId: dialog.conversationId || null,
+                conversationId: (fromChat ? dialog.chatTaskConversationId : dialog.conversationId) || null,
+                ...(fromChat ? { requireConfirmation: true } : {}),
                 clientRequestId: globalThis.crypto?.randomUUID?.()
                     ?? `ai-${Date.now()}-${Math.random().toString(36).slice(2)}`
             });
             if (generation !== dialog.requestGeneration) return;
-            dialog.conversationId = response?.conversationId || dialog.conversationId;
+            if (fromChat) {
+                dialog.chatTaskConversationId = response?.conversationId || dialog.chatTaskConversationId;
+                dialog.chatTaskAwaitingReply = response?.kind === "QUESTION"
+                    && response.message !== "请切换到聊天模式";
+                nodes.composerInput.value = "";
+            } else {
+                dialog.conversationId = response?.conversationId || dialog.conversationId;
+            }
             dialog.busy = false;
             if (response?.kind === "QUESTION") {
                 dialog.plan = null;
                 dialog.query = null;
                 dialog.execution = null;
-                dialog.question = response.question || {
-                    prompt: response.message || "请补充信息。",
-                    options: []
+                dialog.question = {
+                    ...(response.question || { prompt: response.message || "请补充信息。", options: [] }),
+                    suggestChat: response.message === "请切换到聊天模式"
                 };
                 setState({
                     mode: "question",
@@ -2421,7 +2611,7 @@ export function mountAiDialog({
             }
             if (response?.kind === "ACTIONS") {
                 const execution = response.execution || null;
-                if (!execution && response.actions?.length && response.queryResults?.length) {
+                if (!execution && response.actions?.length && response.highestRisk !== "READ_ONLY") {
                     dialog.question = null;
                     dialog.query = null;
                     dialog.execution = null;
@@ -3088,6 +3278,9 @@ export function mountAiDialog({
     nodes.resizer.addEventListener("keydown", onPanelResizerKeyDown);
     nodes.resizer.addEventListener("dblclick", resetPanelWidth);
     nodes.run.addEventListener("click", () => void confirmPlan());
+    nodes.taskMode?.addEventListener("click", () => switchConversationMode("task"));
+    nodes.chatMode?.addEventListener("click", () => switchConversationMode("chat"));
+    nodes.newChat?.addEventListener("click", () => void startNewChat());
     dock.addEventListener("keydown", onDockKeyDown);
     document.addEventListener("pointerdown", onDocumentPointerDown);
     window.addEventListener("resize", onWindowResize);
@@ -3122,8 +3315,33 @@ export function mountAiDialog({
         setEnabled,
         reset,
         handleInvocationEvent,
+        setChatEnabled(enabled) {
+            dialog.chatEnabled = enabled === true;
+            if (!dialog.chatEnabled && dialog.conversationMode === "chat") {
+                const chatId = dialog.chatConversationId;
+                dialog.chatConversationId = "";
+                dialog.chatTaskConversationId = "";
+                dialog.chatTurns = [];
+                dialog.chatError = "";
+                dialog.chatTaskAwaitingReply = false;
+                const wasOpen = dialog.composerOpen;
+                clearPlan();
+                dialog.conversationMode = "task";
+                if (wasOpen) switchConversationMode("task");
+                else setState({ mode: "collapsed", composerOpen: false, panelOpen: false });
+                if (chatId) void resetChat(chatId).catch(() => {});
+            }
+            updateSurfaces();
+        },
         setAiSettings(settings) {
             dialog.settings = normalizeSettings(settings);
+            if (!dialog.settings.configured) {
+                dialog.chatConversationId = "";
+                dialog.chatTaskConversationId = "";
+                dialog.chatTaskAwaitingReply = false;
+                dialog.chatTurns = [];
+                dialog.chatError = "";
+            }
             // 宿主清除临时凭据后，已展开的 Dock 立即回到输入 Key 的状态；折叠态不主动
             // 弹出面板，避免后台设置变化突然抢占焦点。
             if (!dialog.settings.configured && dialog.mode !== "collapsed") {
@@ -3154,7 +3372,9 @@ export function mountAiDialog({
             renderAiIcon();
         },
         openWithText(text = "") {
-            if (!dialog.enabled) return;
+            if (!dialog.enabled || dialog.busy) return;
+            dialog.conversationMode = "task";
+            dialog.chatTaskAwaitingReply = false;
             openComposer();
             nodes.composerInput.value = String(text ?? "");
             nodes.composerInput.setSelectionRange(

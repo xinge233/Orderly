@@ -200,6 +200,8 @@ const state = {
     planningFeatureLoading: true,
     planningFeatureSaving: false,
     aiPlanEnabled: true,
+    aiChatEnabled: false,
+    aiChatFeatureSaving: false,
     aiPlanFeatureLoading: true,
     aiPlanFeatureSaving: false,
     buildSettings: normalizeBuildSettings({}, 2),
@@ -617,6 +619,9 @@ async function bootstrap() {
         clearAiSettings: () => api.clearAiSettings(),
         testAiSettings: () => api.testAiSettings(),
         interpretGoal: (payload) => api.interpretAiTurn(payload),
+        sendChat: (payload) => api.chat(payload),
+        resetChat: (conversationId) => api.resetAiChat(conversationId),
+        openChatSettings: () => openSettings("ai"),
         confirmAiPlan: (planId) => api.confirmAiPlan(planId),
         confirmAiActions: (actions, memoryTurn) => api.confirmAiActions(actions, { memoryTurn }),
         loadMemoryGreeting: () => api.aiMemory("/greeting"),
@@ -694,6 +699,9 @@ async function bootstrap() {
         featureResult.status === "fulfilled" ? featureResult.value : {},
         true
     );
+
+    state.aiChatEnabled = featureResult.status === "fulfilled" && featureResult.value?.aiChatEnabled === true;
+    aiDialog?.setChatEnabled(state.aiChatEnabled);
 
     await loadModuleUis();
     const reconciled = reconcileSettingsForCatalog(
@@ -5576,6 +5584,16 @@ function renderAiSettings(panel) {
     );
     const policyRows = element("div", "settings-fields");
     policyRows.append(deleteRow, planRow);
+    const chatRow = settingRow(
+        "aiChatEnabled", "允许聊天模式",
+        "开启后可在 AI 面板切换聊天和任务。聊天正文随请求发送给所配置的模型。",
+        state.aiChatEnabled,
+        (enabled, input) => void persistAiChatFeature(enabled, input),
+        state.aiChatFeatureSaving,
+        "允许聊天模式",
+        "聊天任务卡由你提交后才进入任务流程，聊天本身没有工具权限。"
+    );
+    policyRows.append(chatRow);
     policyField.append(policyRows);
 
     const actions = element("div", "settings-actions");
@@ -5737,6 +5755,24 @@ async function clearAiSettings(panel) {
  * @param {boolean} enabled 目标状态
  * @param {HTMLInputElement} input 开关控件
  */
+async function persistAiChatFeature(enabled, input) {
+    state.aiChatFeatureSaving = true;
+    input.disabled = true;
+    try {
+        const updated = await api.setAiChatEnabled(enabled);
+        if (typeof updated?.aiChatEnabled !== "boolean") throw new Error("聊天设置响应无效。");
+        state.aiChatEnabled = updated.aiChatEnabled;
+        aiDialog?.setChatEnabled(state.aiChatEnabled);
+        setSettingsStatus(state.aiChatEnabled ? "已开启 AI 聊天模式。" : "已关闭 AI 聊天模式。");
+    } catch (error) {
+        setSettingsStatus(error.message || "无法保存聊天设置。");
+    } finally {
+        state.aiChatFeatureSaving = false;
+        input.checked = state.aiChatEnabled;
+        input.disabled = false;
+    }
+}
+
 async function persistAiPlanFeature(enabled, input) {
     if (state.aiPlanFeatureSaving) {
         return;

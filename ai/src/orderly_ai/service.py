@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol, Sequence
 
+from .chat import ChatService
 from .decisions import parse_decision, validate_decision_tools
 from .errors import (
     DecisionError,
@@ -113,6 +114,7 @@ class AIService:
         self.settings = settings or SettingsStore()
         self.ttl_seconds = ttl_seconds
         self._monotonic = monotonic
+        self.chat = ChatService(provider, self.settings, monotonic, ttl_seconds)
         self._local_now = local_now or (lambda: datetime.now().astimezone())
         self._conversations: dict[tuple[int, str], Conversation] = {}
         self._replays: dict[tuple[str, int, str, str], Replay] = {}
@@ -125,11 +127,15 @@ class AIService:
 
     def put_settings(self, request: SettingsPutRequest) -> SettingsView:
         """更新内存设置；配置版本由设置存储负责递增。"""
-        return self.settings.configure(request)
+        view = self.settings.configure(request)
+        self.chat.clear()
+        return view
 
     def delete_settings(self) -> SettingsView:
         """清除 Key 和安全开关。"""
-        return self.settings.clear()
+        view = self.settings.clear()
+        self.chat.clear()
+        return view
 
     async def test_connection(self) -> ConnectionTestView:
         """验证当前 Provider 可调用，并把失败映射为安全的上游错误。"""
