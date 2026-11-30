@@ -17,9 +17,12 @@ public class AiChatController {
     private final AiServiceClient aiService;
     private final SystemFeatureService features;
 
-    public AiChatController(AiServiceClient aiService, SystemFeatureService features) {
+    private final AiMemoryService memory;
+
+    public AiChatController(AiServiceClient aiService, SystemFeatureService features, AiMemoryService memory) {
         this.aiService = aiService;
         this.features = features;
+        this.memory = memory;
     }
 
     @PostMapping
@@ -27,18 +30,25 @@ public class AiChatController {
         features.requireAiChatEnabled();
         if (request == null || !request.isObject() || !valid(request.get("message"), 4000)
                 || !valid(request.get("clientRequestId"), 200)
-                || request.size() != (request.has("conversationId") ? 3 : 2)) {
+                || request.size() != 2 + (request.has("conversationId") ? 1 : 0)
+                    + (request.has("memoryContextId") ? 1 : 0)) {
             throw invalid();
         }
         JsonNode conversation = request.get("conversationId");
         if (conversation != null && !conversation.isNull() && !valid(conversation, 200)) {
             throw invalid();
         }
-        return aiService.chat(new AiContracts.ChatRequest(
-                request.get("message").asText(),
+        JsonNode scope = request.get("memoryContextId");
+        if (scope != null && !valid(scope, 100)) throw invalid();
+        String message = request.get("message").asText();
+        AiContracts.ChatResponse response = aiService.chat(new AiContracts.ChatRequest(
+                message,
                 conversation == null || conversation.isNull() ? null : conversation.asText(),
-                request.get("clientRequestId").asText()
+                request.get("clientRequestId").asText(),
+                memory.chatPreferences(scope == null ? null : scope.asText())
         ));
+        memory.observe(message, "chat:" + response.conversationId());
+        return response;
     }
 
     @PostMapping("/reset")

@@ -118,7 +118,8 @@
         </button>
 
         <section class="ai-composer" id="ai-composer" aria-label="AI 输入框" aria-hidden="true">
-            <div class="settings-note ai-composer__memory" id="ai-memory-greeting" hidden></div>
+            <div class="settings-note ai-composer__memory" id="ai-memory-greeting" aria-live="polite" hidden></div>
+            <section class="settings-note ai-composer__memory" id="ai-memory-confirmation" aria-label="记忆确认" hidden></section>
             <div class="ai-conversation-modes" id="ai-conversation-modes" role="group" aria-label="AI 对话模式" hidden>
                 <button class="text-button" id="ai-mode-task" type="button" aria-pressed="true">任务</button>
                 <button class="text-button" id="ai-mode-chat" type="button" aria-pressed="false">聊天</button>

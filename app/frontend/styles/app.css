@@ -2439,6 +2439,31 @@ body.is-navigation-dragging * {
     margin: 0;
 }
 
+#ai-memory-confirmation:not([hidden]) {
+    border-block: 1px solid var(--color-line);
+}
+
+.ai-memory-settings,
+.ai-memory-controls {
+    overflow-wrap: anywhere;
+}
+
+.ai-memory-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    margin-block: var(--space-2);
+}
+
+.ai-memory-controls:empty {
+    display: none;
+}
+
+.ai-memory-controls :is(input, select) {
+    max-width: 100%;
+}
+
 .ai-composer__form {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto auto auto;

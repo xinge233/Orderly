@@ -239,7 +239,22 @@ class MemoryPreferences(CamelModel):
 
     archive_days: str | None = Field(default=None, alias="日程范围", pattern=r"^(?:[1-9]|[12][0-9]|30)$")
     root_label: str | None = Field(default=None, alias="总笔记目录", min_length=1, max_length=40)
-    category_rule: str | None = Field(default=None, alias="资料分类", min_length=3, max_length=81)
+    category_rule: str | None = Field(default=None, alias="资料分类", min_length=3, max_length=5248)
+
+    @field_validator("category_rule")
+    @classmethod
+    def validate_category_rules(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        rules = value.split("；")
+        if len(rules) > 64 or any(
+            len(pair := rule.split("=")) != 2
+            or any(not 1 <= len(part) <= 40 or not part.strip()
+                   or any(not (char.isalnum() or char in " _-") for char in part) for part in pair)
+            for rule in rules
+        ):
+            raise ValueError("资料分类规则必须为受控的关键词与分类")
+        return value
     collision: Literal["禁止覆盖"] | None = Field(default=None, alias="同名文件")
 
 
@@ -249,6 +264,9 @@ class ChatRequest(CamelModel):
     message: str = Field(min_length=1, max_length=4000, pattern=r"\S")
     conversation_id: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"\S")
     client_request_id: str = Field(min_length=1, max_length=200, pattern=r"\S")
+
+
+    temporary_preferences: MemoryPreferences = Field(default_factory=MemoryPreferences)
 
 
 class ChatResetRequest(CamelModel):

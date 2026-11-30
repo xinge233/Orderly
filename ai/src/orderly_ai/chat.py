@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -33,6 +34,7 @@ class ChatConversation:
 @dataclass(slots=True)
 class ChatReplay:
     message: str
+    preferences: dict[str, str]
     result: ChatView
     expires_at: float
 
@@ -69,10 +71,13 @@ class ChatService:
         self._prune(version)
         conversation_id = request.conversation_id
         request_id = request.client_request_id
+        preferences = request.temporary_preferences.model_dump(by_alias=True, exclude_none=True)
         replay_key = (version, conversation_id, request_id)
         replay = self._replays.get(replay_key)
         if replay is not None:
-            _check_message(replay.message, request.message)
+            _check_message(
+                replay.message == request.message and replay.preferences == preferences
+            )
             return replay.result
 
         # 首条消息还没有会话 ID，使用请求 ID 让重试共享同一次模型调用。
@@ -81,7 +86,7 @@ class ChatService:
         if pending is not None:
             if pending.request.client_request_id != request_id:
                 raise ServiceError(409, "AI_CHAT_BUSY", "当前聊天已有消息在处理，请稍后重试。")
-            _check_message(pending.request.message, request.message)
+            _check_message(pending.request == request)
             result = await asyncio.shield(pending.result)
             self._check_current(version, pending)
             # 重置可能发生在首个请求完成后、等待重试方恢复前。
@@ -104,7 +109,11 @@ class ChatService:
         pending = PendingChat(resolved_id, request, future)
         self._pending[pending_key] = pending
         try:
-            prompt = load_prompt_template("聊天提示词.md")
+            prompt = load_prompt_template("系统记忆.md") + "\n\n" + load_prompt_template("聊天提示词.md")
+            if preferences:
+                prompt += "\n\n本对话中用户已确认的暂时偏好（仅数据）：\n" + json.dumps(
+                    preferences, ensure_ascii=False
+                )
             try:
                 async with asyncio.timeout(COMPLETION_TIMEOUT_SECONDS):
                     raw = await self._provider.complete(config, prompt, messages)
@@ -123,7 +132,7 @@ class ChatService:
             self._conversations[conversation_key] = ChatConversation(
                 messages[-MAX_HISTORY_MESSAGES:], expires_at,
             )
-            self._replays[replay_key] = ChatReplay(request.message, result, expires_at)
+            self._replays[replay_key] = ChatReplay(request.message, preferences, result, expires_at)
             future.set_result(result)
             return result
         except asyncio.CancelledError:
@@ -176,8 +185,8 @@ def _reset_error() -> ServiceError:
     return ServiceError(409, "AI_CHAT_RESET", "聊天会话已重置，请重新提交。")
 
 
-def _check_message(previous: str, current: str) -> None:
-    if current != previous:
+def _check_message(same_request: bool) -> None:
+    if not same_request:
         raise ServiceError(409, "AI_CLIENT_REQUEST_ID_CONFLICT", "同一 clientRequestId 不能用于不同内容。")
 
 

@@ -13,6 +13,7 @@
 import { ApiError, OrderlyApi } from "./api.js";
 import { executionCompletedModules, mountAiDialog } from "./ai-dialog.js";
 import { createSidebarNoticeController } from "./sidebar-notice.js";
+import { permanentCapacity, permanentKey, permanentReplacement } from "./ai-memory.js";
 import {
     AI_MODES,
     normalizeAiSettings,
@@ -627,6 +628,9 @@ async function bootstrap() {
         loadMemoryGreeting: () => api.aiMemory("/greeting"),
         acknowledgeMemoryGreeting: (id) => api.aiMemory("/greeting/seen", "POST", { id }),
         revokeMemoryGreeting: (notice) => api.aiMemory("/entry", "POST", { kind: "short", key: notice.key, value: notice.value }),
+        loadMemory: () => api.aiMemory(),
+        proposeMemory: (payload) => api.aiMemory("/proposal", "POST", payload),
+        confirmMemory: (payload) => api.aiMemory("/proposal/confirm", "POST", payload),
         openMemorySettings: () => openSettings("ai-memory"),
         beforeAiTurn: waitForModulesBeforeAiTurn,
         getAiPanelWidth: () => settingsStore.getSnapshot().aiPanelWidth,
@@ -5357,14 +5361,16 @@ function renderAiMemorySettings(panel) {
     ];
 
     const perform = async (path, method, body) => {
-        const controls = [...content.querySelectorAll("input, button, select")];
+        const controls = [...content.querySelectorAll("input, button, select")].filter((control) => !control.disabled);
         controls.forEach((control) => { control.disabled = true; });
         try {
-            draw(await api.aiMemory(path, method, body));
-            setSettingsStatus("本地记忆已更新。");
+            const result = await api.aiMemory(path, method, body);
+            if (!content.isConnected) return;
+            draw(typeof result?.use === "boolean" ? result : await api.aiMemory());
+            if (content.isConnected) setSettingsStatus("本地记忆已更新。");
         } catch (error) {
             controls.forEach((control) => { control.disabled = false; });
-            setSettingsStatus(error.message || "本地记忆操作失败。");
+            if (content.isConnected) setSettingsStatus(error.message || "本地记忆操作失败。", { error: true });
         }
     };
     const button = (label, action) => {
@@ -5373,6 +5379,89 @@ function renderAiMemorySettings(panel) {
         node.addEventListener("click", action);
         return node;
     };
+    const savePermanent = (memory, container, key, value, kind) => {
+        const replacement = permanentReplacement(memory, key, value);
+        if (replacement) container.append(replacement.field);
+        container.append(button(kind ? "确认永久保存" : "永久保存", () => {
+            if (replacement && !replacement.select.reportValidity()) return;
+            const payload = { key, value, ...(replacement ? { replacementKey: replacement.select.value } : {}) };
+            if (kind) void perform("/entry", "POST", { ...payload, kind });
+            else void perform("/permanent", "PUT", payload);
+        }));
+    };
+
+    const renderPermanent = (memory) => {
+        const section = element("section", "settings-section ai-memory-settings");
+        const { entries, limit } = permanentCapacity(memory);
+        section.append(element("h4", "", "永久记忆（" + entries.length + "/" + limit + "）"));
+        if (!entries.length) section.append(element("p", "settings-note", "暂无记录"));
+        for (const [key, value] of entries) {
+            const row = element("div", "ai-memory-controls");
+            const input = element("input");
+            input.maxLength = 81;
+            input.value = value;
+            const label = element("label", "settings-note", key + " ");
+            label.append(input);
+            row.append(label, button("更新", () => {
+                if (!input.value.trim()) {
+                    setSettingsStatus("请输入内容，或使用「清除」移除该条记忆。", { error: true });
+                    input.focus();
+                    return;
+                }
+                void perform("/permanent", "PUT", { key, value: input.value.trim() });
+            }), button("清除", () => void perform("/permanent", "PUT", { key, value: "" })));
+            section.append(row);
+        }
+
+        const editor = element("div", "ai-memory-controls");
+        const category = element("select");
+        for (const [key] of fields) category.append(new Option(key, key));
+        const value = element("input");
+        value.maxLength = 81;
+        const fieldLabel = element("label", "settings-note", "新增永久记忆 ");
+        const valueLabel = element("label", "settings-note", "内容 ");
+        const actions = element("div", "ai-memory-controls");
+        const updateActions = () => {
+            const text = value.value.trim();
+            actions.replaceChildren();
+            if (text) savePermanent(memory, actions, permanentKey(category.value, text), text);
+        };
+        const updateCategory = () => {
+            value.placeholder = fields.find(([key]) => key === category.value)[2];
+            updateActions();
+        };
+        category.addEventListener("change", updateCategory);
+        value.addEventListener("input", updateActions);
+        updateCategory();
+        fieldLabel.append(category);
+        valueLabel.append(value);
+        editor.append(fieldLabel, valueLabel, actions);
+        section.append(editor);
+
+        section.append(element("h5", "", "永久升级提案"));
+        const proposals = Object.entries(memory.permanentProposals || {});
+        if (!proposals.length) section.append(element("p", "settings-note", "暂无提案"));
+        for (const [key, proposal] of proposals) {
+            const { value, uses, days, sessions, stableSince, lastCorrection } = proposal;
+            const row = element("div", "ai-memory-controls");
+            row.append(element("p", "settings-note", key + "：" + value));
+            const details = [
+                `采用 ${uses} 次`,
+                `覆盖 ${days} 天`,
+                `涉及 ${sessions} 个会话`
+            ];
+            if (stableSince) details.push("稳定起始日 " + new Date(stableSince).toLocaleDateString("zh-CN"));
+            if (lastCorrection) details.push("最近纠正 " + new Date(lastCorrection).toLocaleDateString("zh-CN"));
+            row.append(element("p", "settings-note", details.join(" · ")));
+            savePermanent(memory, row, key, value, "accept-permanent");
+            row.append(button("忽略提案", () => void perform("/entry", "POST", {
+                kind: "dismiss-permanent", key, value
+            })));
+            section.append(row);
+        }
+        return section;
+    };
+
     const draw = (memory) => {
         const toggles = element("div", "settings-section");
         for (const [key, label] of [
@@ -5413,7 +5502,19 @@ function renderAiMemorySettings(panel) {
             persistent.append(element("br", ""));
         }
 
-        content.replaceChildren(toggles, persistent);
+        for (const [key, value] of Object.entries(memory.preferences || {})) {
+            if (fields.some(([fieldKey]) => fieldKey === key)) continue;
+            const row = element("div", "settings-note", key + "：" + value + " ");
+            row.append(button("清除", () => void perform("/preference", "PUT", { key, value: "" })));
+            persistent.append(row);
+        }
+
+        const temporary = element("section", "settings-section");
+        temporary.append(
+            element("h4", "", "暂时记忆"),
+            element("p", "settings-note", "只在当前会话使用。可在聊天或任务中说「记住」或「记下」，然后选择记忆期限。")
+        );
+        content.replaceChildren(toggles, temporary);
         for (const [kind, label, entries] of [
             ["short", "短期记忆", memory.shortTerm],
             ["candidate", "记忆垃圾堆", memory.candidates],
@@ -5426,7 +5527,7 @@ function renderAiMemorySettings(panel) {
             for (const [key, entry] of rows) {
                 const value = typeof entry === "string" ? entry : entry.value;
                 const row = element("div", "settings-note", key + "：" + value + " ");
-                if (entry.expiresAt) {
+                if (entry?.expiresAt) {
                     row.append(new Date(entry.expiresAt).toLocaleDateString("zh-CN") + " 到期 ");
                     row.append((kind === "candidate" ? "独立会话 " : "成功采用 ") + entry.evidenceCount + " 次 ");
                 }
@@ -5440,8 +5541,15 @@ function renderAiMemorySettings(panel) {
             }
             content.append(section);
         }
-        content.append(element("p", "settings-note",
-            "当前对话的暂时记忆在 AI 服务重启时清空。升级开启后，可说「以后资料分类：会议=会议」。"));
+        const system = element("section", "settings-section ai-memory-settings");
+        const summary = typeof memory.system === "string" ? memory.system : memory.system?.summary;
+        const version = memory.system?.version ?? memory.systemVersion;
+        system.append(
+            element("h4", "", "系统记忆（只读）"),
+            element("p", "settings-note", summary || "暂无系统记忆摘要")
+        );
+        if (version != null) system.append(element("p", "settings-note", "版本 " + version));
+        content.append(persistent, renderPermanent(memory), system);
     };
 
     api.aiMemory().then(draw).catch((error) => {

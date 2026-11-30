@@ -168,6 +168,7 @@
 | `docs/agents/testing/README.md` | AI 测试上下文、默认命令、证据要求和读取边界 |
 | `docs/agents/testing/records/YYYY-MM.md` | AI 按月维护的测试结果与未验证项 |
 | `docs/repo-map.md` | 仓库入口、职责、读取路由、忽略目录与验证命令索引 |
+| `ai/src/orderly_ai/prompts/系统记忆.md` | 随程序发布的只读 AI 共用提示词与记忆优先级 |
 | `Module/AGENTS.md` | 模块开发唯一技术规范与操作指南 |
 | `themes/README.md` | 主题包结构、可定制变量与交付检查 |
 | `scripts/context.ps1` | 只读、有界、仅限 Git 跟踪文件的上下文读取工具 |

@@ -95,14 +95,24 @@ public final class AiContracts {
             String goal,
             String conversationId,
             String clientRequestId,
-            boolean requireConfirmation
+            boolean requireConfirmation,
+            String memoryContextId
     ) {
         public TurnRequest(String goal, String conversationId, String clientRequestId) {
-            this(goal, conversationId, clientRequestId, false);
+            this(goal, conversationId, clientRequestId, false, null);
+        }
+
+        public TurnRequest(String goal, String conversationId, String clientRequestId, boolean requireConfirmation) {
+            this(goal, conversationId, clientRequestId, requireConfirmation, null);
         }
     }
 
-    public record ChatRequest(String message, String conversationId, String clientRequestId) {}
+    public record ChatRequest(String message, String conversationId, String clientRequestId,
+                              @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> temporaryPreferences) {
+        public ChatRequest(String message, String conversationId, String clientRequestId) {
+            this(message, conversationId, clientRequestId, Map.of());
+        }
+    }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record ChatResponse(String conversationId, String reply, String taskGoal) {}

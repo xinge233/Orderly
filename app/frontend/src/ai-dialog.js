@@ -14,6 +14,7 @@
  * 只负责界面状态、交互动画和结果呈现，失败时不得伪造计划或执行成功。
  */
 import { icon, normalizeAiIcon, paintAiIcon } from "./icons.js";
+import { memoryLevelLabels, memoryProposalRequest, permanentReplacement } from "./ai-memory.js";
 import {
     buildQueryPayloadView,
     EVENT_ORIGIN,
@@ -517,6 +518,9 @@ export function mountAiDialog({
     loadMemoryGreeting = async () => null,
     acknowledgeMemoryGreeting = async () => {},
     revokeMemoryGreeting = async () => {},
+    loadMemory = async () => ({}),
+    proposeMemory = async () => null,
+    confirmMemory = async () => { throw new Error("记忆确认接口未配置。"); },
     openMemorySettings = () => {},
     sendChat = async () => { throw new Error("AI 聊天接口未配置。"); },
     resetChat = async () => {},
@@ -568,6 +572,9 @@ export function mountAiDialog({
     }
 
     const timers = new Set();
+    const memoryCard = dock.querySelector("#ai-memory-confirmation");
+    const memoryContexts = new Map();
+    let memoryPending = false;
     const invocationCleanups = new Set();
     // mode 是唯一语义状态；composerOpen/panelOpen/popoverOpen 只描述可见面，updateSurfaces
     // 再派生 ARIA、inert 和禁用态。两个 generation 分别隔离回合响应与执行回调。
@@ -585,7 +592,6 @@ export function mountAiDialog({
         chatEnabled: false,
         conversationMode: "task",
         chatConversationId: "",
-        lastChatResponseAt: 0,
         chatTaskConversationId: "",
         chatTaskAwaitingReply: false,
         chatTurns: [],
@@ -1076,9 +1082,9 @@ export function mountAiDialog({
         nodes.launcher.inert = expanded;
         nodes.launcher.tabIndex = expanded ? -1 : 0;
         nodes.launcher.setAttribute("aria-expanded", String(expanded));
-        nodes.composerInput.disabled = busy || !configured;
+        nodes.composerInput.disabled = busy || memoryPending || !configured;
         nodes.inlineKey.disabled = busy || configured;
-        nodes.composerSend.disabled = busy;
+        nodes.composerSend.disabled = busy || memoryPending;
         nodes.composerInput.setAttribute("aria-busy", String(busy));
         nodes.inlineKey.setAttribute("aria-busy", String(busy));
         nodes.progress.setAttribute("aria-hidden", String(!dialog.popoverOpen));
@@ -2206,6 +2212,7 @@ export function mountAiDialog({
         dialog.execution = null;
         dialog.error = "";
         dialog.busy = false;
+        clearMemoryCard();
         clearLater(dialog.collapseTimer);
         clearLater(dialog.completionTimer);
         dialog.collapseTimer = null;
@@ -2242,23 +2249,40 @@ export function mountAiDialog({
         }
     }
 
-    let greetingLoaded = false;
+    let greetingRequest;
+    let greetingNotice;
+    let greetingAcknowledged = false;
 
-    async function showMemoryGreeting() {
+    async function showMemoryGreeting({ startup = false } = {}) {
         const target = dock.querySelector("#ai-memory-greeting");
-        if (!target || greetingLoaded) return;
-        greetingLoaded = true;
+        if (!target) return;
         try {
-            const greeting = await loadMemoryGreeting();
+            const greeting = await (greetingRequest ??= loadMemoryGreeting());
             const notice = greeting?.latest;
             if (!notice) return;
 
-            const pending = notice.kind === "proposal";
-            const temporary = notice.kind === "short";
+            const permanentProposal = notice.kind === "permanent-proposal";
+            const permanentSaved = notice.kind === "permanent";
+            const pending = notice.kind === "proposal" || permanentProposal;
+            const short = notice.kind === "short";
+            const title = {
+                "permanent-proposal": "永久记忆提案待确认",
+                permanent: "已保存永久记忆",
+                proposal: "长期记忆提案待确认",
+                long: "已保存长期记忆"
+            }[notice.kind] || "已记住";
+            if (startup && (permanentProposal || permanentSaved) && !dialog.composerOpen) {
+                onNotice(title + "。可在「AI 记忆」设置中查看。");
+            }
+            if ((dialog.composerOpen || (startup && (permanentProposal || permanentSaved))) && !greetingAcknowledged) {
+                greetingAcknowledged = true;
+                void acknowledgeMemoryGreeting(notice.id).catch(() => { greetingAcknowledged = false; });
+            }
+            if (greetingNotice === notice) return;
+            greetingNotice = notice;
             const summary = document.createElement("p");
-            summary.textContent = (pending ? "长期记忆提案待确认 · " : "已记住 · ")
-                + notice.key + "：" + notice.value;
-            if (temporary && notice.expiresAt) {
+            summary.textContent = title + " · " + notice.key + "：" + notice.value;
+            if (short && notice.expiresAt) {
                 summary.textContent += " · " + new Date(notice.expiresAt).toLocaleDateString("zh-CN") + " 到期";
             }
             if (greeting.count > 1) summary.textContent += " · 共 " + greeting.count + " 条更新";
@@ -2267,7 +2291,7 @@ export function mountAiDialog({
             review.type = "button";
             review.addEventListener("click", openMemorySettings);
             target.replaceChildren(summary, review);
-            if (temporary) {
+            if (short) {
                 const undo = elementText("button", "text-button", "撤销");
                 undo.type = "button";
                 undo.addEventListener("click", async () => {
@@ -2284,14 +2308,177 @@ export function mountAiDialog({
                 target.append(undo);
             }
             target.hidden = false;
-            if (dialog.composerOpen) await acknowledgeMemoryGreeting(notice.id);
+            updateExpandedGeometry();
         } catch {
-            // 本地记忆不可用时仍然可以打开对话。
+            greetingRequest = undefined;
         }
     }
 
+    function memoryContext(mode) {
+        if (!memoryContexts.has(mode)) {
+            memoryContexts.set(mode, {
+                scope: globalThis.crypto?.randomUUID?.()
+                    ?? Date.now().toString(36) + "-" + Math.random().toString(36).slice(2),
+                previousMessage: "",
+                lastActivity: performance.now()
+            });
+        }
+        return memoryContexts.get(mode);
+    }
+
+    function clearMemoryCard() {
+        memoryPending = false;
+        if (memoryCard) {
+            memoryCard.hidden = true;
+            memoryCard.replaceChildren();
+        }
+    }
+
+    function showMemoryConfirmation(proposal) {
+        const { id, key, value, level, previous, expiresAt, remaining, shortExpiresAt, previousByLevel } = proposal;
+        if (typeof id !== "string" || typeof key !== "string" || typeof value !== "string"
+            || !Object.hasOwn(memoryLevelLabels, level)) {
+            throw new Error("记忆提案响应格式非法。");
+        }
+        memoryPending = true;
+        memoryCard.hidden = false;
+        const controls = elementText("div", "ai-memory-controls", "");
+        const label = elementText("label", "", "保存为 ");
+        const levels = document.createElement("select");
+        for (const [name, text] of Object.entries(memoryLevelLabels)) levels.append(new Option(text, name));
+        levels.value = level;
+        label.append(levels);
+        const detail = elementText("p", "", "");
+        const replacementArea = elementText("div", "ai-memory-controls", "");
+        const status = elementText("p", "", "");
+        status.setAttribute("role", "status");
+        const save = elementText("button", "text-button", "确认记住");
+        const cancel = elementText("button", "text-button", "取消");
+        save.type = cancel.type = "button";
+        controls.append(label, replacementArea, save, cancel);
+        memoryCard.replaceChildren(elementText("strong", "", "确认记忆"),
+            elementText("p", "", key + "：" + value));
+        const previousRow = elementText("p", "", "");
+        memoryCard.append(previousRow, detail, controls, status);
+
+        let replacement = null;
+        let choiceRevision = 0;
+        const updateChoice = async () => {
+            const revision = ++choiceRevision;
+            replacement = null;
+            replacementArea.replaceChildren();
+            const original = previousByLevel?.[levels.value]
+                ?? (levels.value === level ? (typeof previous === "string" ? previous : previous?.value) : null);
+            previousRow.hidden = !original;
+            previousRow.textContent = original ? "原记忆：" + original : "";
+            const expiry = levels.value === "short" ? (shortExpiresAt || expiresAt) : null;
+            detail.textContent = expiry ? "预计到期时间 " + new Date(expiry).toLocaleString("zh-CN") : "";
+            status.textContent = "";
+            save.disabled = false;
+            updateExpandedGeometry();
+            if (levels.value !== "permanent") return;
+            if (Number.isInteger(remaining)) detail.textContent = "剩余永久槽位 " + remaining;
+            save.disabled = true;
+            try {
+                const memory = await loadMemory();
+                if (revision !== choiceRevision || !controls.isConnected) return;
+                replacement = permanentReplacement(memory, key, value);
+                if (replacement) replacementArea.append(replacement.field);
+                save.disabled = false;
+                updateExpandedGeometry();
+            } catch (error) {
+                if (revision !== choiceRevision || !controls.isConnected) return;
+                status.textContent = error?.message || "无法读取永久记忆。";
+                const retry = elementText("button", "text-button", "重新读取");
+                retry.type = "button";
+                retry.addEventListener("click", updateChoice);
+                replacementArea.append(retry);
+                updateExpandedGeometry();
+            }
+        };
+        levels.addEventListener("change", updateChoice);
+        cancel.addEventListener("click", () => {
+            clearMemoryCard();
+            updateSurfaces();
+            nodes.composerInput.focus();
+        });
+        save.addEventListener("click", async () => {
+            if (replacement && !replacement.select.reportValidity()) return;
+            const generation = ++dialog.requestGeneration;
+            const selectedLevel = levels.value;
+            dialog.busy = true;
+            const formControls = [...controls.querySelectorAll("button, select")];
+            formControls.forEach((control) => { control.disabled = true; });
+            status.textContent = "正在保存…";
+            updateSurfaces();
+            let saved = false;
+            try {
+                const result = await confirmMemory({
+                    id,
+                    level: selectedLevel,
+                    ...(replacement ? { replacementKey: replacement.select.value } : {})
+                });
+                if (generation !== dialog.requestGeneration) return;
+                if (!Object.hasOwn(memoryLevelLabels, result?.level)) {
+                    throw new Error("记忆确认响应格式非法。");
+                }
+                saved = true;
+                clearMemoryCard();
+                onNotice("已保存为" + memoryLevelLabels[result.level] + "。");
+            } catch (error) {
+                if (generation !== dialog.requestGeneration) return;
+                formControls.forEach((control) => { control.disabled = false; });
+                await updateChoice();
+                if (generation === dialog.requestGeneration) {
+                    status.textContent = error?.message || "记忆保存失败。";
+                }
+            } finally {
+                if (generation === dialog.requestGeneration) {
+                    dialog.busy = false;
+                    updateSurfaces();
+                    if (saved) nodes.composerInput.focus();
+                }
+            }
+        });
+        void updateChoice();
+        levels.focus();
+    }
+
+    async function interceptMemory(message, mode) {
+        const context = memoryContext(mode);
+        const payload = memoryProposalRequest(message, context.previousMessage, mode, context.scope);
+        if (!payload || !memoryCard) return false;
+        const generation = ++dialog.requestGeneration;
+        dialog.busy = true;
+        updateSurfaces();
+        try {
+            const proposal = await proposeMemory(payload);
+            if (generation !== dialog.requestGeneration) return true;
+            if (proposal == null) return false;
+            context.lastActivity = performance.now();
+            showMemoryConfirmation(proposal);
+            context.previousMessage = message;
+            nodes.composerInput.value = "";
+        } catch (error) {
+            if (generation === dialog.requestGeneration) {
+                clearMemoryCard();
+                onNotice(error?.message || "无法生成记忆提案。", { error: true });
+            }
+        } finally {
+            if (generation === dialog.requestGeneration) {
+                dialog.busy = false;
+                updateSurfaces();
+                if (!memoryPending) nodes.composerInput.focus();
+            }
+        }
+        return true;
+    }
+
     function expireChatContext() {
-        if (dialog.chatConversationId && performance.now() - dialog.lastChatResponseAt >= 600_000) {
+        const context = memoryContexts.get("chat");
+        const lastActivity = dialog.chatConversationId ? context?.lastResponseAt : context?.lastActivity;
+        if (lastActivity != null && performance.now() - lastActivity >= 600_000) {
+            memoryContexts.delete("chat");
             dialog.chatConversationId = "";
             dialog.chatTurns = [];
         }
@@ -2314,14 +2501,16 @@ export function mountAiDialog({
     }
 
     async function submitChatMessage(message) {
-        expireChatContext();
+        const context = memoryContext("chat");
         const generation = ++dialog.requestGeneration;
         dialog.busy = true;
         dialog.chatError = "";
         setState({ mode: "chatting", composerOpen: true, panelOpen: true });
         try {
+            context.previousMessage = message;
             const response = await sendChat({
                 message,
+                memoryContextId: context.scope,
                 conversationId: dialog.chatConversationId || null,
                 clientRequestId: globalThis.crypto?.randomUUID?.()
                     ?? "chat-" + Date.now() + "-" + Math.random().toString(36).slice(2)
@@ -2334,7 +2523,7 @@ export function mountAiDialog({
                 dialog.chatTurns = [];
             }
             dialog.chatConversationId = response.conversationId;
-            dialog.lastChatResponseAt = performance.now();
+            context.lastResponseAt = performance.now();
             dialog.chatTurns = [...dialog.chatTurns, {
                 message, reply: response.reply, taskGoal: response.taskGoal, submitted: false
             }].slice(-6);
@@ -2358,6 +2547,7 @@ export function mountAiDialog({
         try {
             if (dialog.chatConversationId) await resetChat(dialog.chatConversationId);
             if (generation !== dialog.requestGeneration) return;
+            memoryContexts.delete("chat");
             dialog.chatConversationId = "";
             dialog.chatTaskConversationId = "";
             dialog.chatTaskAwaitingReply = false;
@@ -2383,6 +2573,7 @@ export function mountAiDialog({
             return;
         }
         clearPlan();
+        memoryContexts.delete("task");
         dialog.conversationId = "";
         dialog.popoverOpen = false;
         const configured = dialog.settings.configured === true;
@@ -2514,7 +2705,7 @@ export function mountAiDialog({
     // 每个自然语言回合递增 requestGeneration；较慢的旧响应即使晚到也会被丢弃。
     // clientRequestId 交给宿主去重，避免网络重试造成重复写入。
     async function submitGoal(chatTaskGoal) {
-        if (dialog.busy) return;
+        if (dialog.busy || memoryPending) return;
         if (!dialog.settings.configured) {
             await connectTemporaryApi();
             return;
@@ -2526,7 +2717,11 @@ export function mountAiDialog({
             return;
         }
         const fromChat = dialog.conversationMode === "chat";
-        if (fromChat && chatTaskGoal === undefined && !dialog.chatTaskAwaitingReply) {
+        const chatting = fromChat && chatTaskGoal === undefined && !dialog.chatTaskAwaitingReply;
+        const memoryMode = chatting ? "chat" : "task";
+        if (chatting) expireChatContext();
+        if (chatTaskGoal === undefined && await interceptMemory(goal, memoryMode)) return;
+        if (chatting) {
             await submitChatMessage(goal);
             return;
         }
@@ -2557,8 +2752,11 @@ export function mountAiDialog({
                 return;
             }
             beginInvocationTracking();
+            const context = memoryContext("task");
+            if (chatTaskGoal === undefined) context.previousMessage = goal;
             const response = await interpretGoal({
                 goal,
+                memoryContextId: context.scope,
                 conversationId: (fromChat ? dialog.chatTaskConversationId : dialog.conversationId) || null,
                 ...(fromChat ? { requireConfirmation: true } : {}),
                 clientRequestId: globalThis.crypto?.randomUUID?.()
@@ -2916,6 +3114,13 @@ export function mountAiDialog({
 
     function reset() {
         clearPlan();
+        memoryContexts.clear();
+        dialog.conversationId = "";
+        dialog.chatConversationId = "";
+        dialog.chatTaskConversationId = "";
+        dialog.chatTaskAwaitingReply = false;
+        dialog.chatTurns = [];
+        dialog.chatError = "";
         dialog.popoverOpen = false;
         setState({
             mode: "collapsed",
@@ -3310,6 +3515,7 @@ export function mountAiDialog({
         composerOpen: false,
         panelOpen: false
     });
+    void showMemoryGreeting({ startup: true });
 
     return {
         setEnabled,
@@ -3317,6 +3523,7 @@ export function mountAiDialog({
         handleInvocationEvent,
         setChatEnabled(enabled) {
             dialog.chatEnabled = enabled === true;
+            if (!dialog.chatEnabled) memoryContexts.delete("chat");
             if (!dialog.chatEnabled && dialog.conversationMode === "chat") {
                 const chatId = dialog.chatConversationId;
                 dialog.chatConversationId = "";
@@ -3336,6 +3543,9 @@ export function mountAiDialog({
         setAiSettings(settings) {
             dialog.settings = normalizeSettings(settings);
             if (!dialog.settings.configured) {
+                clearPlan();
+                memoryContexts.clear();
+                dialog.conversationId = "";
                 dialog.chatConversationId = "";
                 dialog.chatTaskConversationId = "";
                 dialog.chatTaskAwaitingReply = false;

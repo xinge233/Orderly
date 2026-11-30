@@ -152,6 +152,7 @@ public class AiInterpretService {
                 if (replay != null && now.isBefore(replay.expiresAt())) {
                     if (!replay.goal().equals(goal)
                             || replay.requireConfirmation() != request.requireConfirmation()
+                            || !Objects.equals(replay.memoryContextId(), request.memoryContextId())
                             || !Objects.equals(
                                     replay.requestedConversationId(),
                                     requestedConversationId
@@ -171,7 +172,8 @@ public class AiInterpretService {
                         budget,
                         settings,
                         aiPlanEnabled,
-                        request.requireConfirmation()
+                        request.requireConfirmation(),
+                        request.memoryContextId()
                 );
                 replayedTurns.put(
                         replayKey,
@@ -179,6 +181,7 @@ public class AiInterpretService {
                                 goal,
                                 requestedConversationId,
                                 request.requireConfirmation(),
+                                request.memoryContextId(),
                                 response,
                                 Instant.now().plus(REPLAY_TTL)
                         )
@@ -205,11 +208,12 @@ public class AiInterpretService {
             AiServiceClient.TurnBudget budget,
             AiContracts.SettingsView settings,
             boolean aiPlanEnabled,
-            boolean requireConfirmation
+            boolean requireConfirmation,
+            String memoryContextId
     ) {
         List<AiContracts.ToolModule> modules = enabledToolModules();
         AiMemoryService.Snapshot memorySnapshot = memory == null
-                ? AiMemoryService.Snapshot.EMPTY : memory.snapshot(goal);
+                ? AiMemoryService.Snapshot.EMPTY : memory.snapshot(goal, memoryContextId);
         AiContracts.ServiceTurnRequest serviceRequest = new AiContracts.ServiceTurnRequest(
                 goal,
                 requestedConversationId,
@@ -367,8 +371,11 @@ public class AiInterpretService {
             String goal, AiMemoryService.Snapshot snapshot,
             List<AiContracts.QueryCall> queryCalls, AiContracts.TurnResponse response
     ) {
-        if (snapshot.shortRules().isEmpty() || !goal.strip().matches(
-                "按(?:我的)?(?:习惯|老规矩|偏好)[，, ]*(?:归档日程|导出日程|日程归档)[。！!]?")) return;
+        boolean byHabit = goal.strip().matches(
+                "按(?:我的)?(?:习惯|老规矩|偏好)[，, ]*(?:归档日程|导出日程|日程归档)[。！!]?");
+        boolean explicitChange = goal.matches("(?s).*(?:改成|改为|改用|改选|这次|本次).*");
+        if ((!byHabit && !explicitChange)
+                || (snapshot.shortRules().isEmpty() && snapshot.longRules().isEmpty())) return;
         if (response.plan() == null && (response.actions().isEmpty() || response.execution() != null)) return;
 
         List<AiActionService.ActionCall> calls = response.plan() == null
@@ -378,16 +385,24 @@ public class AiInterpretService {
                         .toList();
         var rules = new HashMap<String, AiMemoryService.RuleRef>();
         snapshot.shortRules().forEach((key, reference) -> {
-            if (appliesMemoryRule(key, reference.value(), queryCalls, response.queryResults(), calls)) {
+            if (byHabit && appliesMemoryRule(key, reference.value(), queryCalls, response.queryResults(), calls)) {
                 rules.put(key, reference);
             }
         });
-        if (rules.isEmpty()) return;
+        var longRules = new HashMap<String, String>();
+        var changes = new HashMap<String, String>();
+        snapshot.longRules().forEach((key, value) -> {
+            boolean matches = appliesMemoryRule(key, value, queryCalls, response.queryResults(), calls);
+            if (byHabit && matches) longRules.put(key, value);
+            if (explicitChange && !matches && relevantMemoryRule(key, value, queryCalls, calls)) changes.put(key, value);
+        });
+        if (rules.isEmpty() && longRules.isEmpty() && changes.isEmpty()) return;
         Instant now = Instant.now();
         pendingMemoryUses.values().removeIf(use -> !now.isBefore(use.expiresAt()));
         if (pendingMemoryUses.size() >= 256) return;
         String id = response.plan() == null ? response.requestId() : response.plan().planId();
-        pendingMemoryUses.put(id, new PendingMemoryUse(calls, Map.copyOf(rules), now.plus(Duration.ofMinutes(30))));
+        pendingMemoryUses.put(id, new PendingMemoryUse(calls, Map.copyOf(rules), Map.copyOf(longRules),
+                Map.copyOf(changes), response.conversationId(), now.plus(Duration.ofMinutes(30))));
     }
 
     private boolean appliesMemoryRule(
@@ -397,7 +412,7 @@ public class AiInterpretService {
         var noteWrites = calls.stream().filter(call -> call.arguments().get("path") instanceof String path
                 && path.toLowerCase(Locale.ROOT).endsWith(".md")
                 && call.arguments().get("content") instanceof String).toList();
-        return switch (key) {
+        return switch (memoryKind(key)) {
             case "同名文件" -> !noteWrites.isEmpty() && noteWrites.stream().allMatch(call ->
                     !Boolean.TRUE.equals(call.arguments().get("overwrite")));
             case "总笔记目录" -> !noteWrites.isEmpty() && noteWrites.stream().allMatch(call ->
@@ -426,6 +441,25 @@ public class AiInterpretService {
         };
     }
 
+    private String memoryKind(String key) {
+        return key.startsWith("资料分类:") ? "资料分类" : key;
+    }
+
+    private boolean relevantMemoryRule(String key, String value, List<AiContracts.QueryCall> queries,
+                                       List<AiActionService.ActionCall> calls) {
+        return switch (memoryKind(key)) {
+            case "日程范围" -> queries.stream().anyMatch(query ->
+                    query.arguments().containsKey("from") && query.arguments().containsKey("to"));
+            case "总笔记目录", "同名文件" -> calls.stream().anyMatch(call ->
+                    call.arguments().get("path") instanceof String path && path.toLowerCase(Locale.ROOT).endsWith(".md")
+                            && call.arguments().containsKey("content"));
+            case "资料分类" -> calls.stream().anyMatch(call -> call.arguments().containsKey("startAt")
+                    && call.arguments().containsKey("category") && call.arguments().get("title") instanceof String title
+                    && title.contains(value.split("=", 2)[0]));
+            default -> false;
+        };
+    }
+
     private boolean matchesArchiveDays(String value, Map<String, Object> arguments) {
         try {
             LocalDate from = OffsetDateTime.parse(String.valueOf(arguments.get("from"))).toLocalDate();
@@ -441,7 +475,9 @@ public class AiInterpretService {
         PendingMemoryUse use = pendingMemoryUses.get(id);
         if (use == null || !Instant.now().isBefore(use.expiresAt())
                 || (confirmed != null && !use.calls().equals(confirmed))) return;
-        if (pendingMemoryUses.remove(id, use)) memory.used(use.rules(), record.executionId());
+        if (pendingMemoryUses.remove(id, use)) {
+            memory.used(use.rules(), use.longRules(), use.changes(), record.executionId(), use.session());
+        }
     }
 
     public void undoMemoryUse(ExecutionRecord record) {
@@ -451,7 +487,8 @@ public class AiInterpretService {
     }
 
     private record PendingMemoryUse(List<AiActionService.ActionCall> calls,
-                                    Map<String, AiMemoryService.RuleRef> rules, Instant expiresAt) {}
+                                    Map<String, AiMemoryService.RuleRef> rules, Map<String, String> longRules,
+                                    Map<String, String> changes, String session, Instant expiresAt) {}
 
     /** 校验并转换 Python 的澄清问题，不执行任何业务动作。 */
     private AiContracts.TurnResponse questionResponse(
@@ -1027,6 +1064,7 @@ public class AiInterpretService {
             String goal,
             String requestedConversationId,
             boolean requireConfirmation,
+            String memoryContextId,
             AiContracts.TurnResponse response,
             Instant expiresAt
     ) {
