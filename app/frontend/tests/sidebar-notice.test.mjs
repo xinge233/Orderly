@@ -101,3 +101,14 @@ test("framework exposes runtime notice capability and top-level layer", async ()
     assert.match(controller, /pointerenter", pause/);
     assert.match(controller, /focusin", focusIn/);
 });
+
+test("collapsed desktop sidebar keeps notices inside the 72px rail anchor", async () => {
+    const controller = await readFile(new URL("../src/sidebar-notice.js", import.meta.url), "utf8");
+
+    assert.match(controller, /new MutationObserver\(schedulePosition\)/);
+    assert.match(controller, /attributeFilter: \["class"\]/);
+    assert.match(controller, /!sidebar\.classList\.contains\("is-expanded"\)/);
+    assert.match(controller, /getPropertyValue\("--sidebar-width"\)/);
+    assert.match(controller, /Math\.min\(anchorRect\.right, fallback\.left \+ railWidth\)/);
+    assert.match(controller, /sidebarObserver\.disconnect\(\)/);
+});
