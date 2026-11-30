@@ -135,14 +135,18 @@
     padding: var(--space-5) var(--space-4) 0;
 }
 
+.module-codegen-ui-shell.is-module-workspace-shell {
+    container: module-codegen / inline-size;
+}
+
 .module-codegen-ui-layout.is-module-workspace {
-    grid-template-columns: minmax(19rem, 0.72fr) minmax(0, 2fr) minmax(18rem, 0.78fr);
-    grid-template-rows: minmax(0, 1fr) minmax(10rem, 0.42fr);
+    grid-template-columns: minmax(14rem, 1fr) minmax(0, 2.25fr) minmax(16rem, 1.25fr);
+    grid-template-rows: minmax(16rem, 1fr) auto;
     grid-template-areas:
-        "left preview history"
-        "prompt prompt history";
-    gap: var(--space-4) 0;
-    padding-top: var(--space-5);
+        "left preview side"
+        "left prompt side";
+    gap: var(--space-4);
+    padding: var(--space-4);
 }
 
 .module-codegen-ui-module-left {
@@ -150,27 +154,68 @@
     z-index: 4;
     display: grid;
     grid-area: left;
-    grid-template-rows: auto minmax(0, 1fr);
-    gap: var(--space-4);
-    min-width: 0;
-    min-height: 0;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    gap: var(--space-3);
 }
 
 .module-codegen-ui-layout.is-module-workspace > .module-codegen-ui-preview-panel {
     grid-area: preview;
-    border-inline: 1px solid var(--color-line);
-    padding-inline: var(--space-5);
-}
-
-.module-codegen-ui-layout.is-module-workspace > .module-codegen-ui-revision-panel {
-    grid-area: history;
-    padding-left: var(--space-5);
 }
 
 .module-codegen-ui-layout.is-module-workspace > .module-codegen-ui-module-prompt-panel {
     grid-area: prompt;
-    border-inline: 1px solid var(--color-line);
-    padding-inline: var(--space-5);
+}
+
+.module-codegen-ui-module-side {
+    display: flex;
+    grid-area: side;
+    flex-direction: column;
+    gap: var(--space-3);
+}
+
+.module-codegen-ui-module-timeline {
+    min-height: 0;
+    overflow-y: auto;
+}
+
+.module-codegen-ui-module-timeline .module-codegen-ui-motion-progress-step {
+    padding-block: var(--space-2);
+    border-bottom: 1px solid var(--color-line);
+}
+
+.module-codegen-ui-module-heading {
+    margin: 0;
+    font-size: 1rem;
+}
+
+.module-codegen-ui-module-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+}
+
+.module-codegen-ui-module-toolbar [aria-pressed="true"] {
+    border-color: var(--color-accent);
+    color: var(--color-accent);
+}
+
+.module-codegen-ui-interface-panel .module-codegen-ui-interface-search {
+    box-sizing: border-box;
+    margin-block: var(--space-2);
+    padding: var(--space-2);
+}
+
+.module-codegen-ui-interface-list .module-codegen-ui-interface-row {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+}
+
+.module-codegen-ui-interface-kind {
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface-muted);
+    color: var(--color-text-soft);
+    font-size: 0.72rem;
 }
 
 .module-codegen-ui-composer,
@@ -463,39 +508,35 @@
 
 .module-codegen-ui-module-prompt-body {
     display: grid;
-    min-height: 0;
-    grid-template-columns: minmax(0, 1fr) minmax(18rem, 0.38fr);
     gap: var(--space-3);
-    padding: var(--space-3) 0 0;
+    padding-top: var(--space-3);
 }
 
-.module-codegen-ui-module-prompt-body > .module-codegen-ui-prompt {
-    min-height: 0;
-}
-
-.module-codegen-ui-module-prompt-panel .module-codegen-ui-textarea {
-    height: 100%;
-    min-height: 6rem;
-    max-height: 8.5rem;
-}
-
-.module-codegen-ui-module-prompt-controls {
-    display: flex;
-    flex-direction: column;
-    justify-content: flex-end;
-    gap: var(--space-2);
-    min-width: 0;
-}
-
-.module-codegen-ui-module-prompt-controls > * {
-    min-width: 0;
-}
-
-.module-codegen-ui-module-prompt-controls .module-codegen-ui-composer-foot {
+.module-codegen-ui-module-input {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    margin-top: 0;
-    align-items: flex-end;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: var(--space-2);
+    align-items: end;
+    padding: var(--space-2);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-md);
+    background: var(--color-surface-raised);
+}
+
+.module-codegen-ui-module-input .module-codegen-ui-textarea {
+    box-sizing: border-box;
+    min-width: 0;
+    min-height: 5rem;
+}
+
+.module-codegen-ui-module-metric {
+    margin: 0;
+    color: var(--color-text-soft);
+    font-size: 0.8rem;
+}
+
+.module-codegen-ui-module-prompt-body > .module-codegen-ui-module-metric {
+    text-align: center;
 }
 
 .module-codegen-ui-textarea,
@@ -2248,51 +2289,6 @@
         grid-template-columns: minmax(0, 1fr);
     }
 
-    .module-codegen-ui-layout.is-module-workspace {
-        grid-template-columns: minmax(0, 1fr);
-        grid-template-rows: auto;
-        grid-template-areas:
-            "left"
-            "preview"
-            "prompt"
-            "history";
-        gap: var(--space-5);
-        padding-top: var(--space-4);
-    }
-
-    .module-codegen-ui-layout.is-module-workspace > .module-codegen-ui-preview-panel,
-    .module-codegen-ui-layout.is-module-workspace > .module-codegen-ui-module-prompt-panel,
-    .module-codegen-ui-layout.is-module-workspace > .module-codegen-ui-revision-panel {
-        border: 0;
-        padding-inline: 0;
-        padding-left: 0;
-    }
-
-    .module-codegen-ui-module-left {
-        grid-template-rows: auto minmax(16rem, 26rem);
-        gap: var(--space-3);
-    }
-
-    .module-codegen-ui-interface-panel {
-        max-height: 26rem;
-    }
-
-    .module-codegen-ui-preview-panel-body {
-        min-height: 18rem;
-    }
-
-    .module-codegen-ui-module-prompt-body {
-        grid-template-columns: minmax(0, 1fr);
-    }
-
-    .module-codegen-ui-module-prompt-panel .module-codegen-ui-textarea {
-        max-height: none;
-    }
-
-    .module-codegen-ui-layout.is-module-workspace > .module-codegen-ui-revision-panel {
-        min-height: 18rem;
-    }
-
     .module-codegen-ui-side {
         grid-template-rows: auto auto auto;
         gap: var(--space-5);
@@ -2665,5 +2661,61 @@
     .module-codegen-ui-annotation-toolbar {
         position: static;
         margin: var(--space-2);
+    }
+}
+
+.module-codegen-ui-layout.is-module-workspace > :is(
+    .module-codegen-ui-module-left,
+    .module-codegen-ui-preview-panel,
+    .module-codegen-ui-module-prompt-panel,
+    .module-codegen-ui-module-side
+) {
+    min-width: 0;
+    min-height: 0;
+    padding: var(--space-3);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+}
+
+@container module-codegen (max-width: 60rem) {
+    .module-codegen-ui-layout.is-module-workspace {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto;
+        grid-template-areas:
+            "left"
+            "preview"
+            "prompt"
+            "side";
+        align-content: start;
+        overflow-y: auto;
+    }
+
+    .module-codegen-ui-module-left {
+        grid-template-rows: auto auto minmax(0, 1fr);
+    }
+
+    .module-codegen-ui-interface-panel,
+    .module-codegen-ui-module-side > .module-codegen-ui-revision-panel {
+        max-height: 26rem;
+    }
+
+    .module-codegen-ui-preview-panel-body {
+        min-height: 15rem;
+    }
+}
+
+@container module-codegen (max-width: 32rem) {
+    .module-codegen-ui-module-input {
+        grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .module-codegen-ui-module-input .module-codegen-ui-textarea {
+        grid-column: 1 / -1;
+        grid-row: 1;
+    }
+
+    .module-codegen-ui-module-input > .is-primary {
+        justify-self: end;
     }
 }

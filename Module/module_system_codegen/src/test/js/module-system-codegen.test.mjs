@@ -212,11 +212,11 @@ test("system service delegates generation to the protected host API", async () =
     );
     assert.match(
         style,
-        /\.module-codegen-ui-layout\.is-module-workspace\s*\{[^}]*grid-template-areas:\s*"left preview history"\s*"prompt prompt history"/s
+        /\.module-codegen-ui-layout\.is-module-workspace\s*\{[^}]*grid-template-areas:\s*"left preview side"\s*"left prompt side"/s
     );
     assert.match(
         style,
-        /\.module-codegen-ui-layout\.is-module-workspace > \.module-codegen-ui-preview-panel\s*\{[^}]*border-inline:\s*1px solid var\(--color-line\)/s
+        /@container module-codegen \(max-width: 60rem\)\s*\{[^}]*grid-template-areas:\s*"left"\s*"preview"\s*"prompt"\s*"side"/s
     );
     assert.match(
         style,

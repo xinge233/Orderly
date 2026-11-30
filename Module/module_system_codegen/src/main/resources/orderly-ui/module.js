@@ -74,6 +74,7 @@ export function interfaceRows(module) {
             id: text(item.id),
             title: text(item.title, text(item.id)),
             risk: text(item.risk, "UNKNOWN"),
+            description: text(item.description),
             detail: `${listOf(item.parameters).length} 参数`
         })),
         ...listOf(module?.queries).map((item) => ({
@@ -81,6 +82,7 @@ export function interfaceRows(module) {
             id: text(item.id),
             title: text(item.title, text(item.id)),
             risk: "READ_ONLY",
+            description: text(item.description),
             detail: `${listOf(item.parameters).length} 参数`
         })),
         ...listOf(module?.plannerRules).map((item) => ({
@@ -432,7 +434,10 @@ export default async function mount(root, context) {
         sessionLoading: false,
         sessionRequestId: 0,
         generation: latestGeneration,
-        moduleProgressExpanded: false,
+        moduleProgressExpanded: true,
+        moduleSideView: "progress",
+        interfaceSearch: "",
+        interfaceKind: "",
         busy: Boolean(latestGeneration && !latestGeneration.finishedAt),
         modelConfigured: false,
         moduleTargetExpanded: false,
@@ -916,6 +921,7 @@ export default async function mount(root, context) {
             setStatus("请先输入生成需求。");
             return;
         }
+        if (kind === "module") state.moduleSideView = "progress";
         state.status = "正在检查模型配置…";
         render();
         try {
@@ -1213,6 +1219,9 @@ export default async function mount(root, context) {
             item.addEventListener("click", () => {
                 if (state.generation?.mode === "module") latestGeneration = state.generation = null;
                 state.moduleTarget = id;
+                state.interfaceSearch = "";
+                state.interfaceKind = "";
+                state.moduleSideView = "progress";
                 state.moduleTargetExpanded = false;
                 state.session = null;
                 state.status = "";
@@ -1237,17 +1246,6 @@ export default async function mount(root, context) {
         return wrapper;
     }
 
-    function buildPrompt(label, value, placeholder, onInput) {
-        const field = make("label", "module-codegen-ui-field module-codegen-ui-prompt");
-        field.append(make("span", "module-codegen-ui-label", label));
-        const input = make("textarea", "module-codegen-ui-textarea");
-        input.value = value;
-        input.placeholder = placeholder;
-        input.addEventListener("input", () => onInput(input.value));
-        field.append(input);
-        return field;
-    }
-
     function buildModuleTargetPanel() {
         const panel = make("section", "module-codegen-ui-target-panel");
         const head = make("header", "module-codegen-ui-panel-head");
@@ -1264,7 +1262,7 @@ export default async function mount(root, context) {
             state.moduleTargetExpanded = !state.moduleTargetExpanded;
             render();
         });
-        head.append(make("strong", "", "修改对象"), trigger);
+        head.append(make("strong", "", "当前模块"), trigger);
         panel.append(head);
         if (state.moduleTargetExpanded) {
             const body = make("div", "module-codegen-ui-target-panel-body");
@@ -1284,7 +1282,7 @@ export default async function mount(root, context) {
         const panel = make("section", "module-codegen-ui-interface-panel");
         const head = make("header", "module-codegen-ui-panel-head");
         head.append(
-            make("strong", "", "全部接口"),
+            make("strong", "", "接口列表"),
             make(
                 "span",
                 "",
@@ -1293,30 +1291,62 @@ export default async function mount(root, context) {
                     : module ? `${rows.length} 项声明` : "等待模块契约"
             )
         );
-        panel.append(head);
-
+        const search = make("input", "module-codegen-ui-input module-codegen-ui-interface-search");
+        search.type = "search";
+        search.value = state.interfaceSearch;
+        search.placeholder = "搜索接口名称或描述";
+        search.setAttribute("aria-label", search.placeholder);
+        const filters = make("div", "module-codegen-ui-module-toolbar");
         const list = make("div", "module-codegen-ui-interface-list");
-        if (!module && !candidate) {
-            list.append(make(
-                "p",
-                "module-codegen-ui-empty",
-                "新建模块尚未声明接口。生成候选后会在这里展示完整接口。"
-            ));
-        } else if (!rows.length) {
-            list.append(make("p", "module-codegen-ui-empty", "该模块当前没有声明接口。"));
-        } else {
-            rows.forEach((row) => {
+
+        function updateList() {
+            const keyword = state.interfaceSearch.trim().toLowerCase();
+            const matching = rows.filter((row) =>
+                (!state.interfaceKind || row.kind === state.interfaceKind)
+                && [row.id, row.title, row.description, row.detail].some((value) =>
+                    value?.toLowerCase().includes(keyword)));
+            list.replaceChildren();
+            if (!matching.length) {
+                const message = rows.length ? "没有符合条件的接口。"
+                    : module || candidate ? "该模块当前没有声明接口。"
+                        : "生成候选后可查看新模块的接口声明。";
+                list.append(make("p", "module-codegen-ui-empty", message));
+            }
+            matching.forEach((row) => {
                 const item = make("div", "module-codegen-ui-interface-row");
+                const kind = make("span", "module-codegen-ui-interface-kind", row.kind);
                 const copy = make("div", "module-codegen-ui-interface-copy");
                 copy.append(
                     make("strong", "", row.id),
-                    make("span", "", `${row.kind} · ${row.title} · ${row.detail}`)
+                    make("span", "", row.title),
+                    make("span", "", [row.description, row.risk, row.detail].filter(Boolean).join(" · "))
                 );
-                item.append(copy);
+                item.append(kind, copy);
                 list.append(item);
             });
         }
-        panel.append(list);
+
+        search.addEventListener("input", () => {
+            state.interfaceSearch = search.value;
+            updateList();
+        });
+        for (const [kind, label] of [["", "全部"], ["Query", "查询"], ["Action", "操作"], ["Plan", "规则"]]) {
+            const count = kind ? rows.filter((row) => row.kind === kind).length : rows.length;
+            const filter = make("button", "module-codegen-ui-button is-small", `${label} (${count})`);
+            filter.type = "button";
+            filter.dataset.kind = kind;
+            filter.setAttribute("aria-pressed", String(state.interfaceKind === kind));
+            filter.addEventListener("click", () => {
+                state.interfaceKind = kind;
+                for (const control of filters.children) {
+                    control.setAttribute("aria-pressed", String(control.dataset.kind === kind));
+                }
+                updateList();
+            });
+            filters.append(filter);
+        }
+        updateList();
+        panel.append(head, search, filters, list);
         return panel;
     }
 
@@ -1524,48 +1554,71 @@ export default async function mount(root, context) {
         );
 
         const body = make("div", "module-codegen-ui-module-prompt-body");
-        body.append(buildPrompt(
-            "需求描述",
-            state.modulePrompt,
-            "描述模块功能、接口、风险确认和界面要求",
-            (value) => { state.modulePrompt = value; }
-        ));
-
-        const controls = make("div", "module-codegen-ui-module-prompt-controls");
-        const actions = make("footer", "module-codegen-ui-composer-foot");
-        const note = make("span", "module-codegen-ui-note");
-        note.append(
-            icon("shield", 15),
-            make("span", "", "模块专属 AI 代码将保存在目标模块目录。")
-        );
-        const generateButton = button(
-            "生成候选",
-            "spark",
-            "module-codegen-ui-button is-primary"
-        );
-        generateButton.disabled = state.busy;
-        generateButton.title = "调用模块专属 Python AI 生成候选文件与构建步骤";
-        generateButton.addEventListener("click", () => generate("module"));
-        actions.append(note, generateButton);
-        controls.append(actions);
-        if (state.generation?.mode === "module") {
-            controls.append(buildGenerationProgressPanel("module"));
+        const options = make("div", "module-codegen-ui-module-toolbar");
+        for (const label of ["模型选择", "思考强度"]) {
+            const placeholder = make("button", "module-codegen-ui-button is-small", `${label} · 未实现`);
+            placeholder.type = "button";
+            placeholder.disabled = true;
+            options.append(placeholder);
         }
-        body.append(controls);
+
+        const composer = make("div", "module-codegen-ui-module-input");
+        const attachment = make("button", "module-codegen-ui-button is-small", "附件 · 未实现");
+        attachment.type = "button";
+        attachment.disabled = true;
+        const prompt = make("textarea", "module-codegen-ui-textarea");
+        prompt.setAttribute("aria-label", "需求描述");
+        prompt.value = state.modulePrompt;
+        prompt.placeholder = "描述模块功能、接口、风险确认和界面要求";
+        prompt.addEventListener("input", () => { state.modulePrompt = prompt.value; });
+        const generateButton = button("生成候选", "spark", "module-codegen-ui-button is-primary");
+        generateButton.disabled = state.busy;
+        generateButton.addEventListener("click", () => generate("module"));
+        composer.append(attachment, prompt, generateButton);
+        body.append(options, composer, make("p", "module-codegen-ui-module-metric", "Token 速率 · 未实现"));
         panel.append(head, body);
         return panel;
     }
 
+    function buildModuleSidePanel() {
+        const side = make("section", "module-codegen-ui-module-side");
+        const views = make("div", "module-codegen-ui-module-toolbar");
+        views.setAttribute("role", "group");
+        views.setAttribute("aria-label", "生成记录视图");
+        for (const [view, title] of [["progress", "生成进度"], ["versions", "版本与步骤"]]) {
+            const control = make("button", "module-codegen-ui-button is-small", title);
+            control.type = "button";
+            control.setAttribute("aria-pressed", String(state.moduleSideView === view));
+            control.addEventListener("click", () => {
+                state.moduleSideView = view;
+                const updated = buildModuleSidePanel();
+                side.replaceWith(updated);
+                updated.querySelector('[aria-pressed="true"]').focus();
+            });
+            views.append(control);
+        }
+        side.append(views);
+        if (state.moduleSideView === "versions") {
+            side.append(buildRevisionPanel());
+        } else {
+            const timeline = make("div", "module-codegen-ui-module-timeline");
+            timeline.append(make("p", "module-codegen-ui-module-metric", "AI 进度报告 · 未实现"));
+            if (state.generation?.mode === "module" || state.session) {
+                timeline.append(buildGenerationProgressPanel("module"));
+            } else {
+                timeline.append(make("p", "module-codegen-ui-empty", "提交生成需求后，这里会显示生成阶段和已用时。"));
+            }
+            side.append(timeline);
+        }
+        return side;
+    }
+
     function buildModuleWorkspace() {
         const workspace = make("div", "module-codegen-ui-layout is-module-workspace");
-        const left = make("div", "module-codegen-ui-module-left");
-        left.append(buildModuleTargetPanel(), buildInterfacePanel());
-        workspace.append(
-            left,
-            buildModulePreviewPanel(),
-            buildRevisionPanel(),
-            buildModulePromptPanel()
-        );
+        const left = make("section", "module-codegen-ui-module-left");
+        left.append(make("h2", "module-codegen-ui-module-heading", "模块信息"),
+            buildModuleTargetPanel(), buildInterfacePanel());
+        workspace.append(left, buildModulePreviewPanel(), buildModulePromptPanel(), buildModuleSidePanel());
         return workspace;
     }
 
@@ -2919,6 +2972,7 @@ export default async function mount(root, context) {
 
     function render() {
         const shell = make("section", "module-codegen-ui-shell");
+        if (state.mode === "module") shell.classList.add("is-module-workspace-shell");
         const header = make(
             "header",
             `module-codegen-ui-header${state.mode === "motion" ? " is-motion" : ""}`
