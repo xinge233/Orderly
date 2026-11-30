@@ -1,19 +1,17 @@
 /**
  * 日历工作区视图。
  *
- * 职责：展示模块自有日程、日历待办和自定义空间，并把用户明确发起的变更交给宿主执行。
- * 依赖：orderly-ui/module.json 提供显示与轮播设置；
+ * 职责：展示模块自有日程和日历待办，并把用户明确发起的变更交给宿主执行。
+ * 依赖：orderly-ui/module.json 提供显示设置；
  * 查询依赖 calendar.list、calendar.todo.list、calendar.space.list；
  * 宿主 mount context 提供 settings、element、icon、query、executeAction、moduleDataUrl、toast 等能力。
  * 隔离：查询或动作失败只降级当前日历视图；订阅宿主终态事件合并刷新，视图移除时停止
  * 定时器、取消订阅并断开生命周期观察器。
- * 天气缓存和顶部文本仅是当前视图的本地辅助 UI 状态，不写入模块业务集合。
+ * 天气缓存仅是当前视图的本地辅助 UI 状态，不写入模块业务集合。
  */
 
 const WEATHER_CACHE_KEY = "orderly.calendar.weather.v1";
-const FOCUS_TITLE_KEY = "orderly.calendar.focus-title.v1";
 const WEATHER_TTL = 15 * 60 * 1000;
-const MANUAL_SPACE_PAUSE = 60 * 1000;
 const CALENDAR_EVENT_REFRESH_DELAY = 180;
 const CLOCK_BOUNDARY_OFFSET = 4;
 
@@ -90,8 +88,6 @@ export default async function mount(root, context) {
     const settings = context.settings ?? {};
     const hourFormat = settings.hourFormat === "12" ? "12" : "24";
     const showEndTime = settings.showEndTime !== false;
-    const rotationEnabled = settings.spaceRotationEnabled !== false;
-    const rotationSeconds = clamp(Number(settings.spaceRotationSeconds) || 15, 5, 120);
     const configuredReminderMinutes = Number(settings.defaultReminderMinutes);
     const defaultReminderMinutes = Number.isFinite(configuredReminderMinutes)
         ? clamp(configuredReminderMinutes, 0, 10_080)
@@ -100,11 +96,8 @@ export default async function mount(root, context) {
     const state = {
         events: [],
         todos: [],
-        spaces: [],
-        activeSpace: 0,
         selectedDate: new Date(),
-        weather: readWeatherCache(),
-        manualSpacePauseUntil: 0
+        weather: readWeatherCache()
     };
     let dataRefreshTimer = null;
     let dataRefreshInFlight = null;
@@ -114,16 +107,13 @@ export default async function mount(root, context) {
     let clockTimer = null;
     let clockVisibilityHandler = null;
 
-    const workspace = make("section", "calendar-workspace");
-    const hero = make("div", "calendar-hero");
+    const workspace = make("section", "calendar-workspace calendar-concept");
+    const rail = make("div", "calendar-concept-rail");
     const miniCalendar = make("section", "calendar-mini");
-    const focus = make("section", "calendar-focus");
-    const grid = make("div", "calendar-grid");
     const todoPanel = make("section", "calendar-panel calendar-todo-panel");
     const schedulePanel = make("section", "calendar-panel calendar-schedule-panel");
-    hero.append(miniCalendar, focus);
-    grid.append(todoPanel, schedulePanel);
-    workspace.append(hero, grid);
+    rail.append(miniCalendar, todoPanel);
+    workspace.append(rail, schedulePanel);
     root.replaceChildren(workspace);
 
     const calendarTitle = make("strong", "calendar-mini-title");
@@ -135,10 +125,7 @@ export default async function mount(root, context) {
     calendarHead.append(previousMonth, calendarTitle, nextMonth);
     miniCalendar.append(calendarHead, calendarGrid);
 
-    const clockBlock = make("div", "calendar-clock-block");
     const clock = make("div", "calendar-clock");
-    const todayLine = make("div", "calendar-today");
-    const dateLine = make("div", "calendar-date-line");
     const weatherLine = make("div", "calendar-weather");
     const weatherText = make("span", "calendar-weather-text", "正在读取天气…");
     const weatherForm = make("form", "calendar-weather-form");
@@ -150,34 +137,6 @@ export default async function mount(root, context) {
     weatherSubmit.type = "submit";
     weatherForm.append(weatherInput, weatherSubmit);
     weatherLine.append(weatherText, weatherForm);
-    clockBlock.append(clock, todayLine);
-    dateLine.append(clockBlock, weatherLine);
-
-    const focusTitle = make("input", "calendar-focus-title");
-    focusTitle.type = "text";
-    focusTitle.value = readStoredValue(FOCUS_TITLE_KEY);
-    focusTitle.placeholder = "Attention Is All You Need";
-    focusTitle.setAttribute("aria-label", "顶部文本");
-    focusTitle.addEventListener("input", () => {
-        writeStoredValue(FOCUS_TITLE_KEY, focusTitle.value);
-    });
-
-    // 空间导航按钮都有可见文字或 aria-label；图片和视频也提供替代文本，图标不是唯一可访问名称。
-    const spacePanel = make("section", "calendar-space");
-    const spaceHead = make("header", "calendar-space-head");
-    const spaceTitle = make("div", "calendar-space-title", "自定义空间");
-    const spaceActions = make("div", "calendar-space-actions");
-    const addSpaceButton = iconButton(context, "modules", "创建空间", "");
-    const deleteSpaceButton = iconButton(context, "trash", "删除当前空间", "");
-    const previousSpace = iconButton(context, "arrow", "上一个空间", "calendar-space-prev");
-    previousSpace.querySelector("svg")?.setAttribute("transform", "rotate(180)");
-    const nextSpace = iconButton(context, "arrow", "下一个空间", "calendar-space-next");
-    spaceActions.append(previousSpace, nextSpace, addSpaceButton, deleteSpaceButton);
-    const spaceBody = make("div", "calendar-space-body");
-    const spaceMeta = make("div", "calendar-space-meta");
-    spaceHead.append(spaceTitle, spaceActions);
-    spacePanel.append(spaceHead, spaceBody, spaceMeta);
-    focus.append(dateLine, focusTitle, spacePanel);
 
     const todoHead = make("header", "calendar-panel-head");
     const todoTitle = make("h2", "calendar-panel-title", "待办事项");
@@ -188,25 +147,26 @@ export default async function mount(root, context) {
     const todoList = make("div", "calendar-list");
     todoPanel.append(todoHead, todoList);
 
+    const now = make("div", "calendar-concept-now");
+    now.append(clock, weatherLine);
     const scheduleHead = make("header", "calendar-panel-head");
-    const scheduleTitle = make("h2", "calendar-panel-title", "日程表");
+    const scheduleTitle = make("h1", "calendar-panel-title");
     const addEventButton = iconButton(context, "calendar", "新增日程", "");
-    scheduleHead.append(scheduleTitle, addEventButton);
+    scheduleHead.append(scheduleTitle, addEventButton, now);
     const dateStrip = make("div", "calendar-date-strip");
     const agenda = make("div", "calendar-list calendar-agenda");
-    schedulePanel.append(scheduleHead, dateStrip, agenda);
+    const agendaHead = make("header", "calendar-concept-agenda-head");
+    const agendaTitle = make("h2", "", "日程表");
+    const agendaStatus = make("small");
+    agendaHead.append(agendaTitle, agendaStatus);
+    schedulePanel.append(scheduleHead, dateStrip, agendaHead, agenda);
 
-    const spaceDialog = createSpaceDialog();
     const todoDialog = createTodoDialog();
     const eventDialog = createEventDialog();
-    workspace.append(spaceDialog.dialog, todoDialog.dialog, eventDialog.dialog);
+    workspace.append(todoDialog.dialog, eventDialog.dialog);
 
     previousMonth.addEventListener("click", () => changeMonth(-1));
     nextMonth.addEventListener("click", () => changeMonth(1));
-    previousSpace.addEventListener("click", () => rotateSpace(-1, true));
-    nextSpace.addEventListener("click", () => rotateSpace(1, true));
-    addSpaceButton.addEventListener("click", () => openSpaceDialog());
-    deleteSpaceButton.addEventListener("click", deleteActiveSpace);
     addTodoButton.addEventListener("click", () => openTodoDialog());
     addEventButton.addEventListener("click", () => openEventDialog());
     weatherForm.addEventListener("submit", async (event) => {
@@ -220,25 +180,14 @@ export default async function mount(root, context) {
     renderCalendar();
     startClock();
     renderDateStrip();
-    renderSpaces();
     renderTodos();
     renderAgenda();
     void loadWeather();
 
-    const rotationTimer = rotationEnabled
-        ? window.setInterval(() => {
-            if (Date.now() >= state.manualSpacePauseUntil) {
-                rotateSpace(1, false, true);
-            }
-        }, rotationSeconds * 1000)
-        : null;
-    // 时钟和空间轮播可能长期运行；容器离开文档后必须同时清定时器、断开观察器，避免闭包泄漏。
+    // 时钟可能长期运行；容器离开文档后必须停止并清理订阅，避免闭包泄漏。
     const disconnectObserver = new MutationObserver(() => {
         if (!workspace.isConnected) {
             stopClock();
-            if (rotationTimer) {
-                window.clearInterval(rotationTimer);
-            }
             cleanupDataRefresh();
             disconnectObserver.disconnect();
         }
@@ -331,11 +280,6 @@ export default async function mount(root, context) {
             }
             state.events = Array.isArray(events?.items) ? events.items : [];
             state.todos = Array.isArray(todos?.items) ? todos.items : [];
-            state.spaces = Array.isArray(spaces?.items) ? spaces.items : [];
-            state.activeSpace = state.spaces.length
-                ? randomIndex(state.spaces.length, state.activeSpace)
-                : 0;
-            renderSpaces();
             renderTodos();
             renderAgenda();
             renderCalendar();
@@ -439,7 +383,6 @@ export default async function mount(root, context) {
 
     function renderClock(now = new Date()) {
         clock.textContent = formatTime(now, true);
-        todayLine.textContent = `${fullDate(now)} · ${weekday(now)}`;
     }
 
     function renderDateStrip() {
@@ -469,56 +412,6 @@ export default async function mount(root, context) {
             });
             dateStrip.append(button);
         }
-    }
-
-    function renderSpaces() {
-        spaceBody.replaceChildren();
-        const space = state.spaces[state.activeSpace];
-        const hasSpace = Boolean(space);
-        previousSpace.disabled = state.spaces.length < 2;
-        nextSpace.disabled = state.spaces.length < 2;
-        deleteSpaceButton.disabled = !hasSpace;
-        spaceMeta.textContent = state.spaces.length
-            ? `${state.activeSpace + 1} / ${state.spaces.length} · 每 ${rotationSeconds} 秒随机轮播`
-            : "创建文本、图片或视频空间";
-        if (!hasSpace) {
-            spaceBody.append(make("p", "calendar-empty", "还没有自定义空间。"));
-            return;
-        }
-        // 非文本媒体只使用宿主签发的模块数据 URL，不拼接文件系统路径。
-        if (space.type === "text") {
-            spaceBody.append(make("p", "calendar-space-text", space.text || "空白文本空间"));
-        } else if (space.type === "image") {
-            const image = make("img", "calendar-space-media");
-            image.src = context.moduleDataUrl(space.mediaPath);
-            image.alt = "自定义图片空间";
-            spaceBody.append(image);
-        } else if (space.type === "video") {
-            const video = make("video", "calendar-space-media");
-            video.src = context.moduleDataUrl(space.mediaPath);
-            video.muted = true;
-            video.autoplay = true;
-            video.loop = true;
-            video.playsInline = true;
-            video.setAttribute("aria-label", "自定义视频空间，永久静音");
-            spaceBody.append(video);
-        }
-    }
-
-    function rotateSpace(offset, manual, random = false) {
-        // 自动轮播和手动导航共享索引；随机轮播保证与当前项不同，手动操作后短时暂停自动切换。
-        if (state.spaces.length < 2) {
-            return;
-        }
-        if (random) {
-            state.activeSpace = randomIndex(state.spaces.length, state.activeSpace);
-        } else {
-            state.activeSpace = (state.activeSpace + offset + state.spaces.length) % state.spaces.length;
-        }
-        if (manual) {
-            state.manualSpacePauseUntil = Date.now() + MANUAL_SPACE_PAUSE;
-        }
-        renderSpaces();
     }
 
     function renderTodos() {
@@ -573,6 +466,11 @@ export default async function mount(root, context) {
 
     function renderAgenda() {
         agenda.replaceChildren();
+        scheduleTitle.textContent = fullDate(state.selectedDate);
+        const selectedWeekday = dateStrip.querySelector(".is-active span")?.textContent;
+        if (selectedWeekday) {
+            scheduleTitle.append(` · 星期${selectedWeekday}`);
+        }
         const selectedKey = dateKey(state.selectedDate);
         const items = [];
         state.events
@@ -584,9 +482,12 @@ export default async function mount(root, context) {
             .forEach((todo) => items.push({ kind: "todo", at: todo.dueAt, data: todo }));
         items.sort((left, right) => String(left.at).localeCompare(String(right.at)));
         if (!items.length) {
-            agenda.append(make("p", "calendar-empty", "这一天没有日程或待办。"));
+            agendaStatus.textContent = "这一天没有日程或待办。";
+            appendAgendaSlots(new Map());
             return;
         }
+        agendaStatus.textContent = "";
+        const byHour = new Map();
         items.forEach((item) => {
             const row = make("button", `calendar-agenda-item is-${item.kind}`);
             row.type = "button";
@@ -608,8 +509,24 @@ export default async function mount(root, context) {
             } else {
                 row.addEventListener("click", () => openTodoDialog(item.data));
             }
-            agenda.append(row);
+            const hour = new Date(item.at).getHours();
+            if (!byHour.has(hour)) byHour.set(hour, []);
+            byHour.get(hour).push(row);
         });
+        appendAgendaSlots(byHour);
+    }
+
+    function appendAgendaSlots(byHour) {
+        const first = Math.min(8, ...byHour.keys());
+        const last = Math.max(18, ...byHour.keys());
+        for (let hour = first; hour <= last; hour += 1) {
+            const slot = make("div", "calendar-concept-slot");
+            const time = make("time", "", `${String(hour).padStart(2, "0")}:00`);
+            const events = make("div");
+            events.append(...(byHour.get(hour) ?? []));
+            slot.append(time, events);
+            agenda.append(slot);
+        }
     }
 
     function agendaEventMeta(event) {
@@ -624,40 +541,6 @@ export default async function mount(root, context) {
                 && dateKey(new Date(event.startAt)) === key)
             || state.todos.some((todo) => todo.dueAt && todo.status !== "COMPLETED"
                 && dateKey(new Date(todo.dueAt)) === key);
-    }
-
-    function openSpaceDialog() {
-        spaceDialog.form.reset();
-        spaceDialog.type.value = "text";
-        spaceDialog.text.value = "";
-        spaceDialog.file.value = "";
-        toggleSpaceFields();
-        spaceDialog.dialog.showModal();
-    }
-
-    function toggleSpaceFields() {
-        const media = spaceDialog.type.value !== "text";
-        spaceDialog.textField.hidden = media;
-        spaceDialog.fileField.hidden = !media;
-        spaceDialog.file.accept = spaceDialog.type.value === "image"
-            ? "image/jpeg,image/png,image/webp"
-            : "video/mp4,video/webm";
-    }
-
-    async function deleteActiveSpace() {
-        const space = state.spaces[state.activeSpace];
-        if (!space) {
-            return;
-        }
-        if (!window.confirm("将这个空间整体移入项目回收站？")) {
-            return;
-        }
-        try {
-            await runAction("calendar.space.delete", { spaceId: space.id });
-            await refreshData();
-        } catch (error) {
-            showError(error);
-        }
     }
 
     function openTodoDialog(todo = null) {
@@ -681,77 +564,6 @@ export default async function mount(root, context) {
         eventDialog.reminder.setValues(event);
         eventDialog.cancel.hidden = !event;
         eventDialog.dialog.showModal();
-    }
-
-    function createSpaceDialog() {
-        const dialog = make("dialog", "calendar-dialog calendar-space-dialog");
-        const form = make("form", "calendar-dialog-form");
-        form.method = "dialog";
-        const heading = make("h2", "calendar-dialog-title", "创建空间");
-        const type = make("select", "calendar-field");
-        type.setAttribute("aria-label", "空间类型");
-        [
-            ["text", "纯文本"],
-            ["image", "图片"],
-            ["video", "视频"]
-        ].forEach(([value, label]) => {
-            const option = make("option", "", label);
-            option.value = value;
-            type.append(option);
-        });
-        const textField = field("文本内容", "textarea");
-        const text = textField.control;
-        text.maxLength = 10_000;
-        const fileField = field("选择媒体", "input");
-        const file = fileField.control;
-        file.type = "file";
-        const footer = make("footer", "calendar-dialog-footer");
-        const cancel = make("button", "calendar-secondary-button", "取消");
-        cancel.type = "button";
-        const submit = make("button", "calendar-primary-button", "创建");
-        submit.type = "submit";
-        footer.append(cancel, submit);
-        form.append(heading, labeled("空间类型", type), textField.field, fileField.field, footer);
-        dialog.append(form);
-        cancel.addEventListener("click", () => dialog.close());
-        type.addEventListener("change", toggleSpaceFields);
-        // 表单只收集参数；文本和媒体都经宿主动作入口提交，上传文件路径由宿主受限处理。
-        form.addEventListener("submit", async (event) => {
-            event.preventDefault();
-            submit.disabled = true;
-            try {
-                if (type.value === "text") {
-                    await runAction("calendar.space.create", {
-                        type: "text",
-                        text: text.value.trim()
-                    });
-                } else {
-                    const media = file.files?.[0];
-                    if (!media) {
-                        throw new Error("请选择图片或视频文件");
-                    }
-                    const extension = media.name.split(".").pop()?.toLowerCase() || "";
-                    const uploadPath = `uploads/${crypto.randomUUID()}.${extension}`;
-                    await context.executeActionWithFile(
-                        "calendar.space.create",
-                        {
-                            type: type.value,
-                            uploadPath,
-                            contentType: media.type
-                        },
-                        media,
-                        true
-                    );
-                }
-                dialog.close();
-                await refreshData();
-            } catch (error) {
-                showError(error);
-            } finally {
-                submit.disabled = false;
-            }
-        });
-        return { dialog, form, type, textField, text, fileField, file };
     }
 
     function createTodoDialog() {
@@ -1044,10 +856,6 @@ export default async function mount(root, context) {
         return `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日`;
     }
 
-    function weekday(date) {
-        return `星期${"日一二三四五六"[date.getDay()]}`;
-    }
-
     function toDateTimeLocal(value, includeSeconds = false) {
         const date = value instanceof Date ? value : new Date(value);
         if (Number.isNaN(date.getTime())) {
@@ -1059,33 +867,6 @@ export default async function mount(root, context) {
 
     function dateKey(date) {
         return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-    }
-
-    function randomIndex(length, current) {
-        if (length <= 1) {
-            return 0;
-        }
-        let index = current;
-        while (index === current) {
-            index = Math.floor(Math.random() * length);
-        }
-        return index;
-    }
-
-    function readStoredValue(key) {
-        try {
-            return localStorage.getItem(key) || "";
-        } catch {
-            return "";
-        }
-    }
-
-    function writeStoredValue(key, value) {
-        try {
-            localStorage.setItem(key, value);
-        } catch {
-            // 顶部文本仍可在当前会话中输入，本地存储失败不阻塞其他功能。
-        }
     }
 
     function iconButton(context, iconName, label, id) {

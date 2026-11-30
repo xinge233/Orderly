@@ -78,3 +78,41 @@ test("module_calendar exposes reminder controls and contract fields", async () =
         assert.ok(action.parameters.some((item) => item.name === "reminderOffsetMinutes"));
     }
 });
+
+test("module_calendar publishes the reviewed single-rail agenda layout", async () => {
+    const calendarUrl = new URL(
+        "../../main/resources/orderly-ui/module.js",
+        import.meta.url
+    );
+    const styleUrl = new URL(
+        "../../main/resources/orderly-ui/module.css",
+        import.meta.url
+    );
+    const calendar = await readFile(calendarUrl, "utf8");
+    const style = await readFile(styleUrl, "utf8");
+
+    assert.match(calendar, /calendar-workspace calendar-concept/);
+    assert.match(calendar, /rail\.append\(miniCalendar, todoPanel\)/);
+    assert.match(calendar, /workspace\.append\(rail, schedulePanel\)/);
+    assert.match(calendar, /const now = make\("div", "calendar-concept-now"\)/);
+    assert.match(calendar, /now\.append\(clock, weatherLine\)/);
+    assert.match(calendar, /scheduleHead\.append\(scheduleTitle, addEventButton, now\)/);
+    assert.match(calendar, /const agendaHead = make\("header", "calendar-concept-agenda-head"\)/);
+    assert.match(calendar, /agendaHead\.append\(agendaTitle, agendaStatus\)/);
+    assert.match(calendar, /scheduleTitle\.textContent = fullDate\(state\.selectedDate\)/);
+    assert.match(calendar, /scheduleTitle\.append\(` · 星期\$\{selectedWeekday\}`\)/);
+    assert.match(calendar, /appendAgendaSlots\(byHour\)/);
+    assert.match(calendar, /Math\.min\(8, \.\.\.byHour\.keys\(\)\)/);
+    assert.match(calendar, /Math\.max\(18, \.\.\.byHour\.keys\(\)\)/);
+    assert.doesNotMatch(calendar, /createSpaceDialog|spacePanel|focusTitle|calendar-hero/);
+
+    assert.match(
+        style,
+        /\.calendar-workspace\s*\{[\s\S]*?grid-template-columns:\s*minmax\(235px,\s*0\.32fr\) minmax\(0,\s*1fr\)/
+    );
+    assert.match(style, /\.calendar-workspace\s*\{[\s\S]*?grid-column:\s*1 \/ -1/);
+    assert.match(style, /\.calendar-concept-slot\s*\{[\s\S]*?grid-template-columns:\s*3\.4rem minmax\(0,\s*1fr\)/);
+    assert.match(style, /\.calendar-concept \.calendar-schedule-panel\s*\{[\s\S]*?row-gap:/);
+    assert.match(style, /\.calendar-agenda-item\s*\{[\s\S]*?background:\s*var\(--color-accent-soft\)/);
+    assert.doesNotMatch(style, /calendar-space|calendar-hero|calendar-focus|calendar-clock-block/);
+});
