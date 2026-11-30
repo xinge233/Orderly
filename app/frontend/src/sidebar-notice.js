@@ -274,6 +274,14 @@ export function createSidebarNoticeController({ layer, enterModule, onChange, on
                 height: record.height,
                 cascade
             });
+            const icon = anchor?.querySelector(".nav-icon") ?? anchor;
+            const iconRect = icon?.getBoundingClientRect();
+            record.node.toggleAttribute("data-tail", Boolean(iconRect && iconRect.right > 0
+                && placed.left > (iconRect.left + iconRect.right) / 2));
+            if (iconRect) {
+                const centerY = (iconRect.top + iconRect.bottom) / 2;
+                record.node.style.setProperty("--notice-tail-y", `${centerY - placed.top - 1}px`);
+            }
             record.node.style.left = `${placed.left}px`;
             record.node.style.top = `${placed.top}px`;
             record.node.style.width = `${placed.width}px`;
@@ -485,7 +493,10 @@ export function createSidebarNoticeController({ layer, enterModule, onChange, on
             footer.append(button);
         });
 
-        node.append(title, close, body, footer);
+        const surface = layer.ownerDocument.createElement("div");
+        surface.className = "module-sidebar-notice__surface";
+        surface.append(title, close, body, footer);
+        node.append(surface);
         layer.append(node);
         notices.set(noticeId, record);
         order.push(noticeId);
