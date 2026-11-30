@@ -188,7 +188,7 @@ test("system service delegates generation to the protected host API", async () =
     assert.doesNotMatch(shellRule, /aspect-ratio/);
     assert.match(
         style,
-        /\.module-codegen-ui-heading h1\s*\{[^}]*font-size:\s*1\.85rem/s
+        /\.module-codegen-ui-heading h1\s*\{[^}]*font-size:\s*1\.35rem[^}]*line-height:\s*1\.25/s
     );
     assert.match(
         style,

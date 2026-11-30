@@ -2981,15 +2981,7 @@ export default async function mount(root, context) {
             "div",
             `module-codegen-ui-heading${state.mode === "motion" ? " is-motion" : ""}`
         );
-        if (state.mode === "module") {
-            heading.append(
-                make("p", "module-codegen-ui-eyebrow", "GENERATION STUDIO"),
-                make("h1", "", "模块生成"),
-                make("p", "module-codegen-ui-description", "描述要生成或修改的模块。")
-            );
-        } else {
-            heading.append(make("h1", "", "动效生成"));
-        }
+        heading.append(make("h1", "", state.mode === "module" ? "模块生成" : "动效生成"));
         header.append(heading, buildHeaderActions());
 
         let layout;
