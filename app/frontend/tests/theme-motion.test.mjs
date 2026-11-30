@@ -237,6 +237,99 @@ test("main view-change fades without moving the whole page", async () => {
     }
 });
 
+test("overview opening plays the title before a capped card cascade once", async () => {
+    const app = await read("../src/app.js");
+    const tokens = await read("../styles/tokens.css");
+    const overview = between(app, "let overviewOpeningEntrancePending", "function renderModuleBuildOverview");
+    const cards = between(app, "function renderModuleCards", "function changeModuleOrder");
+    const themes = [
+        ["moss", "orderly"],
+        ["paper", "orderly"],
+        ["night", "orderly"],
+        ["study", "study"]
+    ];
+
+    assert.match(overview, /let overviewOpeningEntrancePending = true;/);
+    assert.match(
+        overview,
+        /const playEntrance = overviewOpeningEntrancePending;\s*overviewOpeningEntrancePending = false;/
+    );
+    assert.match(overview, /renderOverview\(\{ playEntrance \}\)/);
+    assert.match(overview, /renderModuleCards\(\{ playEntrance \}\)/);
+    assert.match(overview, /const entranceState = playEntrance \? "opening" : "ready";/);
+    assert.match(overview, /if \(playEntrance\) settleOverviewOpening\(main\);/);
+    assert.match(overview, /function settleOverviewOpening\(main\)/);
+    assert.match(overview, /data-motion-state="opening"/);
+    assert.match(overview, /node\.dataset\.motionState = "ready";/);
+    assert.match(overview, /data-motion-scope="overview-title"/);
+    assert.match(overview, /data-motion-scope="overview-support"/);
+    assert.match(cards, /function renderModuleCards\(\{ playEntrance = false \} = \{\}\)/);
+    assert.match(cards, /playEntrance \? "opening" : "ready"/);
+    assert.match(cards, /--module-card-opening-index.*Math\.min\(index, 4\)/);
+
+    assert.match(tokens, /--duration-overview-title:\s*280ms;/);
+    assert.match(tokens, /--duration-overview-card:\s*180ms;/);
+    assert.match(tokens, /--delay-overview-pause:\s*80ms;/);
+    assert.match(tokens, /--delay-overview-stagger:\s*36ms;/);
+    assert.match(tokens, /--delay-overview-stagger-cap:\s*144ms;/);
+    assert.match(
+        tokens,
+        /html\[data-motion="minimal"\]\s*\{[\s\S]*?--duration-overview-title:\s*110ms;[\s\S]*?--duration-overview-card:\s*100ms;/
+    );
+    assert.match(
+        tokens,
+        /html\[data-motion="none"\]\s*\{[\s\S]*?--duration-overview-title:\s*0ms;[\s\S]*?--delay-overview-pause:\s*0ms;/
+    );
+
+    for (const [id, prefix] of themes) {
+        const motion = await read(`../../../themes/${id}/motion.css`);
+        assert.match(
+            motion,
+            new RegExp(`\\[data-motion-scope="overview-title"\\]\\[data-motion-state="opening"\\]`)
+        );
+        assert.match(
+            motion,
+            new RegExp(`animation:\\s*${prefix}-overview-title-enter var\\(--duration-overview-title\\)`)
+        );
+        assert.match(
+            motion,
+            new RegExp(
+                `@keyframes ${prefix}-overview-title-enter\\s*\\{\\s*from\\s*\\{\\s*` +
+                `opacity:\\s*0;\\s*transform:\\s*translateY\\(16px\\);`
+            )
+        );
+        assert.match(
+            motion,
+            new RegExp(`\\[data-motion-scope="overview-support"\\]\\[data-motion-state="opening"\\]`)
+        );
+        assert.match(
+            motion,
+            new RegExp(`animation:\\s*${prefix}-overview-support-enter`)
+        );
+        assert.match(
+            motion,
+            new RegExp(
+                `\\[data-motion-scope="module-card"\\]\\[data-motion-state="opening"\\][\\s\\S]*?` +
+                `animation:\\s*${prefix}-overview-card-enter var\\(--duration-overview-card\\)` +
+                `[\\s\\S]*?var\\(--duration-overview-title\\)[\\s\\S]*?var\\(--delay-overview-pause\\)` +
+                `[\\s\\S]*?min\\([\\s\\S]*?var\\(--delay-overview-stagger-cap\\)`
+            )
+        );
+        assert.match(
+            motion,
+            new RegExp(
+                `@keyframes ${prefix}-overview-card-enter\\s*\\{\\s*from\\s*\\{\\s*` +
+                `opacity:\\s*0;\\s*transform:\\s*translateY\\(12px\\);`
+            )
+        );
+        assert.doesNotMatch(
+            motion,
+            /\[data-motion-scope="overview"\]\[data-motion-state="entering"\]/
+        );
+        assert.doesNotMatch(motion, /prefers-reduced-motion/);
+    }
+});
+
 test("empty theme is a valid inherit-only package", async () => {
     const tokens = await read("../../../themes/empty/tokens.css");
     const motion = await read("../../../themes/empty/motion.css");
@@ -330,6 +423,8 @@ test("framework motion scopes cover only the public shell contract", async () =>
         "sidebar",
         "main",
         "overview",
+        "overview-title",
+        "overview-support",
         "module-card",
         "settings-dialog",
         "ai-dialog",

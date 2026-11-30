@@ -3075,22 +3075,27 @@ function renderGenericModule(module, localError = "") {
     main.replaceChildren(panel);
 }
 
+let overviewOpeningEntrancePending = true;
+
 /** 加载总览和模块声明的摘要查询。 */
 async function loadOverview(isCurrent = () => true) {
     if (!isCurrent()) return;
+    const playEntrance = overviewOpeningEntrancePending;
+    overviewOpeningEntrancePending = false;
     renderNavigation(document.querySelector("#nav-search")?.value ?? "");
-    renderOverview();
+    renderOverview({ playEntrance });
     void loadOverviewCounts();
 }
 
 /**
  * 渲染总览结构。
  */
-function renderOverview() {
+function renderOverview({ playEntrance = false } = {}) {
     const main = document.querySelector("#main-content");
     if (!main) {
         return;
     }
+    const entranceState = playEntrance ? "opening" : "ready";
     const visibleModuleCount = state.modules.filter(isModuleVisible).length;
     const planningCopy = state.planningEnabled
         ? `
@@ -3171,17 +3176,19 @@ function renderOverview() {
         `
         : "";
     main.innerHTML = `
-        <div class="view-stack" data-motion-scope="overview" data-motion-state="entering" data-motion-phase="active">
+        <div class="view-stack" data-motion-scope="overview" data-motion-state="${entranceState}" data-motion-phase="active">
             <section class="overview-intro" aria-labelledby="overview-title">
                 <div class="overview-intro__copy">
                     <div class="overview-intro__meta">
                         <p class="eyebrow">LOCAL WORKSPACE</p>
                         <span class="status-chip status-chip--safe">本地就绪</span>
                     </div>
-                    <h1 id="overview-title">工作台</h1>
-                    ${planningCopy}
+                    <h1 id="overview-title" data-motion-scope="overview-title" data-motion-state="${entranceState}" data-motion-phase="active">工作台</h1>
+                    <div class="overview-intro__details" data-motion-scope="overview-support" data-motion-state="${entranceState}" data-motion-phase="active">
+                        ${planningCopy}
+                    </div>
                 </div>
-                <aside class="overview-contract" aria-label="执行担保">
+                <aside class="overview-contract" aria-label="执行担保" data-motion-scope="overview-support" data-motion-state="${entranceState}" data-motion-phase="active">
                     <div class="overview-contract__head">
                         <span class="overview-contract__icon">${icon("shield", 20)}</span>
                         <span>
@@ -3215,11 +3222,32 @@ function renderOverview() {
     `;
 
     hydrateIcons(main);
-    renderModuleCards();
+    renderModuleCards({ playEntrance });
     renderModuleBuildOverview();
     renderPlan();
     renderTimeline();
     renderRunSummary();
+    if (playEntrance) settleOverviewOpening(main);
+}
+
+/** 动画结束后清除开屏状态，后续重绘与主题切换都从稳定状态开始。 */
+function settleOverviewOpening(main) {
+    const delay = Number.parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue("--duration-overview-title")
+    ) + Number.parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue("--delay-overview-pause")
+    ) + Number.parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue("--delay-overview-stagger-cap")
+    ) + Number.parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue("--duration-overview-card")
+    );
+    const timeoutMs = Number.isFinite(delay) ? delay + 32 : 700;
+    window.setTimeout(() => {
+        if (state.activeView !== "overview") return;
+        main.querySelectorAll('[data-motion-state="opening"]').forEach((node) => {
+            node.dataset.motionState = "ready";
+        });
+    }, timeoutMs);
 }
 
 function renderModuleBuildOverview() {
@@ -3284,7 +3312,7 @@ async function loadOverviewCounts() {
     }));
 }
 
-function renderModuleCards() {
+function renderModuleCards({ playEntrance = false } = {}) {
     const grid = document.querySelector("#module-card-grid");
     if (!grid) return;
     const settings = settingsStore.getSnapshot();
@@ -3320,8 +3348,9 @@ function renderModuleCards() {
         };
         const article = element("article", "surface-card module-card");
         article.dataset.motionScope = "module-card";
-        article.dataset.motionState = "entering";
+        article.dataset.motionState = playEntrance ? "opening" : "ready";
         article.dataset.motionPhase = "active";
+        article.style.setProperty("--module-card-opening-index", String(Math.min(index, 4)));
         article.draggable = true;
         article.dataset.moduleId = module.moduleId;
         article.tabIndex = 0;

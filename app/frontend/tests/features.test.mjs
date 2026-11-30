@@ -390,6 +390,7 @@ test("慢模块不阻塞总览和其他计数，迟到响应不覆盖后续刷�
     const source = await read("../src/app.js");
     const functions = between(source, "let overviewCountGeneration", "function renderModuleCards");
     const overview = between(source, "async function loadOverview(", "function renderOverview(");
+    const entranceFlag = between(source, "let overviewOpeningEntrancePending", "async function loadOverview(");
     const metrics = new Map();
     const pending = [];
     const state = {
@@ -400,7 +401,8 @@ test("慢模块不阻塞总览和其他计数，迟到响应不覆盖后续刷�
     const api = { queryModule: id => id === "fast" ? 0 : new Promise(resolve => pending.push(resolve)) };
     let renders = 0;
     const start = new Function("state", "api", "isModuleVisible", "readCount", "CSS", "document",
-        "renderOverview", "renderNavigation", functions + overview + "return loadOverview;")(
+        "renderOverview", "renderNavigation",
+        entranceFlag + functions + overview + "return loadOverview;")(
         state, api, () => true, value => value, { escape: id => id },
         { querySelector: key => {
             if (!metrics.has(key)) metrics.set(key, {});

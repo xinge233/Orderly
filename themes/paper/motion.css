@@ -3,9 +3,28 @@
         scroll-behavior: smooth;
     }
 
-    html[data-theme="paper"] [data-motion-scope="overview"][data-motion-state="entering"],
     html[data-theme="paper"] [data-motion-scope="module-card"][data-motion-state="entering"] {
         animation: orderly-view-enter var(--duration-normal) var(--ease-out) both;
+    }
+
+    html[data-theme="paper"] [data-motion-scope="overview-title"][data-motion-state="opening"] {
+        animation: orderly-overview-title-enter var(--duration-overview-title) var(--ease-out) both;
+    }
+
+    html[data-theme="paper"] [data-motion-scope="overview-support"][data-motion-state="opening"] {
+        animation: orderly-overview-support-enter var(--duration-normal) var(--ease-out) var(--delay-overview-support) both;
+    }
+
+    html[data-theme="paper"] [data-motion-scope="module-card"][data-motion-state="opening"] {
+        animation: orderly-overview-card-enter var(--duration-overview-card) var(--ease-out) both;
+        animation-delay: calc(
+            var(--duration-overview-title)
+            + var(--delay-overview-pause)
+            + min(
+                var(--module-card-opening-index, 0) * var(--delay-overview-stagger),
+                var(--delay-overview-stagger-cap)
+            )
+        );
     }
 
     html[data-theme="paper"] [data-motion-scope="main"][data-motion-state="loading"] .loading-orbit {
@@ -116,6 +135,37 @@
         from {
             opacity: 0;
             transform: translateY(8px);
+        }
+        to {
+            opacity: 1;
+            transform: translateY(0);
+        }
+    }
+
+    @keyframes orderly-overview-title-enter {
+        from {
+            opacity: 0;
+            transform: translateY(16px);
+        }
+        to {
+            opacity: 1;
+            transform: translateY(0);
+        }
+    }
+
+    @keyframes orderly-overview-support-enter {
+        from {
+            opacity: 0;
+        }
+        to {
+            opacity: 1;
+        }
+    }
+
+    @keyframes orderly-overview-card-enter {
+        from {
+            opacity: 0;
+            transform: translateY(12px);
         }
         to {
             opacity: 1;
