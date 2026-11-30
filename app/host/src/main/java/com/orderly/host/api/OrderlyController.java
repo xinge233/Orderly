@@ -430,7 +430,63 @@ public class OrderlyController {
         return Map.of("volumes", volumes, "count", volumes.size());
     }
 
-    /** 由本机用户确认后，长期保存一个本地磁盘的只读文件根授权。 */
+    /** 由本机用户主动操作后，为当前宿主进程登记本地磁盘只读访问。 */
+    @PostMapping("/file-volumes/{volumeId}/open")
+    public Map<String, Object> openFileVolume(
+            @PathVariable String volumeId,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action,
+            @RequestBody FileVolumeAuthorizationRequest request
+    ) {
+        if (!"open-file-volume".equals(action) || request == null || !request.confirmed()) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_FILE_VOLUME_REQUEST",
+                    "打开本地磁盘必须由本机用户主动操作并声明 X-Orderly-Action: open-file-volume"
+            );
+        }
+        AuthorizedFileRoot root = localVolumes.authorizeSessionReadOnly(volumeId);
+        journal.append(
+                "FILE_ROOT",
+                "SYSTEM",
+                null,
+                "open-file-volume",
+                null,
+                null,
+                "COMPLETED",
+                "已开启本次运行的本地磁盘只读访问：" + root.label()
+        );
+        return Map.of("root", root, "persistent", localVolumes.persistent(root.id()));
+    }
+
+    /** 把当前会话中的磁盘只读访问提升为长期授权。 */
+    @PostMapping("/file-roots/{rootId}/persist")
+    public Map<String, Object> persistFileRoot(
+            @PathVariable("rootId") String rootId,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action,
+            @RequestBody FileVolumeAuthorizationRequest request
+    ) {
+        if (!"persist-file-root".equals(action) || request == null || !request.confirmed()) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_FILE_ROOT_PERSIST_REQUEST",
+                    "记住文件根授权必须由本机用户主动操作并声明 X-Orderly-Action: persist-file-root"
+            );
+        }
+        AuthorizedFileRoot root = localVolumes.persistReadOnly(rootId);
+        journal.append(
+                "FILE_ROOT",
+                "SYSTEM",
+                null,
+                "persist-file-root",
+                null,
+                null,
+                "COMPLETED",
+                "已记住本地磁盘只读访问：" + root.label()
+        );
+        return Map.of("root", root, "persistent", true);
+    }
+
+    /** 兼容既有调用：直接长期保存一个本地磁盘的只读文件根授权。 */
     @PostMapping("/file-volumes/{volumeId}/authorize")
     public Map<String, Object> authorizeFileVolume(
             @PathVariable String volumeId,
@@ -455,7 +511,7 @@ public class OrderlyController {
                 "COMPLETED",
                 "已授权本地磁盘只读访问：" + root.label()
         );
-        return Map.of("root", root);
+        return Map.of("root", root, "persistent", true);
     }
 
     /** 读取上次打开的卷标识和根内相对路径；不保存或返回磁盘绝对路径。 */

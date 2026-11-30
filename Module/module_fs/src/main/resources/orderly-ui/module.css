@@ -583,6 +583,52 @@
         transform var(--duration-fast) var(--ease-out);
 }
 
+.fs-ui-volume-card__open {
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    gap: var(--space-2);
+    flex: 1;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.fs-ui-volume-card__open:hover .fs-ui-volume-card__letter {
+    transform: translateY(-1px);
+}
+
+.fs-ui-volume-card__letter {
+    transition: transform var(--duration-normal) var(--ease-standard);
+}
+
+.fs-ui-volume-card__open:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+}
+
+.fs-ui-volume-card__actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: var(--space-2);
+    padding-top: var(--space-2);
+    border-top: 1px solid var(--border-subtle);
+}
+
+.fs-ui-button--quiet {
+    background: transparent;
+    border-color: var(--border-subtle);
+    color: var(--text-secondary);
+}
+
+.fs-ui-button--quiet:hover {
+    border-color: var(--accent);
+    color: var(--text-primary);
+}
+
 .fs-ui-volume-card:hover,
 .fs-ui-volume-card:focus-visible {
     border-color: var(--color-accent);

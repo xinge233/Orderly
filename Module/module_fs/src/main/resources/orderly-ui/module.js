@@ -194,7 +194,8 @@ export default async function mount(root, context) {
         make(
             "span",
             "",
-            "默认显示本地磁盘；网络映射盘不显示。磁盘以只读方式长期授权，每次只读取当前文件夹的直接子项。"
+            "默认显示本地磁盘；网络映射盘不显示。点击磁盘即开启本次运行的只读访问，"
+                + "需要跨重启保留时再单独记住授权。每次只读取当前文件夹的直接子项。"
         )
     );
 
@@ -570,7 +571,9 @@ export default async function mount(root, context) {
                 make(
                     "small",
                     "fs-ui-root__caps",
-                    volume.authorized ? "只读 · 长期授权" : "点击以只读打开"
+                    volume.persistent
+                        ? "只读 · 已记住"
+                        : volume.authorized ? "只读 · 本次运行" : "点击以只读打开"
                 )
             );
             item.addEventListener("click", () => openVolume(volume, item));
@@ -744,9 +747,11 @@ export default async function mount(root, context) {
             grid.append(empty);
         }
         state.volumes.forEach((volume) => {
-            const card = make("button", "fs-ui-volume-card");
-            card.type = "button";
+            const card = make("article", "fs-ui-volume-card");
             card.dataset.volumeId = volume.id;
+            const open = make("button", "fs-ui-volume-card__open");
+            open.type = "button";
+            open.setAttribute("aria-label", `以只读方式打开 ${text(volume.displayName, volume.driveLetter)}`);
             const top = make("span", "fs-ui-volume-card__top");
             top.append(
                 iconNode("folder", 26),
@@ -756,7 +761,13 @@ export default async function mount(root, context) {
             meta.append(
                 make("strong", "", text(volume.displayName, volume.driveLetter)),
                 make("small", "", `${text(volume.fileSystem, "未知格式")} · 可用 ${formatCapacity(volume.usableSpace)} / 共 ${formatCapacity(volume.totalSpace)}`),
-                make("small", "", volume.authorized ? "长期只读授权" : "点击并确认后只读打开")
+                make(
+                    "small",
+                    "",
+                    volume.persistent
+                        ? "只读访问 · 已记住"
+                        : volume.authorized ? "只读访问 · 本次运行" : "点击直接以只读方式打开"
+                )
             );
             const meter = make("span", "fs-ui-volume-card__meter");
             const ratio = volume.totalSpace > 0
@@ -765,8 +776,20 @@ export default async function mount(root, context) {
             const fill = make("span", "fs-ui-volume-card__meter-fill");
             fill.style.setProperty("--fs-volume-free", `${ratio * 100}%`);
             meter.append(fill);
-            card.append(top, meta, meter);
-            card.addEventListener("click", () => openVolume(volume, card));
+            open.append(top, meta, meter);
+            open.addEventListener("click", () => openVolume(volume, open));
+            card.append(open);
+            if (volume.authorized && volume.rootId && !volume.persistent) {
+                const actions = make("span", "fs-ui-volume-card__actions");
+                const persist = button("记住授权", "folder", "fs-ui-button--quiet");
+                persist.type = "button";
+                persist.addEventListener("click", (event) => {
+                    event.stopPropagation();
+                    rememberVolume(volume, persist);
+                });
+                actions.append(persist);
+                card.append(actions);
+            }
             grid.append(card);
         });
 
@@ -796,19 +819,16 @@ export default async function mount(root, context) {
     }
 
     async function openVolume(volume, trigger, options = {}) {
-        if (!volume.rootId && !options.skipConfirmation) {
-            const confirmed = window.confirm(
-                `以只读方式打开 ${volume.displayName}？归序将长期记住这次授权，可用于读取该磁盘文件。`
-            );
-            if (!confirmed) return;
-        }
         setBusy(trigger, true, "打开中…");
         try {
-            const payload = await context.fileVolumes.authorizeReadOnly(volume.id);
+            const payload = volume.rootId
+                ? { root: { id: volume.rootId }, persistent: volume.persistent }
+                : await context.fileVolumes.openReadOnly(volume.id);
             const rootId = payload?.root?.id;
             if (!rootId) throw new TypeError("宿主未返回磁盘文件根");
             volume.authorized = true;
             volume.rootId = rootId;
+            volume.persistent = payload.persistent === true;
             await loadRoots(false);
             state.activeRootId = rootId;
             state.path = options.restore && state.lastLocation.volumeId === volume.id
@@ -823,6 +843,24 @@ export default async function mount(root, context) {
                 state.path = "";
                 await loadDirectory();
             }
+        } catch (error) {
+            fail(error);
+        } finally {
+            setBusy(trigger, false);
+        }
+    }
+
+    async function rememberVolume(volume, trigger) {
+        if (!volume.rootId) return;
+        setBusy(trigger, true, "保存中…");
+        try {
+            const payload = await context.fileRoots.persist(volume.rootId);
+            if (payload?.persistent !== true) {
+                throw new TypeError("宿主未确认持久授权");
+            }
+            volume.persistent = true;
+            notify("已记住磁盘只读授权");
+            await Promise.all([loadRoots(false), loadVolumes(false)]);
         } catch (error) {
             fail(error);
         } finally {

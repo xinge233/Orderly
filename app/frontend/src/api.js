@@ -305,6 +305,30 @@ export class OrderlyApi {
         return this.request("/api/file-volumes", options);
     }
 
+    openFileVolume(volumeId, options = {}) {
+        return this.request(`/api/file-volumes/${encodeURIComponent(volumeId)}/open`, {
+            ...options,
+            method: "POST",
+            headers: {
+                ...options.headers,
+                "X-Orderly-Action": "open-file-volume"
+            },
+            body: { confirmed: true }
+        });
+    }
+
+    persistFileRoot(rootId, options = {}) {
+        return this.request(`/api/file-roots/${encodeURIComponent(rootId)}/persist`, {
+            ...options,
+            method: "POST",
+            headers: {
+                ...options.headers,
+                "X-Orderly-Action": "persist-file-root"
+            },
+            body: { confirmed: true }
+        });
+    }
+
     authorizeFileVolume(volumeId, options = {}) {
         return this.request(`/api/file-volumes/${encodeURIComponent(volumeId)}/authorize`, {
             ...options,

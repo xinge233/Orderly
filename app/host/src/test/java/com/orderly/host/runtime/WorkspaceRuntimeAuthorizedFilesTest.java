@@ -194,6 +194,84 @@ class WorkspaceRuntimeAuthorizedFilesTest {
                 .hasMessageContaining("不存在或已过期");
     }
 
+    @Test
+    void sessionRootStaysInMemoryAndDoesNotCreatePersistentAuthorization() throws Exception {
+        Path data = temporaryDirectory.resolve("data");
+        Path root = Files.createDirectories(temporaryDirectory.resolve("session-volume"));
+        WorkspaceRuntime runtime = runtime(data);
+
+        var descriptor = runtime.authorizeSessionFileRoot(root.toString(), "会话目录");
+
+        assertThat(runtime.listFileRoots()).extracting(item -> item.id())
+                .containsExactly(descriptor.id());
+        assertThat(new ObjectMapper().readTree(
+                Files.readString(data.resolve("file-roots.json"))
+        ).isEmpty()).isTrue();
+        assertThat(runtime.resolveAuthorizedPath(descriptor.id(), "note.txt"))
+                .isEqualTo(root.resolve("note.txt"));
+        assertThatThrownBy(() -> runtime.writeAuthorizedTextFile(
+                root.resolve("note.txt"),
+                "blocked",
+                false,
+                "session-test",
+                "step-1"
+        )).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("写入能力");
+    }
+
+    @Test
+    void sessionRootCanBePromotedToPersistentAuthorizationOnlyWhenRequested() throws Exception {
+        Path data = temporaryDirectory.resolve("data");
+        Path root = Files.createDirectories(temporaryDirectory.resolve("persisted-volume"));
+        WorkspaceRuntime runtime = runtime(data);
+        var session = runtime.authorizeSessionFileRoot(root.toString(), "待记住目录");
+
+        var persisted = runtime.persistSessionFileRoot(session.id());
+
+        assertThat(persisted.id()).isEqualTo(session.id());
+        assertThat(runtime.volumeIdentityForRoot(persisted.id())).isEmpty();
+        WorkspaceRuntime restarted = runtime(data);
+        assertThat(restarted.listFileRoots()).extracting(item -> item.id())
+                .containsExactly(persisted.id());
+    }
+
+    @Test
+    void revokingSessionVolumeDoesNotRemovePersistentAuthorizations() throws Exception {
+        Path data = temporaryDirectory.resolve("data");
+        Path persistentRoot = Files.createDirectories(temporaryDirectory.resolve("persistent-root"));
+        Path sessionRoot = Files.createDirectories(temporaryDirectory.resolve("session-root"));
+        WorkspaceRuntime runtime = runtime(data);
+        var persistent = runtime.authorizeFileRoot(
+                persistentRoot.toString(),
+                "持久目录",
+                false,
+                false
+        );
+        var session = runtime.authorizeSessionFileRoot(sessionRoot.toString(), "会话目录");
+
+        runtime.revokeFileRoot(session.id());
+
+        assertThat(runtime.listFileRoots()).extracting(item -> item.id())
+                .containsExactly(persistent.id());
+    }
+
+    @Test
+    void persistentRootCannotBePromotedAgain() throws Exception {
+        Path data = temporaryDirectory.resolve("data");
+        Path root = Files.createDirectories(temporaryDirectory.resolve("already-persistent"));
+        WorkspaceRuntime runtime = runtime(data);
+        var persistent = runtime.authorizeFileRoot(
+                root.toString(),
+                "持久目录",
+                false,
+                false
+        );
+
+        assertThatThrownBy(() -> runtime.persistSessionFileRoot(persistent.id()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("已经持久授权");
+    }
+
     private WorkspaceRuntime runtime(Path data) {
         WorkspaceRuntime runtime = new WorkspaceRuntime(data.toString(), new ObjectMapper());
         runtime.initialize();
