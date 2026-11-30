@@ -49,7 +49,8 @@ AI 必须显式区分以下状态：
 - 工作区无未提交源码变更；如果存在无关用户改动，先停止并报告。
 - `pom.xml`、Python 包版本、完整版清单、安装器 `--app-version` 和离线包版本一致。
 - WebView2 官方 SDK、WebView2 Runtime 模式与版本、C# 宿主源码和许可证文件完整。
-- 发布脚本使用的 JDK、Maven、Wix、Python 和 PyInstaller 路径真实存在。
+- 发布脚本使用的 JDK、Maven、Wix、Python 3.14 和 PyInstaller 路径真实存在。
+- 离线源码包的 Maven 仓库与 Windows x64 CPython 3.14 wheelhouse 来自本次冻结构建；Python wheel 名称、大小和 SHA-256 已进入 manifest。
 - 发布排除项覆盖 `.git`、`.workbuddy`、`target`、`.m2-repository`、日志、PID、缓存、虚拟环境、凭据和 jpackage 私有元数据。
 - 源码文件排序规则在 Windows 大小写不敏感文件系统上稳定；中文路径不会因排序导致完整版和源码包指纹不一致。
 - 清单和哈希的生成顺序正确：先完成会改变产物的步骤，再生成最终文件清单和校验和。
@@ -67,7 +68,7 @@ Dry Run 使用临时发布目录，不覆盖最终发布资产。
 AI 至少验证：
 
 1. 离线源码包结构和文件清单。
-2. 严格 Maven 离线构建。
+2. 严格 Maven 离线构建，以及使用包内 wheelhouse 和 `--no-index` 创建的 Python 隔离环境。
 3. 完整版应用目录和文件哈希。
 4. 完整版与离线源码包配对。
 5. jpackage 私有元数据边界。
@@ -85,6 +86,7 @@ Dry Run 发现发布脚本问题时，应立即回到 `UNPREPARED`，修复根�
 - 项目版本
 - 操作系统和 PowerShell 版本
 - JDK、Maven、Python、PyInstaller 和 Wix 版本或路径
+- 离线包的 Python 实现、版本、平台与 pip 版本；非 Windows x64 CPython 3.14 不得复用该 wheelhouse
 - 发布输出目录
 - 使用的发布参数
 

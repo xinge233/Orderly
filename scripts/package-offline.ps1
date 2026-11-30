@@ -6,11 +6,14 @@
 # 输入：
 #   默认要求 Git 工作树干净。-AllowDirtySnapshot 仅用于本地验收，允许从脏工作树生成带 gitDirty=true 的快照。
 #   源码路径只来自 Git 索引；新增未跟踪文件必须先显式 git add。
-#   JDK 21、Maven 3.9+ 必须可用，因为预热会执行 Maven 构建和 Java 测试。Node/Python 测试环境不是必需项。
+#   JDK 21、Maven 3.9+、Windows x64 Python 3.14 + pip 必须可用。
+#   打包会预热 Maven，并为 ai[dev] 下载 Windows x64 / CPython 3.14 wheelhouse。
+#   Node 测试环境不是必需项。
 #
 # 副作用：
 #   只写入 target/orderly-offline：先清空该受控目录，从空 maven-repository 预热，运行完整构建，
-#   再生成源码、Maven 仓库、清单、校验和与 ZIP。不会提交、上传、读取 API Key 或写入普通配置。
+#   再生成源码、Maven 仓库、Python 3.14 Windows x64 wheelhouse、清单、校验和与 ZIP。
+#   不会提交、上传、读取 API Key 或写入普通配置。
 #
 # 安全边界：
 #   所有递归清理与 ZIP 输出都限制在 target/orderly-offline；源码清单只来自 Git 索引中的路径，
@@ -29,6 +32,9 @@ $outputRoot = [System.IO.Path]::GetFullPath((Join-Path $targetRoot "orderly-offl
 $workRoot = [System.IO.Path]::GetFullPath((Join-Path $outputRoot "work"))
 $releaseStageRoot = [System.IO.Path]::GetFullPath((Join-Path $outputRoot "staging"))
 $warmRepository = [System.IO.Path]::GetFullPath((Join-Path $workRoot "maven-repository"))
+$warmPythonWheelhouse = [System.IO.Path]::GetFullPath(
+    (Join-Path $workRoot "python-wheelhouse")
+)
 $buildScript = Join-Path $PSScriptRoot "build.ps1"
 
 function Assert-PathWithin {
@@ -343,6 +349,32 @@ function Copy-MavenRepository {
     return $files.Count
 }
 
+function Copy-PythonWheelhouse {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceRoot,
+        [Parameter(Mandatory = $true)][string]$DestinationRoot
+    )
+    if (-not (Test-Path -LiteralPath $SourceRoot -PathType Container)) {
+        throw "Python wheelhouse 不存在：$SourceRoot"
+    }
+    $files = @(Get-TreeFiles $SourceRoot)
+    if ($files.Count -eq 0 -or @($files | Where-Object {
+        $_.Extension -ne ".whl"
+    }).Count -ne 0) {
+        throw "Python wheelhouse 必须非空且只包含 .whl 文件：$SourceRoot"
+    }
+    foreach ($file in $files) {
+        $relativePath = Get-RelativePathFromRoot $file.FullName $SourceRoot
+        Assert-PackagePathAllowed "python-wheelhouse/$relativePath" "Python wheel"
+        $destinationPath = Assert-PathWithin (
+            Join-Path $DestinationRoot $relativePath
+        ) $DestinationRoot "Python wheel 发布文件"
+        [System.IO.Directory]::CreateDirectory((Split-Path -Parent $destinationPath)) | Out-Null
+        [System.IO.File]::Copy($file.FullName, $destinationPath, $false)
+    }
+    return $files.Count
+}
+
 function Get-MavenVersion {
     $arguments = @(
         "-Dmaven.repo.local=$warmRepository",
@@ -354,6 +386,127 @@ function Get-MavenVersion {
         throw "无法读取精确 Maven 版本。输出：`n$($result.Output)"
     }
     return $Matches.version
+}
+
+function Get-PythonEnvironment {
+    $python = Get-Command python -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if (-not $python) {
+        throw "未找到 python；生成 Python 离线 wheelhouse 需要 Windows x64 Python 3.14。"
+    }
+    $pythonVersion = Invoke-NativeCapture -FilePath $python.Source -Arguments @(
+        "-c",
+        "import platform, sys; sys.stdout.reconfigure(encoding='utf-8'); print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}'); print(platform.python_implementation()); print(platform.machine())"
+    )
+    if ($pythonVersion.ExitCode -ne 0) {
+        throw "无法读取 Python 版本：`n$($pythonVersion.Output)"
+    }
+    $lines = @($pythonVersion.Output -split "\r?\n" |
+        ForEach-Object { $_.Trim() } |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($lines.Count -lt 3 -or
+            $lines[0] -notmatch '^3\.14\.\d+$' -or
+            $lines[1] -ne "CPython" -or
+            $lines[2] -ne "AMD64") {
+        throw "Python wheelhouse 只支持 Windows x64 CPython 3.14；当前输出：`n$($pythonVersion.Output)"
+    }
+    $pipVersion = Invoke-NativeCapture -FilePath $python.Source -Arguments @(
+        "-m",
+        "pip",
+        "--version"
+    )
+    if ($pipVersion.ExitCode -ne 0) {
+        throw "当前 Python 缺少 pip：`n$($pipVersion.Output)"
+    }
+    if ($pipVersion.Output -notmatch '^pip\s+(?<version>\S+)') {
+        throw "无法解析 pip 版本：`n$($pipVersion.Output)"
+    }
+    return [pscustomobject]@{
+        Executable = $python.Source
+        Version = $lines[0]
+        PipVersion = $Matches.version
+        Implementation = $lines[1]
+        Platform = $lines[2]
+    }
+}
+
+function New-PythonWheelhouse {
+    param(
+        [Parameter(Mandatory = $true)]$Python,
+        [Parameter(Mandatory = $true)][string]$OutputRoot
+    )
+    [System.IO.Directory]::CreateDirectory($OutputRoot) | Out-Null
+    $arguments = @(
+        "-m",
+        "pip",
+        "download",
+        "--disable-pip-version-check",
+        "--dest",
+        $OutputRoot,
+        "--only-binary",
+        ":all:",
+        "--implementation",
+        "cp",
+        "--python-version",
+        "3.14",
+        "--platform",
+        "win_amd64",
+        "-r",
+        (Join-Path $repoRoot "ai\requirements.txt")
+    )
+    $result = Invoke-NativeCapture -FilePath $Python.Executable -Arguments $arguments
+    if ($result.ExitCode -ne 0) {
+        throw "下载 Python wheelhouse 失败，退出码：$($result.ExitCode)。输出：`n$($result.Output)"
+    }
+    $unexpectedFiles = @(Get-ChildItem -LiteralPath $OutputRoot -File |
+        Where-Object { $_.Extension -ne ".whl" })
+    if ($unexpectedFiles.Count -ne 0) {
+        throw "Python wheelhouse 只允许 wheel，出现其他文件：$($unexpectedFiles.Name -join ', ')"
+    }
+    $wheels = @(Get-ChildItem -LiteralPath $OutputRoot -Filter "*.whl" -File)
+    if ($wheels.Count -eq 0) {
+        throw "Python wheelhouse 下载后为空：$OutputRoot"
+    }
+    $buildRequirementResult = Invoke-NativeCapture -FilePath $Python.Executable -Arguments @(
+        "-c",
+        "import pathlib, sys, tomllib; sys.stdout.reconfigure(encoding='utf-8'); data=tomllib.loads(pathlib.Path(r'$($repoRoot.Replace('\', '\\'))\ai\pyproject.toml').read_text(encoding='utf-8')); print('\n'.join(data['build-system']['requires']))"
+    )
+    if ($buildRequirementResult.ExitCode -ne 0) {
+        throw "无法读取 ai/pyproject.toml 的构建依赖：`n$($buildRequirementResult.Output)"
+    }
+    $buildRequirements = @($buildRequirementResult.Output -split "\r?\n" |
+        ForEach-Object { $_.Trim() } |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($buildRequirements.Count -eq 0) {
+        throw "ai/pyproject.toml 未声明构建依赖。"
+    }
+    $buildArguments = @(
+        "-m",
+        "pip",
+        "download",
+        "--disable-pip-version-check",
+        "--dest",
+        $OutputRoot,
+        "--only-binary",
+        ":all:",
+        "--implementation",
+        "cp",
+        "--python-version",
+        "3.14",
+        "--platform",
+        "win_amd64"
+    ) + $buildRequirements
+    $buildResult = Invoke-NativeCapture `
+        -FilePath $Python.Executable `
+        -Arguments $buildArguments
+    if ($buildResult.ExitCode -ne 0) {
+        throw "下载 Python 构建依赖失败，退出码：$($buildResult.ExitCode)。输出：`n$($buildResult.Output)"
+    }
+    $resolvedWheels = @(Get-ChildItem -LiteralPath $OutputRoot -Filter "*.whl" -File)
+    if ($resolvedWheels.Count -eq 0) {
+        throw "Python wheelhouse 在补齐构建依赖后为空：$OutputRoot"
+    }
+    return @($resolvedWheels | Sort-Object Name | ForEach-Object { $_.Name })
 }
 
 function Get-JdkMajor {
@@ -547,6 +700,15 @@ if (Test-Path -LiteralPath $outputRoot) {
 New-Item -ItemType Directory -Path $outputRoot | Out-Null
 New-Item -ItemType Directory -Path $workRoot | Out-Null
 
+$pythonEnvironment = Get-PythonEnvironment
+Write-Host "下载 Windows x64 CPython 3.14 Python wheelhouse：$warmPythonWheelhouse"
+$pythonWheelNames = @(New-PythonWheelhouse `
+    -Python $pythonEnvironment `
+    -OutputRoot $warmPythonWheelhouse)
+if ($pythonWheelNames.Count -eq 0) {
+    throw "Python wheelhouse 未解析出任何 wheel。"
+}
+
 Write-Host "从空 Maven 仓库预热：$warmRepository"
 & $buildScript -MavenRepository $warmRepository
 if (-not $? -or $LASTEXITCODE -ne 0) {
@@ -566,6 +728,10 @@ $sourceFileCount = $sourceFiles.Count
 $sourceTreeSha256 = Get-SourceTreeSha256 $sourceFiles
 $repositoryDestination = Join-Path $releaseRoot "maven-repository"
 $repositoryFileCount = Copy-MavenRepository $warmRepository $repositoryDestination
+$wheelhouseDestination = Join-Path $releaseRoot "python-wheelhouse"
+$wheelCount = Copy-PythonWheelhouse `
+    $warmPythonWheelhouse `
+    $wheelhouseDestination
 
 $projectPoms = @()
 foreach ($pomFile in @(Get-TreeFiles $releaseRoot | Where-Object {
@@ -605,6 +771,22 @@ foreach ($repositoryFile in @(Get-TreeFiles $repositoryDestination)) {
         }
     }
 }
+
+$pythonWheelFiles = @()
+foreach ($wheelFile in @(Get-TreeFiles $wheelhouseDestination)) {
+    $wheelRecord = [ordered]@{
+        path = Get-RelativePathFromRoot $wheelFile.FullName $releaseRoot
+        size = [long]$wheelFile.Length
+        sha256 = Get-Sha256 $wheelFile.FullName
+    }
+    $pythonWheelFiles += $wheelRecord
+    $thirdPartyArtifacts += [ordered]@{
+        path = $wheelRecord.path
+        size = $wheelRecord.size
+        sha256 = $wheelRecord.sha256
+        licenseStatus = "NOT_DETERMINED"
+    }
+}
 $webView2SdkRoot = Join-Path $releaseRoot "app\desktop\webview2-sdk"
 if (Test-Path -LiteralPath $webView2SdkRoot -PathType Container) {
     foreach ($sdkFile in @(Get-TreeFiles $webView2SdkRoot | Sort-Object FullName)) {
@@ -619,7 +801,7 @@ if (Test-Path -LiteralPath $webView2SdkRoot -PathType Container) {
 }
 
 $manifest = [ordered]@{
-    schemaVersion = 1
+    schemaVersion = 2
     packageType = "orderly-offline-source"
     projectVersion = $projectVersion
     gitCommit = $gitCommit
@@ -629,6 +811,14 @@ $manifest = [ordered]@{
     jdkMajor = Get-JdkMajor
     mavenVersion = Get-MavenVersion
     mavenRepositoryRoot = "maven-repository"
+    pythonVersion = $pythonEnvironment.Version
+    pythonImplementation = $pythonEnvironment.Implementation
+    pythonArchitecture = $pythonEnvironment.Platform
+    pythonWheelPlatform = "win_amd64"
+    pythonPipVersion = $pythonEnvironment.PipVersion
+    pythonWheelhouseRoot = "python-wheelhouse"
+    pythonWheelNames = @($pythonWheelNames)
+    pythonWheelFiles = @($pythonWheelFiles | Sort-Object { $_.path })
     projectPoms = @($projectPoms | Sort-Object { $_.path })
     mavenRepositoryFiles = @($repositoryManifestFiles | Sort-Object { $_.path })
 }
@@ -636,7 +826,7 @@ Write-JsonFile (Join-Path $releaseRoot "maven-manifest.json") $manifest
 
 $thirdPartyManifest = [ordered]@{
     schemaVersion = 1
-    scope = "Maven repository artifacts and the pinned WebView2 SDK captured by the full online warm build"
+    scope = "Maven repository artifacts, Python 3.14 Windows x64 wheels, and the pinned WebView2 SDK"
     licenseConclusion = "NOT_DETERMINED"
     warning = "This inventory is not a license review or legal conclusion. License files and artifact metadata have not been verified."
     artifacts = @($thirdPartyArtifacts | Sort-Object { $_.path })
@@ -648,8 +838,9 @@ $licenseRisk = @'
 
 Status: **NOT_DETERMINED**
 
-This offline source package contains a Maven repository snapshot captured during a full build
-and the pinned Microsoft WebView2 SDK files. The included `third-party-artifacts.json` lists
+This offline source package contains a Maven repository snapshot captured during a full build,
+a CPython 3.14 Windows x64 wheelhouse, and the pinned Microsoft WebView2 SDK files.
+The included `third-party-artifacts.json` lists
 captured third-party files with sizes and SHA-256 hashes. It does not establish license
 compatibility, attribution completeness, or redistribution rights.
 
@@ -668,4 +859,4 @@ Remove-ControlledTree $releaseStageRoot "离线包暂存目录"
 Remove-ControlledTree $workRoot "Maven 预热工作目录"
 
 Write-Host "离线源码包已生成：$zipPath"
-Write-Host "源码文件：$sourceFileCount；Maven 仓库文件：$repositoryFileCount；ZIP SHA-256：$zipHash"
+Write-Host "源码文件：$sourceFileCount；Maven 仓库文件：$repositoryFileCount；Python wheel：$wheelCount；ZIP SHA-256：$zipHash"

@@ -1,22 +1,24 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
 # 用途：
-#   安全解压并验证 Orderly 离线源码发布 ZIP，然后在包内以严格 Maven 离线模式执行完整构建。
+#   安全解压并验证 Orderly 离线源码发布 ZIP，然后在严格离线的 Maven 与 Python
+#   wheelhouse 环境中执行完整构建和 Python 测试。
 #
 # 输入：
 #   -PackagePath 指向 package-offline.ps1 生成的 ZIP；同目录必须存在同名 .sha256。
-#   验证机必须使用与清单一致的 JDK 主版本和精确 Maven 版本。
+#   验证机必须使用与清单一致的 JDK 主版本、精确 Maven 版本和 Python 3.14。
 #   -MaxParallel 原样透传给包内 build.ps1，默认 1；验证器本身不实现调度。
-#   验证只执行包内 Maven 构建与 Java 测试，不要求 Node/Python 测试环境，也不运行 Node/Python 测试。
+#   验证不要求 Node 测试环境；Python 使用包内 wheelhouse 新建环境，不访问包索引。
 #
 # 副作用：
-#   只在 target/orderly-offline/verify-* 中解压和执行构建；结束后清理临时目录，不访问 Maven 远端。
-#   该脚本只证明 Maven 构建离线，不证明 Python/Node 或整个应用可以离线安装和运行。
+#   只在 target/orderly-offline/verify-* 中解压和执行构建；结束后清理临时目录，
+#   Maven 和 Python 均不访问远端索引。Node 依赖仍不属于离线源码包承诺。
 #
 # 安全边界：
 #   ZIP 条目、清单路径、解压路径和递归清理都进行根目录、路径穿越、重复项与重解析点校验。
 #   禁止路径、额外文件、缺失文件、重复项、大小或 SHA-256 不符均失败；
-#   构建始终传入 -Offline 和包内 maven-repository。
+#   构建始终传入 -Offline 和包内 maven-repository；Python 安装始终传入
+#   --no-index 和包内 python-wheelhouse。
 
 param(
     [Parameter(Mandatory = $true, Position = 0)]
@@ -329,6 +331,36 @@ function Get-JdkMajor {
     return [int]$Matches.major
 }
 
+function Get-PythonVersion {
+    $python = Get-Command python -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if (-not $python) {
+        throw "未找到 python；验证 Python wheelhouse 需要 Python 3.14。"
+    }
+    $result = Invoke-NativeCapture -FilePath $python.Source -Arguments @(
+        "-c",
+        "import platform, sys; sys.stdout.reconfigure(encoding='utf-8'); print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}'); print(platform.python_implementation()); print(platform.machine())"
+    )
+    if ($result.ExitCode -ne 0) {
+        throw "无法读取当前 Python 版本：`n$($result.Output)"
+    }
+    $lines = @($result.Output -split "\r?\n" |
+        ForEach-Object { $_.Trim() } |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($lines.Count -lt 3 -or
+            $lines[0] -notmatch '^3\.14\.\d+$' -or
+            $lines[1] -ne "CPython" -or
+            $lines[2] -ne "AMD64") {
+        throw "Python wheelhouse 验证需要 Windows x64 CPython 3.14；当前输出：`n$($result.Output)"
+    }
+    return [pscustomobject]@{
+        Executable = $python.Source
+        Version = $lines[0]
+        Implementation = $lines[1]
+        Platform = $lines[2]
+    }
+}
+
 function Get-MavenVersion {
     param([Parameter(Mandatory = $true)][string]$RepositoryPath)
     $args = @(
@@ -457,7 +489,8 @@ try {
         "third-party-artifacts.json",
         "THIRD-PARTY-LICENSE-RISK.md",
         "pom.xml",
-        "maven-repository"
+        "maven-repository",
+        "python-wheelhouse"
     )
     foreach ($requiredPath in $requiredPaths) {
         $requiredFullPath = Assert-PathWithin (
@@ -481,7 +514,7 @@ try {
         throw "maven-manifest.json 内容为空。"
     }
     $schemaVersion = [int](Get-RequiredProperty $manifest "schemaVersion" "maven-manifest.json")
-    if ($schemaVersion -ne 1) {
+    if ($schemaVersion -ne 2) {
         throw "不支持 maven-manifest.json schemaVersion：$schemaVersion"
     }
     $projectVersion = [string](Get-RequiredProperty $manifest "projectVersion" "maven-manifest.json")
@@ -524,6 +557,54 @@ try {
     $currentMavenVersion = Get-MavenVersion $repositoryPath
     if ($mavenVersion -ne $currentMavenVersion) {
         throw "Maven 版本不匹配。清单=$mavenVersion 当前=$currentMavenVersion"
+    }
+    $pythonVersion = [string](
+        Get-RequiredProperty $manifest "pythonVersion" "maven-manifest.json"
+    )
+    $pythonImplementation = [string](
+        Get-RequiredProperty $manifest "pythonImplementation" "maven-manifest.json"
+    )
+    $pythonArchitecture = [string](
+        Get-RequiredProperty $manifest "pythonArchitecture" "maven-manifest.json"
+    )
+    $pythonWheelPlatform = [string](
+        Get-RequiredProperty $manifest "pythonWheelPlatform" "maven-manifest.json"
+    )
+    $pythonPipVersion = [string](
+        Get-RequiredProperty $manifest "pythonPipVersion" "maven-manifest.json"
+    )
+    $pythonWheelhouseRoot = [string](
+        Get-RequiredProperty $manifest "pythonWheelhouseRoot" "maven-manifest.json"
+    )
+    if ($pythonArchitecture -ne "AMD64" -or
+            $pythonWheelPlatform -ne "win_amd64" -or
+            $pythonImplementation -ne "CPython" -or
+            $pythonVersion -notmatch '^3\.14\.\d+$' -or
+            [string]::IsNullOrWhiteSpace($pythonPipVersion) -or
+            $pythonWheelhouseRoot -ne "python-wheelhouse") {
+        throw "maven-manifest.json 的 Python 平台、实现或版本无效。"
+    }
+    $pythonWheelNames = @(
+        Get-RequiredProperty $manifest "pythonWheelNames" "maven-manifest.json"
+    )
+    if ($pythonWheelNames.Count -eq 0 -or
+            @($pythonWheelNames | Where-Object {
+                [string]::IsNullOrWhiteSpace([string]$_) -or
+                [string]$_ -notmatch '^[A-Za-z0-9._+!-]+\.whl$'
+            }).Count -ne 0) {
+        throw "maven-manifest.json 的 Python wheel 名称清单无效。"
+    }
+    $currentPython = Get-PythonVersion
+    if ($currentPython.Version -ne $pythonVersion -or
+            $currentPython.Implementation -ne $pythonImplementation -or
+            $currentPython.Platform -ne $pythonArchitecture) {
+        throw "Python 版本不匹配。清单=$pythonVersion/$pythonImplementation/$pythonArchitecture 当前=$($currentPython.Version)/$($currentPython.Implementation)/$($currentPython.Platform)"
+    }
+    $wheelhousePath = Assert-PathWithin (
+        Join-Path $verificationRoot $pythonWheelhouseRoot
+    ) $verificationRoot "Python wheelhouse"
+    if (-not (Test-Path -LiteralPath $wheelhousePath -PathType Container)) {
+        throw "Python wheelhouse 目录缺失：$pythonWheelhouseRoot"
     }
 
     $pomPaths = @(Get-RequiredProperty $manifest "projectPoms" "maven-manifest.json")
@@ -597,8 +678,12 @@ try {
                 "maven-repository/",
                 [System.StringComparison]::Ordinal
             ) -or
+                $sourceLookup.StartsWith(
+                    "python-wheelhouse/",
+                    [System.StringComparison]::Ordinal
+                ) -or
                 $metadataFileSet.ContainsKey($sourceLookup)) {
-            throw "sourceFiles 不得记录 Maven 仓库或发布元数据路径：$sourceRelativePath"
+            throw "sourceFiles 不得记录依赖仓库或发布元数据路径：$sourceRelativePath"
         }
         $sourceSize = [long](
             Get-RequiredProperty $sourceRecord "size" "sourceFiles"
@@ -638,6 +723,10 @@ try {
                 "maven-repository/",
                 [System.StringComparison]::Ordinal
             ) -and
+                -not $lookup.StartsWith(
+                    "python-wheelhouse/",
+                    [System.StringComparison]::Ordinal
+                ) -and
                 -not $metadataFileSet.ContainsKey($lookup)) {
             $lookup
         }
@@ -756,6 +845,75 @@ try {
         }
     }
 
+    $pythonWheelRecords = @(
+        Get-RequiredProperty $manifest "pythonWheelFiles" "maven-manifest.json"
+    )
+    if ($pythonWheelRecords.Count -eq 0) {
+        throw "maven-manifest.json 未记录任何 Python wheel。"
+    }
+    $wheelSeen = @{}
+    $manifestWheelSet = @()
+    foreach ($wheelRecord in $pythonWheelRecords) {
+        $wheelRelativePath = [string](
+            Get-RequiredProperty $wheelRecord "path" "pythonWheelFiles"
+        )
+        Assert-UniqueRelativePath $wheelRelativePath $wheelSeen "Python wheel 路径"
+        if (-not $wheelRelativePath.StartsWith(
+                "python-wheelhouse/",
+                [System.StringComparison]::Ordinal
+            ) -or
+                $wheelRelativePath -notmatch '\.whl$') {
+            throw "Python wheel 路径无效：$wheelRelativePath"
+        }
+        $wheelSize = [long](
+            Get-RequiredProperty $wheelRecord "size" "pythonWheelFiles"
+        )
+        $wheelHash = [string](
+            Get-RequiredProperty $wheelRecord "sha256" "pythonWheelFiles"
+        )
+        if ($wheelSize -le 0 -or $wheelHash -notmatch '^[0-9a-fA-F]{64}$') {
+            throw "Python wheel 大小或 SHA-256 无效：$wheelRelativePath"
+        }
+        $wheelFullPath = Get-PackagePath `
+            $wheelRelativePath `
+            $verificationRoot `
+            "Python wheel"
+        if (-not (Test-Path -LiteralPath $wheelFullPath -PathType Leaf)) {
+            throw "Python wheel 缺失：$wheelRelativePath"
+        }
+        if ((Get-Item -LiteralPath $wheelFullPath -Force).Length -ne $wheelSize -or
+                (Get-Sha256 $wheelFullPath) -ne $wheelHash.ToLowerInvariant()) {
+            throw "Python wheel 大小或 SHA-256 不符：$wheelRelativePath"
+        }
+        $manifestWheelSet += $wheelRelativePath.ToLowerInvariant()
+    }
+    $actualWheelSet = @(Get-TreeFiles $wheelhousePath | ForEach-Object {
+        $relativePath = Get-RelativePathFromRoot $_.FullName $verificationRoot
+        if ($relativePath -notmatch '\.whl$') {
+            throw "Python wheelhouse 含非 wheel 文件：$relativePath"
+        }
+        $relativePath.ToLowerInvariant()
+    } | Sort-Object)
+    $expectedWheelSet = @($manifestWheelSet | Sort-Object)
+    if (($actualWheelSet -join "|") -ne ($expectedWheelSet -join "|")) {
+        $missing = @($expectedWheelSet | Where-Object {
+            $actualWheelSet -notcontains $_
+        })
+        $extra = @($actualWheelSet | Where-Object {
+            $expectedWheelSet -notcontains $_
+        })
+        throw "Python wheel 清单不符。缺失=$($missing -join ',') 额外=$($extra -join ',')"
+    }
+    $actualWheelNames = @($actualWheelSet | ForEach-Object {
+        [System.IO.Path]::GetFileName($_)
+    } | Sort-Object)
+    $expectedWheelNames = @($pythonWheelNames | ForEach-Object {
+        [string]$_
+    } | Sort-Object)
+    if (($actualWheelNames -join "|") -ne ($expectedWheelNames -join "|")) {
+        throw "Python wheel 名称清单不符。"
+    }
+
     $thirdPartyPath = Join-Path $verificationRoot "third-party-artifacts.json"
     try {
         $thirdPartyManifest = Get-Content -Raw -Encoding UTF8 -LiteralPath $thirdPartyPath |
@@ -793,7 +951,13 @@ try {
             "app/desktop/webview2-sdk/",
             [System.StringComparison]::Ordinal
         )
-        if (-not $isMavenArtifact -and -not $isWebView2Artifact) {
+        $isPythonWheel = $artifactPath.StartsWith(
+            "python-wheelhouse/",
+            [System.StringComparison]::Ordinal
+        ) -and $artifactPath -match '\.whl$'
+        if (-not $isMavenArtifact -and
+                -not $isWebView2Artifact -and
+                -not $isPythonWheel) {
             throw "第三方制品路径无效：$artifactPath"
         }
         if ($isMavenArtifact -and
@@ -839,7 +1003,8 @@ try {
                 Get-RelativePathFromRoot $_.FullName $verificationRoot
             } |
             Where-Object { $_ -match '\.(?:dll|txt|md)$' } |
-            ForEach-Object { $_.ToLowerInvariant() })
+            ForEach-Object { $_.ToLowerInvariant() }) +
+        @($manifestWheelSet)
     ) | Where-Object { $null -ne $_ } | Sort-Object
     $expectedThirdPartySet = @($thirdPartySeen.Keys | Sort-Object)
     if (($actualThirdPartySet -join "|") -ne ($expectedThirdPartySet -join "|")) {
@@ -854,6 +1019,20 @@ try {
         throw "离线包缺少 scripts/build.ps1。"
     }
     Assert-NoReparsePoint $buildScript "离线包构建脚本"
+    $ensureEnvScript = Join-Path $verificationRoot "ai\scripts\ensure-env.ps1"
+    if (-not (Test-Path -LiteralPath $ensureEnvScript -PathType Leaf)) {
+        throw "离线包缺少 ai/scripts/ensure-env.ps1。"
+    }
+    Assert-NoReparsePoint $ensureEnvScript "Python 环境脚本"
+    Write-Host "使用包内 Python wheelhouse 创建隔离环境，并禁止包索引。"
+    $offlineVenvRoot = Join-Path $verificationRoot ".offline-python-venv"
+    $offlinePython = & $ensureEnvScript `
+        -Wheelhouse $wheelhousePath `
+        -VenvRoot $offlineVenvRoot
+    if (-not $? -or -not $offlinePython -or
+            -not (Test-Path -LiteralPath $offlinePython -PathType Leaf)) {
+        throw "包内 Python wheelhouse 环境创建失败。"
+    }
     Push-Location $verificationRoot
     try {
         Write-Host "在包内执行严格离线 Maven 构建。"
@@ -861,11 +1040,26 @@ try {
         if (-not $? -or $LASTEXITCODE -ne 0) {
             throw "包内严格离线构建失败，退出码：$LASTEXITCODE"
         }
+        Write-Host "在包内执行 Python AI 离线测试。"
+        Push-Location (Join-Path $verificationRoot "ai")
+        try {
+            & $offlinePython -m compileall -q src tests
+            if (-not $? -or $LASTEXITCODE -ne 0) {
+                throw "包内 Python 语法检查失败，退出码：$LASTEXITCODE"
+            }
+            & $offlinePython -m pytest
+            if (-not $? -or $LASTEXITCODE -ne 0) {
+                throw "包内 Python 测试失败，退出码：$LASTEXITCODE"
+            }
+        }
+        finally {
+            Pop-Location
+        }
     }
     finally {
         Pop-Location
     }
-    Write-Host "离线包验证通过：包内 Maven 模块与宿主已使用 -o 构建完成。"
+    Write-Host "离线包验证通过：Maven 使用 -o 构建，Python 使用 --no-index wheelhouse 测试完成。"
 }
 catch {
     $failure = $_

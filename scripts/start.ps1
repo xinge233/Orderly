@@ -9,8 +9,8 @@
 #   -BackgroundModules 先只构建控制模块与宿主，随后由后台队列并行构建并单线程追加业务模块。
 #   -Offline 将严格 Maven 离线模式及可选 -MavenRepository 透传给 build.ps1，
 #   并要求复用现有 ai/.venv；该开关不宣称 Node 或整个应用离线。
-#   -MavenOffline 只让 Maven 使用包内 maven-repository 严格离线构建，
-#   Python 环境仍由 ensure-env.ps1 正常准备。
+#   -MavenOffline 让 Maven 使用包内 maven-repository 严格离线构建；
+#   若包内存在 python-wheelhouse，则 Python 依赖也只用该目录安装。
 #   -AiExecutable 使用应用目录内的 PyInstaller AI 可执行文件，跳过 Python 环境准备。
 #   -MaxParallel 原样透传给前台完整构建，默认 1；后台并发由宿主持久化设置决定。
 #   JAVA_HOME 必须指向 JDK 21，模块和主题目录由仓库根目录推导。
@@ -59,6 +59,7 @@ $hostRoot = Join-Path $repoRoot "app\host"
 $modulesRoot = Join-Path $repoRoot "target\orderly-modules"
 $themesRoot = Join-Path $repoRoot "themes"
 $aiEnvScript = Join-Path $repoRoot "ai\scripts\ensure-env.ps1"
+$pythonWheelhouse = Join-Path $repoRoot "python-wheelhouse"
 $buildManifestPath = Join-Path $repoRoot "target\build-manifest.json"
 $aiExecutablePath = if ([string]::IsNullOrWhiteSpace($AiExecutable)) {
     ""
@@ -197,6 +198,37 @@ function Wait-JavaHost {
         Start-Sleep -Milliseconds 250
     }
     throw "等待 Java 宿主存活检查超时：$BaseUrl/api/health/live"
+}
+
+function Get-PythonInterpreter {
+    param([switch]$UseWheelhouse)
+
+    if ($UseWheelhouse) {
+        if (-not (Test-Path -LiteralPath $aiEnvScript -PathType Leaf)) {
+            throw "未找到 Python AI 环境脚本：$aiEnvScript"
+        }
+        if (-not (Test-Path -LiteralPath $pythonWheelhouse -PathType Container)) {
+            throw "严格离线启动需要现有 ai/.venv，或包含 python-wheelhouse 的离线源码包。"
+        }
+        $python = & $aiEnvScript -Wheelhouse $pythonWheelhouse
+    }
+    elseif ($Offline) {
+        # -Offline 只证明 Maven 严格离线，明确复用现有环境，不触发 pip。
+        $python = Join-Path $repoRoot "ai\.venv\Scripts\python.exe"
+        if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
+            throw "严格离线启动需要现有 ai/.venv；未运行 ensure-env.ps1，也不会联网安装 Python 依赖。"
+        }
+    }
+    else {
+        if (-not (Test-Path -LiteralPath $aiEnvScript -PathType Leaf)) {
+            throw "未找到 Python AI 环境脚本：$aiEnvScript"
+        }
+        $python = & $aiEnvScript
+    }
+    if (-not $python -or -not (Test-Path -LiteralPath $python -PathType Leaf)) {
+        throw "Python AI 环境准备失败。"
+    }
+    return $python
 }
 
 function ConvertTo-ProcessArgument {
@@ -343,6 +375,7 @@ function Invoke-BackgroundStart {
         [switch]$OfflineMode,
         [switch]$SkipMavenTests,
         [switch]$UseMavenOffline,
+        [switch]$UsePythonWheelhouse,
         [string]$Repository,
         [switch]$SkipBackgroundModules
     )
@@ -493,21 +526,7 @@ function Invoke-BackgroundStart {
                     -PassThru
             }
             else {
-            if ($OfflineMode) {
-                $python = Join-Path $repoRoot "ai\.venv\Scripts\python.exe"
-                if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
-                    throw "严格离线启动需要现有 ai/.venv。"
-                }
-            }
-            else {
-                if (-not (Test-Path -LiteralPath $aiEnvScript -PathType Leaf)) {
-                    throw "未找到 Python AI 环境脚本：$aiEnvScript"
-                }
-                $python = & $aiEnvScript
-            }
-            if (-not $python -or -not (Test-Path -LiteralPath $python -PathType Leaf)) {
-                throw "Python AI 环境准备失败。"
-            }
+            $python = Get-PythonInterpreter -UseWheelhouse:$UsePythonWheelhouse
             $aiProcess = Start-Process `
                 -FilePath $python `
                 -ArgumentList (Join-ProcessArguments @(
@@ -665,28 +684,21 @@ if ($BackgroundModules -or $null -ne $runtime) {
         -OfflineMode:$Offline `
         -SkipMavenTests:(-not $RuntimeManifest) `
         -UseMavenOffline:($Offline -or $MavenOffline) `
+        -UsePythonWheelhouse:($MavenOffline -and
+            (Test-Path -LiteralPath $pythonWheelhouse -PathType Container)) `
         -Repository $MavenRepository `
         -SkipBackgroundModules:($null -ne $runtime)
     return
 }
 
-$python = ""
-if ([string]::IsNullOrWhiteSpace($AiExecutable) -and $Offline) {
-    # 严格 Maven 离线启动不得触发 ensure-env 的 pip 网络安装；复用已准备好的 AI 环境。
-    $python = Join-Path $repoRoot "ai\.venv\Scripts\python.exe"
-    if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
-        throw "严格离线启动需要现有 ai/.venv；未运行 ensure-env.ps1，也不会联网安装 Python 依赖。"
-    }
+$python = if ([string]::IsNullOrWhiteSpace($AiExecutable)) {
+    Get-PythonInterpreter -UseWheelhouse:(
+        $MavenOffline -and
+        (Test-Path -LiteralPath $pythonWheelhouse -PathType Container)
+    )
 }
-elseif ([string]::IsNullOrWhiteSpace($AiExecutable)) {
-    if (-not (Test-Path -LiteralPath $aiEnvScript -PathType Leaf)) {
-        throw "未找到 Python AI 环境脚本：$aiEnvScript"
-    }
-    $python = & $aiEnvScript
-}
-if ([string]::IsNullOrWhiteSpace($AiExecutable) -and
-        (-not $python -or -not (Test-Path -LiteralPath $python -PathType Leaf))) {
-    throw "Python AI 环境准备失败。"
+else {
+    ""
 }
 
 # 以下所有启动命令都以仓库根为工作目录；finally 必须恢复调用方目录和环境变量。

@@ -68,7 +68,7 @@
 .\scripts\build.ps1 -Offline -MavenRepository .\.m2-repository -MaxParallel 3
 ```
 
-`gate.ps1`、`start.ps1`、`modularity.ps1` 与 `verify-offline.ps1` 接受相同的 `-MaxParallel` 并只透传给 `build.ps1`，不复制并行调度逻辑。`gate.ps1`、`start.ps1` 与 `modularity.ps1` 也透传 `-Offline`、`-MavenRepository`。`start.ps1 -MavenOffline` 只让 Maven 使用仓库根目录下的 `maven-repository` 严格离线构建，Python 环境仍由 `ensure-env.ps1` 正常准备；`-Offline` 则进一步要求直接复用现有 `ai/.venv`，不会联网准备 Python 环境。离线范围只覆盖 Maven 构建，不代表 Python、Node 或整个应用已经支持离线安装。
+`gate.ps1`、`start.ps1`、`modularity.ps1` 与 `verify-offline.ps1` 接受相同的 `-MaxParallel` 并只透传给 `build.ps1`，不复制并行调度逻辑。`gate.ps1`、`start.ps1` 与 `modularity.ps1` 也透传 `-Offline`、`-MavenRepository`。`start.ps1 -MavenOffline` 让 Maven 使用包内 `maven-repository` 严格离线构建；离线源码包同时包含 `python-wheelhouse` 时，Python 依赖也只从该目录安装。`-Offline` 仍要求直接复用现有 `ai/.venv`，不会联网准备 Python 环境。Node 测试依赖不属于离线源码包承诺。
 
 Java 宿主只监听 `127.0.0.1:8080`，Python AI 服务使用每次启动分配的 `127.0.0.1` 临时端口和随机 Bearer Token。源码开发可打开 <http://127.0.0.1:8080/>；Windows 完整版在健康检查通过后打开 WebView2 窗口。后台模式先等待 Java 健康检查，再启动模块构建；Python 环境准备与 AI 服务启动同时进行，不会阻塞框架首屏。宿主或 AI 服务异常退出时，启动脚本会清理本次启动的子进程。后台日志与模块状态分别位于 `target/background/`、`target/module-build-status.json` 和 `target/module-build-priority.json`。
 
@@ -130,7 +130,7 @@ Java 宿主只监听 `127.0.0.1:8080`，Python AI 服务使用每次启动分配
 
 正式发布提供三类资产：`Orderly-0.1.0.exe` 当前用户安装器、`Orderly-0.1.0-full-app.zip` 完整应用归档，以及 `Orderly-0.1.0-offline-source.zip` 离线源码包；每个资产都有同名 `.sha256`。完整版和源码包必须来自同一个干净 Git 提交和同一源码树摘要。发布预检、冻结、Dry Run、安装验收和止损规则见 `docs/agents/release-runbook.md`。
 
-完整版构建需要 WiX Toolset 3.x；普通用户不需要安装 WiX。构建物应放在仓库外：
+离线源码包生成需要 JDK 21、Maven 3.9+ 以及 Windows x64 CPython 3.14 和 pip。打包会下载并登记 `ai[dev]` 所需的 wheel，包括构建所需的 `setuptools`；不需要 Node 环境。完整版构建需要 WiX Toolset 3.x；普通用户不需要安装 WiX。构建物应放在仓库外：
 
 ```powershell
 .\scripts\package-full.ps1 -OutputDirectory D:\Orderly-artifacts\0.1.0
@@ -157,9 +157,9 @@ Java 宿主只监听 `127.0.0.1:8080`，Python AI 服务使用每次启动分配
 .\scripts\verify-offline.ps1 .\target\orderly-offline\Orderly-0.1.0-offline-source.zip
 ```
 
-`sourceTreeSha256` 是对排序后的源码路径、文件大小和 SHA-256 组成规范文本计算的稳定摘要，`sourceFiles` 同时记录每个源码文件的大小和哈希；验证脚本双向核对源码、POM、Maven 仓库和第三方 JAR/POM 集合，最后在包内运行 `build.ps1 -Offline`。正式 ZIP 必须由维护者上传到对应 Git Tag 的 GitHub Release。第三方清单中的许可状态固定为 `NOT_DETERMINED`，不是法律或许可兼容性结论。
+`sourceTreeSha256` 是对排序后的源码路径、文件大小和 SHA-256 组成规范文本计算的稳定摘要，`sourceFiles` 同时记录每个源码文件的大小和哈希；验证脚本双向核对源码、POM、Maven 仓库、Python wheelhouse 和第三方制品集合，最后在包内运行 `build.ps1 -Offline`，并用新虚拟环境执行 `pip install --no-index` 和 Python 测试。Python wheelhouse 固定面向 Windows x64 CPython 3.14；Linux、macOS 或 32 位 Windows 不能复用这组二进制 wheel。正式 ZIP 必须由维护者上传到对应 Git Tag 的 GitHub Release。第三方清单中的许可状态固定为 `NOT_DETERMINED`，不是法律或许可兼容性结论。
 
-解压正式离线包后直接运行根目录的 `启动归序.cmd`。该入口发现同目录存在 `maven-repository` 时，会无参数调用 `start.ps1 -MavenOffline -BackgroundModules`，因此 Maven 依赖和构建插件只从包内仓库读取，并先打开框架、再逐个准备业务模块。需要自定义端口时可显式执行：
+解压正式离线包后直接运行根目录的 `启动归序.cmd`。该入口发现同目录存在 `maven-repository` 时，会无参数调用 `start.ps1 -MavenOffline -BackgroundModules`，因此 Maven 依赖、构建插件和 Python wheel 只从包内仓库读取，并先打开框架、再逐个准备业务模块。需要自定义端口时可显式执行：
 
 ```powershell
 .\scripts\start.ps1 -MavenOffline -BackgroundModules -Port 8081

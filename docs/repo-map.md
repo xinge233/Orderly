@@ -137,8 +137,8 @@
 | 构建与分层启动 | `.\scripts\build.ps1 -MaxParallel 3` 或 `.\scripts\test-build-parallel.ps1`；分层启动用 `.\scripts\start.ps1 -BackgroundModules` 先启动控制模块与宿主，再按默认两路、可调 1-4 的队列并行构建并由单线程发布业务模块 |
 | WebView2 宿主 | 构建用 `.\scripts\build-webview2-host.ps1`；自检用 `.\scripts\test-webview2-host.ps1` |
 | 构建检测、运行包与完整版 | `test-build-plan.ps1` 与 `build-plan.ps1` 校验输入；`package-runtime.ps1`、`verify-runtime.ps1` 处理轻量包；`package-full.ps1 -OutputDirectory <目录>` 和 `verify-full.ps1` 处理内置 JDK、Maven、AI 的完整版 |
-| 离线源码包 | 生成用 `.\scripts\package-offline.ps1`，脏快照加 `-AllowDirtySnapshot`；验证用 `.\scripts\verify-offline.ps1 <zip>` |
-| 启动 | 开发路径用 `.\scripts\start.ps1 -BackgroundModules`；预构建运行包执行 `.\启动归序.cmd` 后直接校验运行清单并启动；离线源码包使用包内 `maven-repository` 和后台模块队列 |
+| 离线源码包 | 生成用 `.\scripts\package-offline.ps1`，脏快照加 `-AllowDirtySnapshot`；验证用 `.\scripts\verify-offline.ps1 <zip>`；包内同时缓存 Maven 与 Windows x64 CPython 3.14 wheel |
+| 启动 | 开发路径用 `.\scripts\start.ps1 -BackgroundModules`；预构建运行包执行 `.\启动归序.cmd` 后直接校验运行清单并启动；离线源码包使用包内 `maven-repository`、`python-wheelhouse` 和后台模块队列 |
 | 发布模块目录 | `.\scripts\export-module-distribution.ps1` 生成源码 ZIP 与 `catalog.json`；手动运行 GitHub Action 更新 `module-distribution` 分支 |
 | HTTP 烟测 | `.\scripts\smoke.ps1` |
 
