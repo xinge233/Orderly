@@ -4820,7 +4820,6 @@ body.motion-preview-mode .main-content {
     position: absolute;
     display: grid;
     grid-template-rows: minmax(0, 1fr) auto;
-    overflow: hidden;
     border: 1px solid var(--color-line);
     border-radius: var(--radius-lg);
     background: var(--color-surface-raised);
@@ -4828,6 +4827,29 @@ body.motion-preview-mode .main-content {
     color: var(--color-text);
     pointer-events: auto;
     outline: none;
+}
+
+.module-sidebar-notice__surface {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    grid-row: 1 / -1;
+    min-width: 0;
+    overflow: hidden;
+    border-radius: inherit;
+}
+
+.module-sidebar-notice[data-tail]::before {
+    content: "";
+    position: absolute;
+    left: -1px;
+    top: clamp(12px, var(--notice-tail-y), calc(100% - 12px));
+    width: 10px;
+    height: 10px;
+    background: var(--color-surface-raised);
+    border-left: 1px solid var(--color-line);
+    border-bottom: 1px solid var(--color-line);
+    transform: translate(-50%, -50%) rotate(45deg);
+    pointer-events: none;
 }
 
 .module-sidebar-notice[data-motion-state="opening"] {
