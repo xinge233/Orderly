@@ -134,3 +134,23 @@ def test_endpoint_builder_appends_chat_completions_once():
         chat_completions_endpoint("https://host.example/v1/chat/completions")
         == "https://host.example/v1/chat/completions"
     )
+
+
+def test_connection_test_prompt_is_loaded_from_markdown_resource():
+    observed: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        observed["payload"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "OK"}}]},
+        )
+
+    provider = OpenAICompatibleProvider(transport=httpx.MockTransport(handler))
+    asyncio.run(provider.test(provider_config()))
+
+    payload = observed["payload"]
+    assert payload["messages"][0] == {
+        "role": "system",
+        "content": "这是连接测试。只返回 OK。",
+    }

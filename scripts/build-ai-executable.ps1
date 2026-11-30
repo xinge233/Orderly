@@ -102,6 +102,7 @@ $arguments = @(
     "--workpath", $workRoot,
     "--specpath", $specRoot,
     "--paths", (Join-Path $aiRoot "src"),
+    "--add-data", ((Join-Path $aiRoot "src\orderly_ai\prompts") + ";orderly_ai\prompts"),
     "--collect-submodules", "uvicorn",
     "--hidden-import", "uvicorn.logging",
     "--hidden-import", "uvicorn.loops.auto",

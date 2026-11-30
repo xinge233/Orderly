@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import importlib.util
+import sys
 from pathlib import Path
 
 import pytest
 
 
 SCRIPT = Path(__file__).resolve().parents[3] / "ai" / "codegen_agent.py"
+PROMPTS = SCRIPT.parent / "prompts"
 
 
 def load_agent():
@@ -122,6 +124,44 @@ def test_module_prompt_treats_sidebar_as_overlay_outside_module_layout():
     assert "#sidebar" in module_prompt
     assert "#main-content" in module_prompt
     assert "不得为侧栏预留固定左列" in module_prompt
+
+
+def test_prompts_are_loaded_from_module_markdown_files():
+    agent = load_agent()
+    assert PROMPTS.joinpath("生成器通用提示词.md").is_file()
+    assert PROMPTS.joinpath("模块生成提示词.md").is_file()
+    assert PROMPTS.joinpath("动效生成提示词.md").is_file()
+
+    common = agent._prompt("生成器通用提示词.md")
+    module_prompt = agent._system_prompt(
+        mode="module",
+        target_module="",
+        motion_target="module",
+        theme_id="",
+    )
+    motion_prompt = agent._system_prompt(
+        mode="motion",
+        target_module="module_fs",
+        motion_target="module",
+        theme_id="",
+    )
+
+    assert common in module_prompt
+    assert "{{TARGET_RULE}}" not in motion_prompt
+    assert "所选模块为 module_fs。" in motion_prompt
+
+
+def test_missing_module_prompt_fails_closed(monkeypatch, tmp_path):
+    agent = load_agent()
+    monkeypatch.setattr(agent, "PROMPTS_ROOT", tmp_path)
+
+    with pytest.raises(ValueError, match="缺少或无法读取生成器提示词"):
+        agent._system_prompt(
+            mode="module",
+            target_module="",
+            motion_target="module",
+            theme_id="",
+        )
 
 
 def test_normalizes_motion_nodes_and_annotations_with_bounds():

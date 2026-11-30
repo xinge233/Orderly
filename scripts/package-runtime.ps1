@@ -69,6 +69,25 @@ function Copy-RuntimeFile {
     Copy-Item -LiteralPath $Source -Destination $Destination -Force
 }
 
+function Get-OrderlyTrackedPaths {
+    $previousErrorActionPreference = $ErrorActionPreference
+    $previousEncoding = [Console]::OutputEncoding
+    try {
+        $ErrorActionPreference = "Continue"
+        [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+        $paths = @(& git -C $repoRoot -c core.quotepath=false ls-files 2>&1)
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        [Console]::OutputEncoding = $previousEncoding
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
+    if ($exitCode -ne 0) {
+        throw "读取 Git 源码清单失败：$($paths -join ' ')"
+    }
+    return @($paths)
+}
+
 function Copy-RuntimeTree {
     param(
         [Parameter(Mandatory = $true)][string]$Source,
@@ -130,18 +149,7 @@ function Write-ChecksumFile {
 }
 
 function Get-GitSourceTreeSha256 {
-    $previousErrorActionPreference = $ErrorActionPreference
-    try {
-        $ErrorActionPreference = "Continue"
-        $paths = @(& git -C $repoRoot -c core.quotepath=false ls-files 2>&1)
-        $exitCode = $LASTEXITCODE
-    }
-    finally {
-        $ErrorActionPreference = $previousErrorActionPreference
-    }
-    if ($exitCode -ne 0) {
-        throw "读取 Git 源码清单失败：$($paths -join ' ')"
-    }
+    $paths = Get-OrderlyTrackedPaths
     $records = [System.Collections.Generic.List[string]]::new()
     foreach ($relativePath in @($paths | Sort-Object)) {
         $fullPath = Join-Path $repoRoot ([string]$relativePath)
@@ -234,6 +242,9 @@ foreach ($relativeFile in @(
 Copy-RuntimeTree `
     (Join-Path $repoRoot "ai\src\orderly_ai") `
     (Join-Path $releaseRoot "ai\src\orderly_ai")
+Copy-RuntimeTree `
+    (Join-Path $repoRoot "Module\module_system_codegen\ai") `
+    (Join-Path $releaseRoot "Module\module_system_codegen\ai")
 
 $runtimeManifest = [ordered]@{
     schemaVersion = 1

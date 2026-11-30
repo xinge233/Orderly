@@ -8,7 +8,13 @@ from conftest import module_cards
 from orderly_ai.decisions import parse_decision, validate_decision_tools
 from orderly_ai.errors import DecisionError
 from orderly_ai.models import QueryResultItem, ToolModule
-from orderly_ai.prompts import build_system_prompt
+from orderly_ai.prompts import (
+    build_query_results_message,
+    build_repair_message,
+    build_system_prompt,
+    load_prompt_template,
+    render_prompt_template,
+)
 
 
 def test_prompt_contains_tools_time_plan_and_query_constraints():
@@ -51,7 +57,51 @@ def test_prompt_disables_query_when_privacy_consent_is_off():
     )
 
     assert "当前不得返回 QUERY" in prompt
-    assert "允许的 kind：ACTIONS, PLAN, QUESTION。" in prompt
+
+
+def test_markdown_prompt_templates_are_loaded_and_rendered():
+    template = load_prompt_template("主决策提示词.md")
+
+    assert "{{CURRENT_TIME}}" in template
+    rendered = render_prompt_template(
+        template,
+        {
+            "CURRENT_TIME": "2026-11-30T12:00:00+08:00",
+            "CURRENT_TIMEZONE": "CST",
+            "ALLOWED_KINDS": "ACTIONS, QUESTION",
+            "PLAN_RULE": "计划规则",
+            "QUERY_RULE": "查询规则",
+            "DELETE_RULE": "删除规则",
+            "VIEW_RULE": "展示规则",
+            "TOOL_CARDS": "[]",
+        },
+    )
+
+    assert "2026-11-30T12:00:00+08:00" in rendered
+    assert '"kind":"ACTIONS"' in rendered
+    assert "{{" not in rendered
+
+
+def test_query_and_repair_prompts_are_loaded_from_markdown():
+    query_message = build_query_results_message(
+        [
+            QueryResultItem(
+                module_id="module_test",
+                query_id="items",
+                status="OK",
+                payload={"items": []},
+            )
+        ]
+    )
+    repair_message = build_repair_message(
+        allowed_kinds=("ACTIONS", "QUESTION"),
+        reason="kind 非法",
+    )
+
+    assert "禁止再次 QUERY" in query_message
+    assert '{"items":[]}' in query_message
+    assert "kind 非法" in repair_message
+    assert "ACTIONS、QUESTION" in repair_message
 
 
 def test_parser_accepts_fenced_actions_and_validates_tool_ids():

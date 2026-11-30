@@ -124,6 +124,31 @@ class ModuleSummaryServiceTest {
     }
 
     @Test
+    void usesInjectedMarkdownPromptResourceContract() throws Exception {
+        Path material = temporaryDirectory.resolve("prompt.md");
+        Files.writeString(material, "受控正文", StandardCharsets.UTF_8);
+        AtomicReference<AiContracts.ModelCompletionRequest> captured =
+                new AtomicReference<>();
+        AiServiceClient aiService = mock(AiServiceClient.class);
+        when(aiService.settings()).thenReturn(settings(true));
+        when(aiService.completeModel(any())).thenAnswer(invocation -> {
+            captured.set(invocation.getArgument(0));
+            return new AiContracts.ModelCompletionView("安全摘要");
+        });
+        ModuleSummaryService service = new ModuleSummaryService(
+                moduleData(material, "files/material-1/file.md"),
+                aiService,
+                System::nanoTime,
+                "从 Markdown 资源加载的摘要提示词"
+        );
+
+        service.summarize("module_materials", "files/material-1/file.md");
+
+        assertThat(captured.get().systemPrompt())
+                .isEqualTo("从 Markdown 资源加载的摘要提示词");
+    }
+
+    @Test
     void neverCallsTheModelWhenLocalImageOcrIsUnavailable() throws Exception {
         Path image = temporaryDirectory.resolve("material.png");
         Files.write(image, new byte[]{(byte) 0x89, 'P', 'N', 'G'});

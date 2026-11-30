@@ -188,6 +188,14 @@ try {
         "ai/requirements.txt",
         "ai/scripts/ensure-env.ps1",
         "ai/src/orderly_ai",
+        "ai/src/orderly_ai/prompts/主决策提示词.md",
+        "ai/src/orderly_ai/prompts/查询结果续聊提示词.md",
+        "ai/src/orderly_ai/prompts/格式修复提示词.md",
+        "ai/src/orderly_ai/prompts/模型连通测试提示词.md",
+        "Module/module_system_codegen/ai/codegen_agent.py",
+        "Module/module_system_codegen/ai/prompts/生成器通用提示词.md",
+        "Module/module_system_codegen/ai/prompts/模块生成提示词.md",
+        "Module/module_system_codegen/ai/prompts/动效生成提示词.md",
         "themes"
     )) {
         if (-not (Test-Path -LiteralPath (Join-Path $verificationRoot $required))) {

@@ -26,6 +26,9 @@ packaging = [
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+orderly_ai = ["prompts/*.md"]
+
 [tool.pytest.ini_options]
 addopts = "-q"
 pythonpath = ["src"]

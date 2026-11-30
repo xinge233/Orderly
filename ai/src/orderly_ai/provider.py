@@ -14,6 +14,7 @@ import httpx
 
 from .errors import ProviderError
 from .models import ProviderConfig
+from .prompts import load_prompt_template
 
 
 class OpenAICompatibleProvider:
@@ -98,7 +99,7 @@ class OpenAICompatibleProvider:
     async def test(self, config: ProviderConfig) -> None:
         await self.complete(
             config,
-            "这是连接测试。只返回 OK。",
+            load_prompt_template("模型连通测试提示词.md"),
             [{"role": "user", "content": "连接测试"}],
         )
 

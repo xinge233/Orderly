@@ -28,3 +28,6 @@ ai/.venv/
 # OS metadata
 .DS_Store
 Thumbs.db
+
+# Local-only prompt shortcuts
+程序提示词快捷方式/
