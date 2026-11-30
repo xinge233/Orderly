@@ -506,7 +506,6 @@ function Write-OrderlyBuildManifest {
     $moduleRecords = [System.Collections.Generic.List[object]]::new()
     foreach ($sourceName in $sourceNames) {
         $artifactPath = Join-Path $RepoRoot "target\orderly-modules\$sourceName.jar"
-        $currentInput = Get-OrderlyModuleInputFingerprint $RepoRoot $sourceName
         $existingModule = $existingModules |
             Where-Object { [string]$_.sourceName -eq $sourceName } |
             Select-Object -First 1
@@ -514,18 +513,19 @@ function Write-OrderlyBuildManifest {
         $mustPreserve = $Mode -eq "bootstrap" -and
             $PreserveBusinessModules -and
             -not $sourceName.StartsWith($script:OrderlySystemModulePrefix, [System.StringComparison]::Ordinal)
+        if (-not $mustPreserve -and -not (Test-Path -LiteralPath $artifactPath -PathType Leaf)) {
+            if ($Mode -eq "full" -or $wasBuilt) {
+                throw "模块构建产物缺失：$artifactPath"
+            }
+            continue
+        }
+        $currentInput = Get-OrderlyModuleInputFingerprint $RepoRoot $sourceName
         if ($mustPreserve) {
             if ($null -eq $existingModule -or
                     [string]$existingModule.inputSha256 -ne $currentInput -or
                     -not (Test-OrderlyManifestArtifact -RepoRoot $RepoRoot -Artifact $existingModule.artifact)) {
                 throw "拒绝保留输入已变化或产物无效的业务模块：$sourceName"
             }
-        }
-        if (-not (Test-Path -LiteralPath $artifactPath -PathType Leaf)) {
-            if ($Mode -eq "full" -or $wasBuilt) {
-                throw "模块构建产物缺失：$artifactPath"
-            }
-            continue
         }
         $artifact = Get-Item -LiteralPath $artifactPath -Force
         if (($artifact.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
