@@ -25,11 +25,15 @@ MODEL_STAGES = {
     "first_output_timeout", "output_idle_timeout",
 }
 MAX_IPC_EVENT_BYTES = 12 * 1024 * 1024
+PROMPTS_ROOT = Path(__file__).resolve().parent / "prompts"
 
 
 class ModelRequestFailure(RuntimeError):
     """Carries a fixed diagnostic stage through the child-process error channel."""
-PROMPTS_ROOT = Path(__file__).resolve().parent / "prompts"
+
+
+class ProposalFailure(ValueError):
+    """Identifies one rejected proposal field without echoing its value."""
 
 
 def main() -> int:
@@ -41,7 +45,7 @@ def main() -> int:
         except json.JSONDecodeError as exc:
             raise ValueError("标准输入不是有效的 JSON 请求") from exc
         result = build_proposal(payload)
-    except ModelRequestFailure as exc:
+    except (ModelRequestFailure, ProposalFailure) as exc:
         print(f"ORDERLY_CODEGEN_STAGE={exc}", file=sys.stderr)
         return 1
     except Exception:  # 模型提案或异常正文可能包含源码及请求内容。
@@ -253,13 +257,13 @@ def _parse_json_object(content: str) -> dict[str, Any]:
         start = text.find("{")
         end = text.rfind("}")
         if start < 0 or end <= start:
-            raise ValueError("模型响应不是 JSON 对象") from exc
+            raise ProposalFailure("proposal_json_invalid") from exc
         try:
             value = json.loads(text[start : end + 1])
         except json.JSONDecodeError as nested:
-            raise ValueError("模型响应不是 JSON 对象") from nested
+            raise ProposalFailure("proposal_json_invalid") from nested
     if not isinstance(value, dict):
-        raise ValueError("模型响应必须是 JSON 对象")
+        raise ProposalFailure("proposal_json_invalid")
     return value
 
 
@@ -271,13 +275,19 @@ def _normalize_proposal(
 ) -> dict[str, Any]:
     summary = _text(proposal.get("summary"))
     if not summary:
-        raise ValueError("提案必须包含 summary")
+        raise ProposalFailure("proposal_summary_missing")
     module_id = _text(proposal.get("moduleId")) or target_module
     if mode == "module" and not module_id:
-        raise ValueError("提案必须包含 moduleId")
+        raise ProposalFailure("proposal_module_id_missing")
     steps = proposal.get("steps")
-    if not isinstance(steps, list) or not steps or len(steps) > MAX_OUTPUT_STEPS:
-        raise ValueError("提案 steps 必须包含 1 至 48 项")
+    if "steps" not in proposal:
+        raise ProposalFailure("proposal_steps_missing")
+    if not isinstance(steps, list):
+        raise ProposalFailure("proposal_steps_type")
+    if not steps:
+        raise ProposalFailure("proposal_steps_empty")
+    if len(steps) > MAX_OUTPUT_STEPS:
+        raise ProposalFailure("proposal_steps_limit")
     normalized = []
     total = 0
     seen: set[str] = set()

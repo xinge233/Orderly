@@ -124,14 +124,14 @@ class OpenAICompatibleProvider:
                                 parts.extend(part)
                                 if len(parts) > MAX_COMPLETION_BYTES:
                                     raise ProviderError("模型输出超过大小限制。")
-                            finished = self._response_content(httpx.Response(200, content=bytes(parts)))
+                            finished = self._response_content(httpx.Response(200, content=bytes(parts)), diagnostics)
                         else:
                             output = bytearray()
                             finished_reason = None
                             async for data in completion_events(response):
                                 if data == b"[DONE]":
                                     break
-                                content, active, reason = completion_delta(data)
+                                content, active, reason = completion_delta(data, diagnostics)
                                 if active:
                                     budget.reschedule(asyncio.get_running_loop().time() + idle_seconds)
                                     if not started:
@@ -140,10 +140,10 @@ class OpenAICompatibleProvider:
                                 output.extend(content.encode("utf-8"))
                                 if len(output) > MAX_COMPLETION_BYTES:
                                     raise ProviderError("模型输出超过大小限制。")
-                                if reason is not None:
-                                    if reason != "stop":
-                                        raise ProviderError("模型未能完整生成结果。")
+                                if reason is not None and finished_reason is None:
                                     finished_reason = reason
+                            if finished_reason is not None and finished_reason != "stop":
+                                raise ProviderError("模型未能完整生成结果。")
                             if finished_reason != "stop" or not output.strip():
                                 raise ProviderError("模型流未返回完整结果。")
                             finished = output.decode("utf-8")
@@ -179,13 +179,15 @@ class OpenAICompatibleProvider:
         }
 
     @staticmethod
-    def _response_content(response: httpx.Response) -> str:
+    def _response_content(response: httpx.Response, diagnostics: ModelDiagnostics | None = None) -> str:
         if not 200 <= response.status_code < 300:
             # 只保留状态码；上游正文可能回显请求内容或秘密。
             raise ProviderError(f"模型服务返回 HTTP {response.status_code}。")
 
         try:
             root: Any = response.json()
+            if diagnostics and isinstance(root, dict):
+                diagnostics.observe_completion(root)
             content = root["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise ProviderError("模型服务返回无法解析的响应。") from exc

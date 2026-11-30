@@ -350,3 +350,71 @@ def test_stream_discards_partial_output_on_truncation():
             provider_config(), "system", [], 0.5, lambda: None, None,
         ))
     assert stream.closed
+
+
+@pytest.mark.parametrize(("finish_reason", "outcome"), [("stop", "success"), ("length", "failure")])
+def test_stream_diagnostics_record_short_output_reason_and_final_usage(finish_reason, outcome, caplog):
+    usage = {
+        "prompt_tokens": 605,
+        "completion_tokens": 14,
+        "total_tokens": 619,
+        "prompt_cache_hit_tokens": 500,
+        "completion_tokens_details": {"reasoning_tokens": 10, "private": "private value"},
+        "prompt_cache_miss_tokens": True,
+    }
+    usage_event = {"id": "upstream-private-id", "choices": [], "usage": usage}
+    stream = CompletionStream([
+        (sse_delta({"reasoning_content": "private reasoning"}), 0),
+        (sse_delta({"content": "短正文"}), 0),
+        (sse_delta({}, finish_reason), 0),
+        (b"data: " + json.dumps(usage_event).encode() + b"\n\ndata: [DONE]\n\n", 0),
+    ])
+    diagnostics = ModelDiagnostics(str(uuid4()))
+    completion = streamed_provider(stream).complete_stream(
+        provider_config(), "private prompt", [], 0.5, lambda: None, diagnostics,
+    )
+    with caplog.at_level("INFO", logger="uvicorn.error"):
+        if outcome == "failure":
+            with pytest.raises(ProviderError):
+                asyncio.run(completion)
+        else:
+            assert asyncio.run(completion) == "短正文"
+    record = diagnostic_record(caplog)
+    assert record["finishReason"] == finish_reason
+    assert record["outcome"] == outcome
+    assert record["contentChars"] == 3
+    assert record["reasoningChars"] == len("private reasoning")
+    assert record["upstreamCompletionIdSha256"] == sha256(b"upstream-private-id").hexdigest()
+    assert record["usage"] == {
+        "prompt_tokens": 605, "completion_tokens": 14, "total_tokens": 619,
+        "prompt_cache_hit_tokens": 500, "reasoning_tokens": 10,
+    }
+    for private in ("upstream-private-id", "private reasoning", "private prompt", "private value", "短正文"):
+        assert private not in caplog.text
+
+
+def test_cancelled_stream_keeps_reasoning_count_and_marks_token_usage_unknown(caplog):
+    stream = CompletionStream([
+        (sse_delta({"reasoning_content": "private reasoning"}), 0),
+        (sse_delta({"content": "unreceived"}), 1),
+    ])
+
+    async def cancel_after_reasoning():
+        output = asyncio.Event()
+        task = asyncio.create_task(streamed_provider(stream).complete_stream(
+            provider_config(), "private prompt", [], 2, output.set, ModelDiagnostics(str(uuid4())),
+        ))
+        await asyncio.wait_for(output.wait(), timeout=1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(cancel_after_reasoning())
+    record = diagnostic_record(caplog)
+    assert record["outcome"] == "cancelled"
+    assert record["contentChars"] == 0
+    assert record["reasoningChars"] == len("private reasoning")
+    assert record["finishReason"] is None
+    assert record["usage"] is None
+    assert "private reasoning" not in caplog.text
+    assert stream.closed

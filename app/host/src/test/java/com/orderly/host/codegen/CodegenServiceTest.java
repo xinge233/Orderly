@@ -38,7 +38,7 @@ class CodegenServiceTest {
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch reply = new CountDownLatch(1);
-        when(runner.propose(any(), any())).thenAnswer(invocation -> {
+        when(runner.propose(any(), any(), any())).thenAnswer(invocation -> {
             entered.countDown();
             assertThat(reply.await(5, TimeUnit.SECONDS)).isTrue();
             return context.mapper().readTree("""
@@ -80,7 +80,7 @@ class CodegenServiceTest {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
         String diagnosticId = UUID.randomUUID().toString();
-        when(runner.propose(any(), any()))
+        when(runner.propose(any(), any(), any()))
                 .thenThrow(new ApiException(HttpStatus.GATEWAY_TIMEOUT, "CODEGEN_AGENT_TIMEOUT", "private detail"))
                 .thenThrow(new ApiException(HttpStatus.BAD_GATEWAY, "CODEGEN_AGENT_FAILED",
                         "建立模型代理隧道失败。诊断 ID " + diagnosticId, Map.of("diagnosticId", diagnosticId)))
@@ -117,7 +117,7 @@ class CodegenServiceTest {
         var runner = mock(CodegenProposalRunner.class);
         var output = new CountDownLatch(1);
         var interrupted = new CountDownLatch(1);
-        when(runner.propose(any(), any())).thenAnswer(invocation -> {
+        when(runner.propose(any(), any(), any())).thenAnswer(invocation -> {
             invocation.<Runnable>getArgument(1).run();
             output.countDown();
             try {
@@ -164,7 +164,7 @@ class CodegenServiceTest {
     void rejectsGeneratedModuleCssThatDependsOnShellSidebarLayout() throws Exception {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
-        when(runner.propose(any(), any())).thenReturn(new ObjectMapper().readTree("""
+        when(runner.propose(any(), any(), any())).thenReturn(new ObjectMapper().readTree("""
                 {
                   "moduleId": "module_candidate",
                   "summary": "wrong shell layout",
@@ -260,7 +260,7 @@ class CodegenServiceTest {
     void rollsBackSelectedStepAndAllLaterSteps() throws Exception {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
-        when(runner.propose(any(), any())).thenReturn(new ObjectMapper().readTree("""
+        when(runner.propose(any(), any(), any())).thenReturn(new ObjectMapper().readTree("""
                 {
                   "moduleId": "",
                   "summary": "change theme motion",
@@ -309,7 +309,7 @@ class CodegenServiceTest {
     void appliesReviewedThemeVersionAndMarksItPendingRestart() throws Exception {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
-        when(runner.propose(any(), any())).thenReturn(new ObjectMapper().readTree("""
+        when(runner.propose(any(), any(), any())).thenReturn(new ObjectMapper().readTree("""
                 {
                   "moduleId": "",
                   "summary": "change motion",
@@ -353,7 +353,7 @@ class CodegenServiceTest {
     void normalizesThemeRelativeFrameworkMotionPaths() throws Exception {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
-        when(runner.propose(any(), any())).thenReturn(new ObjectMapper().readTree("""
+        when(runner.propose(any(), any(), any())).thenReturn(new ObjectMapper().readTree("""
                 {
                   "moduleId": "",
                   "summary": "change motion",
@@ -398,7 +398,7 @@ class CodegenServiceTest {
     void rollbackMovesNewFilesIntoProjectTrash() throws Exception {
         TestContext context = contextWithoutTokens();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
-        when(runner.propose(any(), any())).thenReturn(new ObjectMapper().readTree("""
+        when(runner.propose(any(), any(), any())).thenReturn(new ObjectMapper().readTree("""
                 {
                   "moduleId": "",
                   "summary": "add tokens",
@@ -452,7 +452,7 @@ class CodegenServiceTest {
     void resetsPersistedPreviewStateWhenHostRestarts() throws Exception {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
-        when(runner.propose(any(), any())).thenReturn(new ObjectMapper().readTree("""
+        when(runner.propose(any(), any(), any())).thenReturn(new ObjectMapper().readTree("""
                 {
                   "moduleId": "",
                   "summary": "change motion",
@@ -495,7 +495,7 @@ class CodegenServiceTest {
     void rejectsIncompleteNewModuleProposalBeforeBuild() throws Exception {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
-        when(runner.propose(any(), any())).thenReturn(new ObjectMapper().readTree("""
+        when(runner.propose(any(), any(), any())).thenReturn(new ObjectMapper().readTree("""
                 {
                   "moduleId": "module_candidate",
                   "summary": "incomplete",
@@ -532,7 +532,7 @@ class CodegenServiceTest {
     void rejectsTraversalInGeneratedModulePaths() throws Exception {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
-        when(runner.propose(any(), any())).thenReturn(new ObjectMapper().readTree("""
+        when(runner.propose(any(), any(), any())).thenReturn(new ObjectMapper().readTree("""
                 {
                   "moduleId": "module_candidate",
                   "summary": "unsafe",
@@ -568,7 +568,7 @@ class CodegenServiceTest {
     void acceptsRequiredModuleSpiDescriptorPathBeforeCompletenessCheck() throws Exception {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
-        when(runner.propose(any(), any())).thenReturn(new ObjectMapper().readTree("""
+        when(runner.propose(any(), any(), any())).thenReturn(new ObjectMapper().readTree("""
                 {
                   "moduleId": "module_candidate",
                   "summary": "spi descriptor",
@@ -867,7 +867,7 @@ class CodegenServiceTest {
                     .put("content", contract.toString());
         }
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
-        when(runner.propose(any(), any())).thenAnswer(invocation -> {
+        when(runner.propose(any(), any(), any())).thenAnswer(invocation -> {
             Map<String, Object> payload = invocation.getArgument(0);
             assertThat(payload.get("moduleSchema").toString()).contains("plannerRules");
             assertThat(payload.get("moduleSpi").toString())
@@ -913,7 +913,7 @@ class CodegenServiceTest {
         var steps = proposal.putArray("steps");
         var motion = steps.addObject().put("path", "motion.css");
         steps.addObject().put("path", "tokens.css").put("content", ":root { --candidate-duration: 1ms; }");
-        when(runner.propose(any(), any())).thenReturn(proposal);
+        when(runner.propose(any(), any(), any())).thenReturn(proposal);
         CodegenService service = service(context, runner, mock(CodegenPreviewService.class));
         try {
             motion.put("content", ".candidate { animation-duration: var(--missing, var(--also-missing)); }");

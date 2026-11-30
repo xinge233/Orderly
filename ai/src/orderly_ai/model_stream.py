@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 import httpx
 
 from .errors import ProviderError
+from .model_diagnostics import ModelDiagnostics
 
 MAX_COMPLETION_BYTES = 2 * 1024 * 1024
 
@@ -35,8 +36,10 @@ async def completion_events(response: httpx.Response) -> AsyncIterator[bytes]:
                 raise ProviderError("模型流事件超过大小限制。")
 
 
-def completion_delta(payload: bytes) -> tuple[str, bool, str | None]:
+def completion_delta(payload: bytes, diagnostics: ModelDiagnostics | None) -> tuple[str, bool, str | None]:
     root = json.loads(payload)
+    if diagnostics and isinstance(root, dict):
+        diagnostics.observe_completion(root)
     if not isinstance(root, dict) or root.get("error"):
         raise ProviderError("模型流返回错误或无效结果。")
     choices = root.get("choices")
