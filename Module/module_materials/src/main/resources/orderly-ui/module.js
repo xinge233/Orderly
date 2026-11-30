@@ -84,6 +84,26 @@ export function materialDialogBlocksDrop(root) {
  */
 export const MATERIAL_SUMMARY_CACHE = new Map();
 
+/** 两个工作位在每次领取任务时读取当前选中项。 */
+export async function runMaterialAutoSummaryQueue(items, { selectedId, canRun, generate }) {
+    const pending = new Map(items.map((item) => [item.id, item]));
+    let rateLimited = false;
+
+    async function runWorker() {
+        while (!rateLimited && pending.size && canRun()) {
+            const preferredId = selectedId();
+            const id = pending.has(preferredId) ? preferredId : pending.keys().next().value;
+            const item = pending.get(id);
+            pending.delete(id);
+            if (await generate(item) === false) {
+                rateLimited = true;
+            }
+        }
+    }
+
+    await Promise.all([runWorker(), runWorker()]);
+}
+
 /**
  * 判断执行事件是否应触发资料视图刷新。
  *
@@ -1192,38 +1212,40 @@ export default async function mount(root, context) {
         if (state.activeItems.length === 0) {
             return;
         }
-        if (aiConfigured === null && typeof context.isAiConfigured === "function") {
-            try {
-                aiConfigured = (await context.isAiConfigured()) === true;
-            } catch {
-                aiConfigured = null;
-            }
-        }
-        if (aiConfigured === false) {
-            if (notifyUnavailable) {
-                context.toast?.("请先在设置中配置 AI API；开启状态会保留", "error");
-            }
-            return;
-        }
-
         const runVersion = ++autoSummaryRunVersion;
         autoSummaryRunning = true;
+        const canRun = () => runVersion === autoSummaryRunVersion
+            && state.autoSummarizeAll
+            && workspace.isConnected;
         try {
-            for (const item of materialAutoSummaryCandidates(
-                state.activeItems,
-                state.summaries
-            )) {
-                if (runVersion !== autoSummaryRunVersion
-                        || !state.autoSummarizeAll
-                        || !workspace.isConnected) {
-                    break;
+            if (aiConfigured === null && typeof context.isAiConfigured === "function") {
+                try {
+                    aiConfigured = (await context.isAiConfigured()) === true;
+                } catch {
+                    aiConfigured = null;
                 }
-                await generateSummary(item);
             }
+            if (aiConfigured === false) {
+                if (canRun() && notifyUnavailable) {
+                    context.toast?.("请先在设置中配置 AI API；开启状态会保留", "error");
+                }
+                return;
+            }
+            await runMaterialAutoSummaryQueue(
+                materialAutoSummaryCandidates(state.activeItems, state.summaries),
+                {
+                    selectedId: () => state.selectedId,
+                    canRun,
+                    generate: (item) => generateSummary(item)
+                }
+            );
         } finally {
             autoSummaryRunning = false;
-            if (runVersion === autoSummaryRunVersion) {
+            if (canRun()) {
                 renderView();
+            } else if (state.autoSummarizeAll && workspace.isConnected) {
+                aiConfigured = null;
+                void maybeRunAutoSummaries();
             }
         }
     }
@@ -1237,6 +1259,9 @@ export default async function mount(root, context) {
         }
         const current = state.summaries.get(item.id);
         if (current?.status === "loading") {
+            return;
+        }
+        if (!manual && (current || !state.activeItems.some((active) => active.id === item.id))) {
             return;
         }
         if (typeof context.summarizeModuleData !== "function") {
@@ -1273,6 +1298,14 @@ export default async function mount(root, context) {
             });
             if (manual) {
                 showError(error);
+            }
+            const rateLimited = error?.status === 429
+                || (error?.payload?.code === "AI_PROVIDER_UNAVAILABLE"
+                    && message === "模型服务返回 HTTP 429。");
+            if (!manual && rateLimited) {
+                state.summaries.delete(item.id);
+                context.toast?.("摘要请求达到限流，已暂停本轮自动生成", "error");
+                return false;
             }
         } finally {
             if (workspace.isConnected) {
