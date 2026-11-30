@@ -5,5 +5,20 @@
   "stage": "MODEL_OUTPUT",
   "startedAt": "2026-11-30T01:00:00Z",
   "sessionId": "",
-  "message": ""
+  "message": "",
+  "events": [
+    {
+      "sequence": 1,
+      "stage": "PREPARING",
+      "status": "RUNNING",
+      "at": "2026-11-30T01:00:00Z"
+    },
+    {
+      "sequence": 2,
+      "stage": "MODEL_OUTPUT",
+      "status": "CANCELLED",
+      "at": "2026-11-30T01:00:30Z"
+    }
+  ],
+  "modelUsage": null
 }

@@ -11,6 +11,7 @@ import asyncio
 import hmac
 import json
 import os
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -21,12 +22,14 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .errors import ServiceError
+from .model_stream import ModelStreamMetrics
 from .models import (
     ConnectionTestView,
     Decision,
     ErrorView,
     ModelCompletionRequest,
     ModelCompletionView,
+    ModelStreamRequest,
     QueryResultsRequest,
     SettingsPutRequest,
     SettingsView,
@@ -206,13 +209,33 @@ def create_app(
 
     @app.post("/v1/model/complete/stream", dependencies=protected, response_class=StreamingResponse)
     async def complete_model_stream(
-        request: ModelCompletionRequest,
+        request: ModelStreamRequest,
         diagnostic_id: str | None = Header(default=None, alias="X-Orderly-Diagnostic-Id"),
     ) -> StreamingResponse:
         async def events():
             changed = asyncio.Event()
-            task = asyncio.create_task(ai_service.complete_model_stream(request, diagnostic_id, changed.set))
+            output_started = False
+
+            def on_output():
+                nonlocal output_started
+                output_started = True
+                changed.set()
+
+            async def complete():
+                metrics = ModelStreamMetrics() if request.include_usage else None
+                started_at = time.monotonic_ns()
+                options = {"metrics": metrics} if metrics is not None else {}
+                content = await ai_service.complete_model_stream(request, diagnostic_id, on_output, **options)
+                result = {"type": "result", "content": content}
+                if metrics is not None:
+                    result["generationDurationMs"] = max(1, (time.monotonic_ns() - started_at) // 1_000_000)
+                    if metrics.completion_tokens is not None:
+                        result["completionTokens"] = metrics.completion_tokens
+                return result
+
+            task = asyncio.create_task(complete())
             task.add_done_callback(lambda _: changed.set())
+            output_sent = False
             try:
                 yield b'{"type":"heartbeat"}\n'
                 while not task.done():
@@ -222,9 +245,12 @@ def create_app(
                         yield b'{"type":"heartbeat"}\n'
                     else:
                         changed.clear()
-                        if not task.done():
+                        if output_started and not output_sent:
+                            output_sent = True
                             yield b'{"type":"output"}\n'
-                event = {"type": "result", "content": await task}
+                if output_started and not output_sent:
+                    yield b'{"type":"output"}\n'
+                event = await task
             except ServiceError as exc:
                 event = {"type": "error", "stage": exc.details.get("modelStage", "ipc_response")}
             finally:

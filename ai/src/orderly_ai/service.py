@@ -14,7 +14,7 @@ import re
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Protocol, Sequence
 
@@ -27,11 +27,13 @@ from .errors import (
     provider_unavailable,
 )
 from .model_diagnostics import ModelDiagnostics
+from .model_stream import ModelStreamMetrics
 from .models import (
     ConnectionTestView,
     Decision,
     ModelCompletionRequest,
     ModelCompletionView,
+    ModelStreamRequest,
     ProviderConfig,
     QueryResultsRequest,
     SettingsPutRequest,
@@ -69,6 +71,7 @@ class Provider(Protocol):
     async def complete_stream(
         self, config: ProviderConfig, system_prompt: str, messages: Sequence[dict[str, str]],
         idle_seconds: float, on_output: Callable[[], None], diagnostics: ModelDiagnostics | None,
+        *, reasoning_effort: str | None = None, metrics: ModelStreamMetrics | None = None,
     ) -> str: ...
 
 
@@ -178,15 +181,28 @@ class AIService:
         return ModelCompletionView(content=content)
 
     async def complete_model_stream(
-        self, request: ModelCompletionRequest, diagnostic_id: str | None, on_output: Callable[[], None],
+        self, request: ModelStreamRequest, diagnostic_id: str | None, on_output: Callable[[], None],
+        *, metrics: ModelStreamMetrics | None = None,
     ) -> str:
         config = self.settings.require_configured()
         diagnostics = self._model_diagnostics(diagnostic_id)
+        if request.settings_version is not None and request.settings_version != config.version:
+            raise ServiceError(409, "AI_SETTINGS_CHANGED", "AI 设置已变更，请重新确认并提交。")
+        options = {}
+        if config.mode == "CUSTOM":
+            if model := (request.model or "").strip():
+                config = replace(config, model=model)
+            effort = (request.reasoning_effort or "").strip().lower()
+            if effort in {"low", "medium", "high"}:
+                options["reasoning_effort"] = effort
+        if metrics is not None:
+            options["metrics"] = metrics
         try:
             content = await self.provider.complete_stream(
                 config, request.system_prompt,
                 [message.model_dump(by_alias=True) for message in request.messages],
                 request.timeout_seconds, on_output, diagnostics,
+                **options,
             )
         except ProviderError as exc:
             failure = provider_unavailable(exc)

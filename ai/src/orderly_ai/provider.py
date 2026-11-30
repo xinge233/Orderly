@@ -16,7 +16,7 @@ import httpx
 
 from .errors import ProviderError
 from .model_diagnostics import ModelDiagnostics
-from .model_stream import MAX_COMPLETION_BYTES, completion_delta, completion_events
+from .model_stream import MAX_COMPLETION_BYTES, ModelStreamMetrics, completion_delta, completion_events
 from .models import ProviderConfig
 from .prompts import load_prompt_template
 
@@ -95,9 +95,14 @@ class OpenAICompatibleProvider:
     async def complete_stream(
         self, config: ProviderConfig, system_prompt: str, messages: Sequence[dict[str, str]],
         idle_seconds: float, on_output: Callable[[], None], diagnostics: ModelDiagnostics | None,
+        *, reasoning_effort: str | None = None, metrics: ModelStreamMetrics | None = None,
     ) -> str:
         """Read until completion while enforcing first-output and output-idle deadlines."""
         payload, headers = self._completion_request(config, system_prompt, messages, stream=True)
+        if reasoning_effort is not None:
+            payload["reasoning_effort"] = reasoning_effort
+        if metrics is not None and config.mode == "DEEPSEEK":
+            payload["stream_options"] = {"include_usage": True}
         options = {"extensions": {"trace": diagnostics.trace}} if diagnostics else {}
         started = False
         try:
@@ -124,14 +129,17 @@ class OpenAICompatibleProvider:
                                 parts.extend(part)
                                 if len(parts) > MAX_COMPLETION_BYTES:
                                     raise ProviderError("模型输出超过大小限制。")
-                            finished = self._response_content(httpx.Response(200, content=bytes(parts)), diagnostics)
+                            finished = self._response_content(
+                                httpx.Response(200, content=bytes(parts)), diagnostics, metrics,
+                            )
+                            on_output()
                         else:
                             output = bytearray()
                             finished_reason = None
                             async for data in completion_events(response):
                                 if data == b"[DONE]":
                                     break
-                                content, active, reason = completion_delta(data, diagnostics)
+                                content, active, reason = completion_delta(data, diagnostics, metrics)
                                 if active:
                                     budget.reschedule(asyncio.get_running_loop().time() + idle_seconds)
                                     if not started:
@@ -179,7 +187,10 @@ class OpenAICompatibleProvider:
         }
 
     @staticmethod
-    def _response_content(response: httpx.Response, diagnostics: ModelDiagnostics | None = None) -> str:
+    def _response_content(
+        response: httpx.Response, diagnostics: ModelDiagnostics | None = None,
+        metrics: ModelStreamMetrics | None = None,
+    ) -> str:
         if not 200 <= response.status_code < 300:
             # 只保留状态码；上游正文可能回显请求内容或秘密。
             raise ProviderError(f"模型服务返回 HTTP {response.status_code}。")
@@ -188,6 +199,8 @@ class OpenAICompatibleProvider:
             root: Any = response.json()
             if diagnostics and isinstance(root, dict):
                 diagnostics.observe_completion(root)
+            if metrics is not None and isinstance(root, dict):
+                metrics.observe(root)
             content = root["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise ProviderError("模型服务返回无法解析的响应。") from exc

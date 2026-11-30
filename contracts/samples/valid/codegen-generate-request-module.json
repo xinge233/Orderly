@@ -5,5 +5,15 @@
   "motionTarget": "",
   "themeId": "paper",
   "moduleCatalog": [],
-  "motionScopes": []
+  "motionScopes": [],
+  "model": "vendor/code-model",
+  "reasoningEffort": "medium",
+  "modelSettingsVersion": 2,
+  "attachmentsConfirmed": true,
+  "attachments": [
+    {
+      "name": "需求.md",
+      "content": "只展示资料数量。"
+    }
+  ]
 }

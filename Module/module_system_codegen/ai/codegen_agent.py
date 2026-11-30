@@ -17,6 +17,7 @@ from urllib import error, request
 
 MAX_INPUT_FILES = 80
 MAX_INPUT_BYTES = 700_000
+MAX_MODEL_MESSAGE_CHARS = 200_000
 MAX_OUTPUT_STEPS = 48
 MAX_OUTPUT_BYTES = 900_000
 MODEL_STAGES = {
@@ -104,13 +105,21 @@ def build_proposal(payload: dict[str, Any]) -> dict[str, Any]:
             user_prompt["moduleSchema"] = module_schema
         if isinstance(module_spi, list):
             user_prompt["moduleSpi"] = module_spi
+    attachments = _reference_attachments(payload.get("attachments"))
+    if attachments:
+        user_prompt["referenceAttachments"] = attachments
+    user_content = json.dumps(user_prompt, ensure_ascii=False, separators=(",", ":"))
+    if attachments and len(user_content) > MAX_MODEL_MESSAGE_CHARS:
+        raise ProposalFailure("attachments")
+    model = _text(payload.get("model"))
+    reasoning_effort = _text(payload.get("reasoningEffort"))
+    settings_version = payload.get("modelSettingsVersion")
     completion = _complete(
         system_prompt=system_prompt,
-        user_content=json.dumps(
-            user_prompt,
-            ensure_ascii=False,
-            separators=(",", ":"),
-        ),
+        user_content=user_content,
+        **({"model": model} if model else {}),
+        **({"settings_version": settings_version} if type(settings_version) is int else {}),
+        **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
     )
     proposal = _parse_json_object(completion)
     return _normalize_proposal(proposal, mode=mode, target_module=target_module)
@@ -159,7 +168,10 @@ def _prompt(name: str) -> str:
     return content.strip()
 
 
-def _complete(*, system_prompt: str, user_content: str) -> str:
+def _complete(
+    *, system_prompt: str, user_content: str, model: str = "", reasoning_effort: str = "",
+    settings_version: int | None = None,
+) -> str:
     base_url = _text(os.environ.get("ORDERLY_AI_SERVICE_URL"))
     token = _text(os.environ.get("ORDERLY_AI_IPC_TOKEN"))
     diagnostic_id = _text(os.environ.get("ORDERLY_CODEGEN_DIAGNOSTIC_ID"))
@@ -171,6 +183,10 @@ def _complete(*, system_prompt: str, user_content: str) -> str:
             "systemPrompt": system_prompt,
             "messages": [{"role": "user", "content": user_content}],
             "timeoutSeconds": 90,
+            "includeUsage": True,
+            **({"model": model} if model else {}),
+            **({"reasoningEffort": reasoning_effort} if reasoning_effort else {}),
+            **({"settingsVersion": settings_version} if settings_version is not None else {}),
         },
         ensure_ascii=False,
         separators=(",", ":"),
@@ -230,6 +246,10 @@ def _read_completion(response) -> str:
         elif event_type == "result":
             content = event.get("content")
             if isinstance(content, str) and content.strip():
+                tokens = event.get("completionTokens")
+                duration = event.get("generationDurationMs")
+                if type(tokens) is int and 0 <= tokens < 2**53 and type(duration) is int and 0 < duration < 2**53:
+                    print(f"ORDERLY_CODEGEN_USAGE={tokens},{duration}", file=sys.stderr, flush=True)
                 return content
             break
         elif event_type == "error":
@@ -317,6 +337,26 @@ def _normalize_proposal(
         "summary": summary[:2000],
         "steps": normalized,
     }
+
+
+def _reference_attachments(raw: Any) -> list[dict[str, str]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_INPUT_FILES:
+        raise ProposalFailure("attachments")
+    attachments = []
+    size = 0
+    for attachment in raw:
+        if not isinstance(attachment, dict):
+            raise ProposalFailure("attachments")
+        name, content = attachment.get("name"), attachment.get("content")
+        if not isinstance(name, str) or not name.strip() or not isinstance(content, str):
+            raise ProposalFailure("attachments")
+        size += len(name) + len(content)
+        if size > MAX_MODEL_MESSAGE_CHARS:
+            raise ProposalFailure("attachments")
+        attachments.append({"name": name, "content": content})
+    return attachments
 
 
 def _bounded_files(raw: Any) -> dict[str, str]:

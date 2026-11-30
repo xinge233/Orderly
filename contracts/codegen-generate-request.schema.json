@@ -14,6 +14,23 @@
     "motionScopes"
   ],
   "properties": {
+    "model": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$" },
+    "reasoningEffort": { "enum": ["low", "medium", "high"] },
+    "modelSettingsVersion": { "type": "integer", "minimum": 0 },
+    "attachmentsConfirmed": { "type": "boolean" },
+    "attachments": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "content"],
+        "properties": {
+          "name": { "type": "string", "maxLength": 128, "pattern": "^[^\\\\/:*?\"<>|]+[.](?:[tT][xX][tT]|[mM][dD]|[jJ][sS][oO][nN])$" },
+          "content": { "type": "string", "minLength": 1, "maxLength": 8000 }
+        }
+      }
+    },
     "mode": { "enum": ["module", "motion"] },
     "prompt": { "type": "string", "minLength": 1, "maxLength": 8000 },
     "targetModuleId": {
@@ -122,7 +139,26 @@
       }
     }
   },
+  "dependentRequired": {
+    "model": ["modelSettingsVersion"],
+    "reasoningEffort": ["modelSettingsVersion"]
+  },
   "allOf": [
+    {
+      "if": { "properties": { "mode": { "const": "motion" } } },
+      "then": { "not": { "anyOf": [
+        { "required": ["model"] }, { "required": ["reasoningEffort"] },
+        { "required": ["modelSettingsVersion"] }, { "required": ["attachments"] },
+        { "required": ["attachmentsConfirmed"] }
+      ] } }
+    },
+    {
+      "if": { "required": ["attachments"], "properties": { "attachments": { "minItems": 1 } } },
+      "then": {
+        "required": ["attachmentsConfirmed", "modelSettingsVersion"],
+        "properties": { "attachmentsConfirmed": { "const": true } }
+      }
+    },
     {
       "if": {
         "properties": { "mode": { "const": "module" } },

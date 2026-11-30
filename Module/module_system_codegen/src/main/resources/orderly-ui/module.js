@@ -16,6 +16,8 @@ function listOf(value) {
 const MOTION_PREVIEW_CHANNEL = "orderly-motion-preview";
 const GENERATION_RESUME_KEY = "orderly.codegen.generation";
 let latestGeneration = null;
+const registeredModels = new Map();
+const modelIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
 function resumeGeneration() {
     try {
@@ -440,6 +442,11 @@ export default async function mount(root, context) {
         interfaceKind: "",
         busy: Boolean(latestGeneration && !latestGeneration.finishedAt),
         modelConfigured: false,
+        modelSettings: null,
+        selectedModel: "",
+        reasoningEffort: "",
+        attachments: [],
+        readingAttachments: false,
         moduleTargetExpanded: false,
         motionTargetExpanded: false,
         pendingGenerationKind: "",
@@ -538,12 +545,22 @@ export default async function mount(root, context) {
         }
     }
 
+    function updateModelSettings(settings) {
+        if (state.modelSettings?.baseUrl !== settings?.baseUrl
+                || state.modelSettings?.mode !== settings?.mode) {
+            state.selectedModel = "";
+            state.reasoningEffort = "";
+        }
+        state.modelSettings = settings;
+        state.modelConfigured = settings?.configured === true;
+    }
+
     async function refreshModelState() {
         try {
             const settings = await request("/api/ai/settings");
-            state.modelConfigured = settings?.configured === true;
+            updateModelSettings(settings);
         } catch {
-            state.modelConfigured = false;
+            updateModelSettings(null);
         } finally {
             if (root.isConnected) render();
         }
@@ -551,7 +568,7 @@ export default async function mount(root, context) {
 
     async function ensureModelConfigured() {
         const settings = await request("/api/ai/settings");
-        state.modelConfigured = settings?.configured === true;
+        updateModelSettings(settings);
         return state.modelConfigured;
     }
 
@@ -615,7 +632,7 @@ export default async function mount(root, context) {
                     body: { mode: "DEEPSEEK", apiKey }
                 });
                 input.value = "";
-                state.modelConfigured = settings?.configured === true;
+                updateModelSettings(settings);
                 const pendingKind = state.pendingGenerationKind;
                 state.pendingGenerationKind = "";
                 dialog.close();
@@ -784,13 +801,16 @@ export default async function mount(root, context) {
                 render();
                 return;
             }
-            const previous = [task.stage, task.session?.buildStatus, task.reconnecting];
+            const previous = [task.stage, task.session?.buildStatus, task.reconnecting, task.events?.length, task.modelUsage];
             try {
                 const options = { signal: AbortSignal.timeout(8000) };
                 if (!task.sessionId) {
                     const current = await request(`/api/codegen/tasks/${task.taskId}`, options);
                     if (!root.isConnected || state.generation !== task || task.finishedAt) return;
                     task.stage = current.stage;
+                    task.events = listOf(current.events);
+                    task.modelUsage = current.modelUsage;
+                    task.modelFinished = current.status !== "RUNNING";
                     task.startedAt = Date.parse(current.startedAt);
                     if (current.status === "FAILED") {
                         task.error = current.message;
@@ -806,6 +826,10 @@ export default async function mount(root, context) {
                     );
                     if (!root.isConnected || state.generation !== task) return;
                     task.session = normalizeCodegenSession(payload);
+                    if (task.mode === "module" && task.session.buildStatus !== previous[1]) {
+                        task.buildEvents ??= [];
+                        task.buildEvents.push({ status: task.session.buildStatus, at: task.session.updatedAt });
+                    }
                     if (state.mode === task.mode) applySession(payload);
                     if (task.session.buildStatus === "FAILED") {
                         finishGeneration(task, task.session.buildMessage || "候选构建失败。", true);
@@ -824,7 +848,8 @@ export default async function mount(root, context) {
                 }
             }
             if (task.finishedAt || previous[0] !== task.stage
-                    || previous[1] !== task.session?.buildStatus || previous[2] !== task.reconnecting) {
+                    || previous[1] !== task.session?.buildStatus || previous[2] !== task.reconnecting
+                    || previous[3] !== task.events?.length || previous[4]?.durationMs !== task.modelUsage?.durationMs) {
                 if (task.finishedAt || state.mode === task.mode) render();
             }
             const elapsed = root.querySelector("[data-generation-elapsed]");
@@ -835,8 +860,15 @@ export default async function mount(root, context) {
 
     async function startGeneration(kind) {
         const prompt = text(kind === "module" ? state.modulePrompt : state.motionPrompt);
-        if (!prompt || state.busy) return;
+        if (!prompt || state.busy || (kind === "module" && state.readingAttachments)) return;
+        const attachments = kind === "module" ? state.attachments : [];
+        const settings = state.modelSettings;
+        const model = state.selectedModel;
+        const reasoningEffort = state.reasoningEffort;
+        if (attachments.length && !await confirmAttachments(attachments, settings)) return;
+        if (!root.isConnected || state.mode !== kind || state.busy) return;
         state.busy = true;
+        if (attachments.length) state.attachments = [];
         const task = {
             taskId: globalThis.crypto.randomUUID(),
             mode: kind,
@@ -867,6 +899,13 @@ export default async function mount(root, context) {
                 body: {
                     mode: kind,
                     prompt,
+                    ...(kind === "module" ? {
+                        ...(model ? { model } : {}),
+                        ...(reasoningEffort ? { reasoningEffort } : {}),
+                        ...(attachments.length ? { attachments, attachmentsConfirmed: true } : {}),
+                        ...(Number.isSafeInteger(settings?.settingsVersion)
+                            ? { modelSettingsVersion: settings.settingsVersion } : {})
+                    } : {}),
                     targetModuleId: kind === "module"
                         ? state.moduleTarget
                         : state.motionTarget !== "framework" ? state.motionTarget : "",
@@ -1535,6 +1574,197 @@ export default async function mount(root, context) {
         return panel;
     }
 
+    function buildModuleModelOptions() {
+        const settings = state.modelSettings;
+        const options = make("div", "module-codegen-ui-module-toolbar module-codegen-ui-module-options");
+        const models = registeredModels.get(settings?.baseUrl) ?? new Map();
+        const model = make("select", "module-codegen-ui-select");
+        model.setAttribute("aria-label", "模型选择");
+        const defaultModel = make("option", "", settings?.model || "已配置模型");
+        defaultModel.value = "";
+        model.append(defaultModel);
+        for (const id of models.keys()) {
+            if (id === settings.model) continue;
+            const option = make("option", "", id);
+            option.value = id;
+            model.append(option);
+        }
+        model.value = state.selectedModel;
+        model.disabled = state.busy || settings?.mode !== "CUSTOM";
+        model.addEventListener("change", () => {
+            state.selectedModel = model.value;
+            state.reasoningEffort = "";
+            render();
+        });
+        const effort = make("select", "module-codegen-ui-select");
+        effort.setAttribute("aria-label", "思考强度");
+        effort.disabled = state.busy || settings?.mode !== "CUSTOM"
+            || models.get(state.selectedModel || settings?.model) !== true;
+        for (const [value, label] of [["", "思考强度 · 服务默认"], ["low", "低"], ["medium", "中"], ["high", "高"]]) {
+            const option = make("option", "", label);
+            option.value = value;
+            effort.append(option);
+        }
+        effort.value = state.reasoningEffort;
+        effort.addEventListener("change", () => { state.reasoningEffort = effort.value; });
+        options.append(model, effort);
+        if (settings?.mode === "CUSTOM") {
+            const register = make("button", "module-codegen-ui-button is-small", "登记模型");
+            register.type = "button";
+            register.disabled = state.busy;
+            register.addEventListener("click", () => openModelRegistration(settings, models));
+            options.append(register);
+        }
+        return options;
+    }
+
+    function openModelRegistration(settings, models) {
+        const dialog = make("dialog", "module-codegen-ui-api-dialog");
+        const form = make("form", "module-codegen-ui-api-dialog-form");
+        const id = make("input", "module-codegen-ui-input");
+        id.required = true;
+        id.maxLength = 128;
+        id.setAttribute("aria-label", "模型标识");
+        id.placeholder = "模型标识";
+        id.addEventListener("input", () => id.setCustomValidity(""));
+        const capability = make("label", "");
+        const supportsEffort = make("input", "");
+        supportsEffort.type = "checkbox";
+        capability.append(supportsEffort, "我已确认该模型支持 reasoning_effort");
+        form.append(make("h2", "", "登记当前服务的模型"), id, capability);
+        const actions = make("footer", "module-codegen-ui-api-dialog-actions");
+        const cancel = make("button", "module-codegen-ui-button", "取消");
+        cancel.type = "button";
+        cancel.addEventListener("click", () => dialog.close());
+        const submit = make("button", "module-codegen-ui-button is-primary", "登记");
+        submit.type = "submit";
+        actions.append(cancel, submit);
+        form.append(actions);
+        form.addEventListener("submit", (event) => {
+            event.preventDefault();
+            if (!modelIdPattern.test(id.value)) {
+                id.setCustomValidity("请输入有效的模型标识。");
+                id.reportValidity();
+                return;
+            }
+            models.set(id.value, supportsEffort.checked);
+            registeredModels.set(settings.baseUrl, models);
+            state.selectedModel = id.value === settings.model ? "" : id.value;
+            state.reasoningEffort = "";
+            dialog.close();
+            render();
+        });
+        dialog.addEventListener("close", () => dialog.remove(), { once: true });
+        dialog.append(form);
+        root.append(dialog);
+        dialog.showModal();
+    }
+
+    async function readModuleAttachments(files) {
+        if (!files.length || state.busy || state.readingAttachments) return;
+        state.readingAttachments = true;
+        render();
+        try {
+            const combined = [...state.attachments];
+            if (combined.length + files.length > 3) throw new Error("最多可添加 3 份附件。");
+            for (const file of files) {
+                if (file.size > 24000 || file.name.length > 128 || !/\.(txt|md|json)$/i.test(file.name)) {
+                    throw new Error("请选择不超过 24000 字节的 .txt、.md 或 .json 文件。");
+                }
+                const content = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+                if (!content.trim() || content.length > 8000 || content.includes("\0")) {
+                    throw new Error("每份附件须为非空文本，最多 8000 字符。");
+                }
+                if (/\.json$/i.test(file.name)) JSON.parse(content);
+                combined.push({ name: file.name, content });
+            }
+            if (combined.reduce((total, file) => total + file.content.length, 0) > 16000) {
+                throw new Error("附件正文合计不能超过 16000 字符。");
+            }
+            state.attachments = combined;
+            state.status = "";
+        } catch (error) {
+            state.status = error instanceof SyntaxError ? "JSON 附件的格式无效。"
+                : error instanceof TypeError ? "附件必须使用 UTF-8 编码。" : error.message;
+        } finally {
+            state.readingAttachments = false;
+            if (root.isConnected) render();
+        }
+    }
+
+    function confirmAttachments(attachments, settings) {
+        return new Promise((resolve) => {
+            const dialog = make("dialog", "module-codegen-ui-api-dialog");
+            const body = make("div", "module-codegen-ui-api-dialog-form module-codegen-ui-attachment-review");
+            body.append(make("h2", "", "确认发送附件正文"), make("p", "",
+                `以下正文将发送至 ${settings?.baseUrl ?? ""} 的 ${state.selectedModel || settings?.model || "已配置模型"}。`));
+            for (const file of attachments) {
+                body.append(make("strong", "", file.name), make("pre", "", file.content));
+            }
+            const actions = make("footer", "module-codegen-ui-api-dialog-actions");
+            for (const [value, title] of [["cancel", "取消"], ["send", "确认发送并生成"]]) {
+                const action = make("button", "module-codegen-ui-button", title);
+                action.type = "button";
+                action.addEventListener("click", () => dialog.close(value));
+                actions.append(action);
+            }
+            body.append(actions);
+            dialog.addEventListener("close", () => {
+                dialog.remove();
+                resolve(dialog.returnValue === "send");
+            }, { once: true });
+            dialog.append(body);
+            root.append(dialog);
+            dialog.showModal();
+        });
+    }
+
+    function moduleTokenRate() {
+        const task = state.generation?.mode === "module" ? state.generation : null;
+        const usage = task?.modelUsage;
+        if (Number.isSafeInteger(usage?.completionTokens) && usage.durationMs > 0) {
+            const rate = Math.round(usage.completionTokens * 60000 / usage.durationMs);
+            return `平均 Token 速率 · ${rate.toLocaleString()} tokens/min`;
+        }
+        return task?.modelFinished || task?.finishedAt
+            ? "Token 速率 · 服务未提供" : "Token 速率 · 等待用量";
+    }
+
+    function buildModuleProgressReport() {
+        const report = make("section", "module-codegen-ui-module-report");
+        report.append(make("strong", "", "AI 进度报告"));
+        const task = state.generation?.mode === "module" ? state.generation : null;
+        const labels = {
+            PREPARING: "准备生成上下文", WAITING_FOR_MODEL: "等待模型输出",
+            MODEL_OUTPUT: "收到模型首段输出", VALIDATING: "校验模型提案",
+            GENERATED: "候选已创建", FAILED: "生成失败", CANCELLED: "已停止生成"
+        };
+        const events = listOf(task?.events).map((event) => [
+            labels[event.status === "RUNNING" ? event.stage : event.status], event.at
+        ]);
+        const session = state.session;
+        const builds = { PENDING: "等待构建", QUEUED: "候选已加入构建队列",
+            BUILDING: "正在构建候选", READY: "候选构建完成", FAILED: "候选构建失败" };
+        const seenBuilds = listOf(task?.buildEvents);
+        events.push(...seenBuilds.map(({ status, at }) => [builds[status], at]));
+        if (!seenBuilds.length && builds[session?.buildStatus]) {
+            events.push([builds[session.buildStatus], session.updatedAt]);
+        }
+        const list = make("ol", "");
+        for (const [label, at] of events) {
+            if (!label) continue;
+            const row = make("li", "", label);
+            if (Number.isFinite(Date.parse(at))) {
+                const stamp = make("time", "", new Date(at).toLocaleTimeString());
+                stamp.dateTime = at;
+                row.append(stamp);
+            }
+            list.append(row);
+        }
+        report.append(list.children.length ? list : make("p", "module-codegen-ui-empty", "暂无进度报告。"));
+        return report;
+    }
+
     function buildModulePromptPanel() {
         const panel = make("section", "module-codegen-ui-module-prompt-panel");
         const head = make("header", "module-codegen-ui-composer-head");
@@ -1554,28 +1784,42 @@ export default async function mount(root, context) {
         );
 
         const body = make("div", "module-codegen-ui-module-prompt-body");
-        const options = make("div", "module-codegen-ui-module-toolbar");
-        for (const label of ["模型选择", "思考强度"]) {
-            const placeholder = make("button", "module-codegen-ui-button is-small", `${label} · 未实现`);
-            placeholder.type = "button";
-            placeholder.disabled = true;
-            options.append(placeholder);
-        }
-
+        const options = buildModuleModelOptions();
         const composer = make("div", "module-codegen-ui-module-input");
-        const attachment = make("button", "module-codegen-ui-button is-small", "附件 · 未实现");
+        const attachment = make("button", "module-codegen-ui-button is-small", "添加附件");
         attachment.type = "button";
-        attachment.disabled = true;
+        attachment.disabled = state.busy || state.readingAttachments;
+        const picker = make("input", "");
+        picker.type = "file";
+        picker.accept = ".txt,.md,.json";
+        picker.multiple = true;
+        picker.hidden = true;
+        attachment.addEventListener("click", () => picker.click());
+        picker.addEventListener("change", () => readModuleAttachments([...picker.files]));
         const prompt = make("textarea", "module-codegen-ui-textarea");
         prompt.setAttribute("aria-label", "需求描述");
         prompt.value = state.modulePrompt;
         prompt.placeholder = "描述模块功能、接口、风险确认和界面要求";
         prompt.addEventListener("input", () => { state.modulePrompt = prompt.value; });
         const generateButton = button("生成候选", "spark", "module-codegen-ui-button is-primary");
-        generateButton.disabled = state.busy;
+        generateButton.disabled = state.busy || state.readingAttachments;
         generateButton.addEventListener("click", () => generate("module"));
-        composer.append(attachment, prompt, generateButton);
-        body.append(options, composer, make("p", "module-codegen-ui-module-metric", "Token 速率 · 未实现"));
+        composer.append(attachment, picker, prompt, generateButton);
+        body.append(options, composer);
+        if (state.attachments.length) {
+            const files = make("div", "module-codegen-ui-module-toolbar");
+            state.attachments.forEach((file, index) => {
+                const remove = make("button", "module-codegen-ui-button is-small", `移除 ${file.name}`);
+                remove.type = "button";
+                remove.addEventListener("click", () => {
+                    state.attachments = state.attachments.filter((_, position) => position !== index);
+                    render();
+                });
+                files.append(remove);
+            });
+            body.append(files);
+        }
+        body.append(make("p", "module-codegen-ui-module-metric", moduleTokenRate()));
         panel.append(head, body);
         return panel;
     }
@@ -1602,7 +1846,7 @@ export default async function mount(root, context) {
             side.append(buildRevisionPanel());
         } else {
             const timeline = make("div", "module-codegen-ui-module-timeline");
-            timeline.append(make("p", "module-codegen-ui-module-metric", "AI 进度报告 · 未实现"));
+            timeline.append(buildModuleProgressReport());
             if (state.generation?.mode === "module" || state.session) {
                 timeline.append(buildGenerationProgressPanel("module"));
             } else {

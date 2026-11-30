@@ -121,6 +121,13 @@ class ModelCompletionRequest(CamelModel):
     timeout_seconds: float = Field(default=45.0, ge=5.0, le=90.0)
 
 
+class ModelStreamRequest(ModelCompletionRequest):
+    model: str | None = Field(default=None, max_length=512)
+    reasoning_effort: str | None = None
+    include_usage: bool = False
+    settings_version: int | None = Field(default=None, ge=0)
+
+
 class ModelCompletionView(CamelModel):
     """通用补全结果；只返回模型文本，不包含凭据或上游响应元数据。"""
 

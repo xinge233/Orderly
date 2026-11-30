@@ -200,7 +200,7 @@ public class CodegenService {
     /** Start one generation request and automatically build runnable candidates. */
     public SessionView generate(GenerateRequest request) {
         validateRequest(request);
-        return generate(request, stage -> {}, UUID.randomUUID().toString());
+        return generate(request, stage -> {}, usage -> {}, UUID.randomUUID().toString());
     }
 
     public GenerationTaskView startGeneration(UUID id, GenerateRequest request) {
@@ -219,8 +219,10 @@ public class CodegenService {
             if (generationTasks.values().stream().anyMatch(task -> task.view().status() == GenerationStatus.RUNNING)) {
                 throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_GENERATION_BUSY", "已有候选正在生成");
             }
+            String started = Instant.now().toString();
+            var first = new ProgressEvent(1, GenerationStage.PREPARING, GenerationStatus.RUNNING, started);
             var task = new GenerationTaskView(taskId, request.mode().trim(), GenerationStatus.RUNNING,
-                    GenerationStage.PREPARING, Instant.now().toString(), "", "");
+                    GenerationStage.PREPARING, started, "", "", List.of(first), null);
             String diagnosticId = UUID.randomUUID().toString();
             var worker = new FutureTask<Void>(() -> runGeneration(taskId, request, diagnosticId), null);
             generationTasks.put(taskId, new GenerationTask(requestHash, task, worker, diagnosticId));
@@ -278,7 +280,8 @@ public class CodegenService {
 
     private void runGeneration(String taskId, GenerateRequest request, String diagnosticId) {
         try {
-            SessionView session = generate(request, stage -> advanceGeneration(taskId, stage), diagnosticId);
+            SessionView session = generate(request, stage -> advanceGeneration(taskId, stage),
+                    usage -> recordModelUsage(taskId, usage), diagnosticId);
             updateGenerationTask(taskId, GenerationStatus.GENERATED, null, session.sessionId(), "");
             LOGGER.info("codegen_task diagnosticId={} outcome=candidate_created sessionId={}",
                     diagnosticId, session.sessionId());
@@ -335,11 +338,27 @@ public class CodegenService {
                 return;
             }
             GenerationTaskView previous = task.view();
+            var current = stage == null ? previous.stage() : stage;
+            var events = new ArrayList<>(previous.events());
+            events.add(new ProgressEvent(events.size() + 1, current, status, Instant.now().toString()));
             var view = new GenerationTaskView(taskId, previous.mode(), status,
-                    stage == null ? previous.stage() : stage, previous.startedAt(), sessionId, message);
+                    current, previous.startedAt(), sessionId, message, List.copyOf(events), previous.modelUsage());
             generationTasks.put(taskId, new GenerationTask(task.requestHash(), view, task.worker(), task.diagnosticId()));
         }
     }
+
+    private void recordModelUsage(String taskId, CodegenProposalRunner.ModelUsage usage) {
+        synchronized (generationTasks) {
+            GenerationTask task = generationTasks.get(taskId);
+            if (task == null || task.view().status() != GenerationStatus.RUNNING) return;
+            GenerationTaskView old = task.view();
+            var view = new GenerationTaskView(old.taskId(), old.mode(), old.status(), old.stage(),
+                    old.startedAt(), old.sessionId(), old.message(), old.events(), usage);
+            generationTasks.put(taskId, new GenerationTask(task.requestHash(), view, task.worker(), task.diagnosticId()));
+        }
+    }
+
+    public record ProgressEvent(int sequence, GenerationStage stage, GenerationStatus status, String at) {}
 
     public enum GenerationStatus { RUNNING, GENERATED, FAILED, CANCELLED }
 
@@ -347,13 +366,15 @@ public class CodegenService {
 
     public record GenerationTaskView(
             String taskId, String mode, GenerationStatus status, GenerationStage stage,
-            String startedAt, String sessionId, String message
+            String startedAt, String sessionId, String message,
+            List<ProgressEvent> events, CodegenProposalRunner.ModelUsage modelUsage
     ) {}
 
     private record GenerationTask(String requestHash, GenerationTaskView view,
                                   FutureTask<Void> worker, String diagnosticId) {}
 
-    private SessionView generate(GenerateRequest request, Consumer<GenerationStage> progress, String diagnosticId) {
+    private SessionView generate(GenerateRequest request, Consumer<GenerationStage> progress,
+                                 Consumer<CodegenProposalRunner.ModelUsage> usage, String diagnosticId) {
         String mode = request.mode().trim();
         String target = trim(request.targetModuleId());
         String themeId = trim(request.themeId());
@@ -386,12 +407,16 @@ public class CodegenService {
         payload.put("motionVariables", CodegenCssVariables.motionNames(promptVariables));
         if ("module".equals(mode)) {
             payload.put("moduleSchema", readModuleSchema());
+            if (request.modelSettingsVersion() != null) payload.put("modelSettingsVersion", request.modelSettingsVersion());
+            if (request.model() != null) payload.put("model", request.model());
+            if (request.reasoningEffort() != null) payload.put("reasoningEffort", request.reasoningEffort());
+            if (!request.attachments().isEmpty()) payload.put("attachments", request.attachments());
             payload.put("moduleSpi", moduleSpiSignatures());
         }
 
         progress.accept(GenerationStage.WAITING_FOR_MODEL);
         JsonNode proposal = proposalRunner.propose(
-                payload, () -> progress.accept(GenerationStage.MODEL_OUTPUT), diagnosticId);
+                payload, () -> progress.accept(GenerationStage.MODEL_OUTPUT), diagnosticId, usage);
         progress.accept(GenerationStage.VALIDATING);
         String moduleId = proposal.path("moduleId").asText("");
         moduleId = "framework".equals(resolved.motionTarget()) ? ""
@@ -989,8 +1014,52 @@ public class CodegenService {
         if (prompt.isBlank() || prompt.length() > 8000) {
             throw invalidRequest("prompt 必须包含 1 至 8000 个字符");
         }
+        validateModuleInputs(request, mode);
         validateMotionNodes(request.motionNodes());
         validateMotionAnnotations(request.motionAnnotations());
+    }
+
+    private void validateModuleInputs(GenerateRequest request, String mode) {
+        List<Attachment> attachments = request.attachments();
+        if (!"module".equals(mode) && (request.model() != null || request.reasoningEffort() != null
+                || !attachments.isEmpty() || request.attachmentsConfirmed() || request.modelSettingsVersion() != null)) {
+            throw invalidRequest("模型参数与附件仅用于模块生成");
+        }
+        if ((request.model() != null || request.reasoningEffort() != null || !attachments.isEmpty())
+                && (request.modelSettingsVersion() == null || request.modelSettingsVersion() < 0)) {
+            throw invalidRequest("提交模型参数或附件前需要确认当前 AI 设置");
+        }
+        if (request.model() != null && !request.model().matches("[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")) {
+            throw invalidRequest("模型标识格式无效");
+        }
+        if (request.reasoningEffort() != null
+                && !Set.of("low", "medium", "high").contains(request.reasoningEffort())) {
+            throw invalidRequest("思考强度无效");
+        }
+        if (attachments.size() > 3 || (!attachments.isEmpty() && !request.attachmentsConfirmed())) {
+            throw invalidRequest("最多可提交 3 个已确认的附件");
+        }
+        int total = 0;
+        for (Attachment file : attachments) {
+            if (file == null || file.name() == null || file.name().length() > 128
+                    || !file.name().matches("(?i)[^\\/:*?\"<>|\\p{Cntrl}]+[.](txt|md|json)")
+                    || file.name().indexOf(92) >= 0
+                    || file.content() == null || file.content().isBlank()
+                    || file.content().indexOf(0) >= 0 || file.content().length() > 8000
+                    || file.content().getBytes(StandardCharsets.UTF_8).length > 24000) {
+                throw invalidRequest("附件必须是有效的 UTF-8 文本，每份最多 8000 字符或 24000 字节");
+            }
+            if (file.name().toLowerCase(java.util.Locale.ROOT).endsWith(".json")) {
+                try {
+                    objectMapper.reader().with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                            .readTree(file.content());
+                } catch (com.fasterxml.jackson.core.JsonProcessingException exception) {
+                    throw invalidRequest("JSON 附件必须包含有效 JSON");
+                }
+            }
+            total += file.content().length();
+        }
+        if (total > 16000) throw invalidRequest("附件正文合计不能超过 16000 字符");
     }
 
     private void validateMotionNodes(List<Map<String, Object>> nodes) {
@@ -2420,9 +2489,23 @@ public class CodegenService {
             List<Map<String, Object>> moduleCatalog,
             List<Map<String, Object>> motionScopes,
             List<Map<String, Object>> motionNodes,
-            List<Map<String, Object>> motionAnnotations
+            List<Map<String, Object>> motionAnnotations,
+            String model,
+            String reasoningEffort,
+            List<Attachment> attachments,
+            boolean attachmentsConfirmed,
+            Long modelSettingsVersion
     ) {
+        public GenerateRequest(String mode, String prompt, String targetModuleId, String motionTarget,
+                               String themeId, List<Map<String, Object>> moduleCatalog,
+                               List<Map<String, Object>> motionScopes, List<Map<String, Object>> motionNodes,
+                               List<Map<String, Object>> motionAnnotations) {
+            this(mode, prompt, targetModuleId, motionTarget, themeId, moduleCatalog, motionScopes,
+                    motionNodes, motionAnnotations, null, null, List.of(), false, null);
+        }
+
         public GenerateRequest {
+            attachments = attachments == null ? List.of() : java.util.Collections.unmodifiableList(new ArrayList<>(attachments));
             moduleCatalog = moduleCatalog == null ? List.of() : List.copyOf(moduleCatalog);
             motionScopes = motionScopes == null ? List.of() : List.copyOf(motionScopes);
             motionNodes = motionNodes == null ? List.of() : List.copyOf(motionNodes);
@@ -2431,6 +2514,8 @@ public class CodegenService {
                     : List.copyOf(motionAnnotations);
         }
     }
+
+    public record Attachment(String name, String content) {}
 
     /** Persisted generation session. */
     public record CodegenSession(

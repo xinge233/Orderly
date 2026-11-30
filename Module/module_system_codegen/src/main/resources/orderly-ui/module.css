@@ -2727,3 +2727,31 @@
         justify-self: end;
     }
 }
+
+.module-codegen-ui-module-options .module-codegen-ui-select {
+    width: auto;
+    max-width: 100%;
+}
+
+.module-codegen-ui-attachment-review {
+    max-height: 73dvh;
+    overflow-y: auto;
+}
+
+.module-codegen-ui-attachment-review pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.module-codegen-ui-module-report ol {
+    display: grid;
+    gap: var(--space-1);
+    margin-block: var(--space-2);
+    padding-inline-start: var(--space-4);
+}
+
+.module-codegen-ui-module-report time {
+    margin-inline-start: var(--space-2);
+    color: var(--color-text-soft);
+    font-size: 0.8rem;
+}

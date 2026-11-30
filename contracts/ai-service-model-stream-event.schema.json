@@ -13,9 +13,12 @@
     {
       "properties": {
         "type": { "const": "result" },
-        "content": { "type": "string", "minLength": 1, "maxLength": 2097152 }
+        "content": { "type": "string", "minLength": 1, "maxLength": 2097152 },
+        "completionTokens": { "type": "integer", "minimum": 0, "maximum": 999999999 },
+        "generationDurationMs": { "type": "integer", "minimum": 1, "maximum": 9999999999 }
       },
       "required": ["type", "content"],
+      "dependentRequired": { "completionTokens": ["generationDurationMs"] },
       "additionalProperties": false
     },
     {

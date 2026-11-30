@@ -387,20 +387,38 @@ def test_model_completion_diagnostic_header_propagates_only_safe_failure_stage(c
 
 
 def test_model_stream_ipc_reports_only_safe_events_and_complete_result():
+    requests = []
+
     def completion(request):
-        assert json.loads(request.content)["stream"] is True
+        body = json.loads(request.content)
+        requests.append(body)
+        assert body["stream"] is True
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=(
             b'data: {"choices":[{"delta":{"reasoning_content":"private reasoning"}}]}\n\n'
             b'data: {"choices":[{"delta":{"content":"result"},"finish_reason":"stop"}]}\n\n'
+            b'data: {"choices":[],"usage":{"completion_tokens":21}}\n\n'
             b'data: [DONE]\n\n'
         ))
 
     provider = OpenAICompatibleProvider(transport=httpx.MockTransport(completion))
     with TestClient(create_app(ipc_token=IPC_TOKEN, provider=provider)) as client:
-        configure_settings(client)
+        settings = client.put("/v1/settings", headers=AUTH_HEADERS, json={
+            "mode": "CUSTOM", "apiKey": "test-secret", "baseUrl": "https://example.com/v1", "model": "default-model",
+        })
+        version = settings.json()["settingsVersion"]
+        body = {
+            "systemPrompt": "private prompt",
+            "messages": [{"role": "user", "content": "private text"}],
+            "includeUsage": True, "model": "registered-model", "reasoningEffort": "high",
+            "settingsVersion": version,
+        }
+        stale = client.post("/v1/model/complete/stream", headers=AUTH_HEADERS,
+                            json={**body, "settingsVersion": version + 1})
+        assert json.loads(stale.text.splitlines()[-1])["type"] == "error"
+        assert not requests
         response = client.post(
             "/v1/model/complete/stream", headers=AUTH_HEADERS,
-            json={"systemPrompt": "private prompt", "messages": [{"role": "user", "content": "private text"}]},
+            json=body,
         )
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/x-ndjson")
@@ -410,7 +428,13 @@ def test_model_stream_ipc_reports_only_safe_events_and_complete_result():
     for event in events:
         validator.validate(event)
     assert events[0] == {"type": "heartbeat"}
-    assert events[-1] == {"type": "result", "content": "result"}
+    assert events[1] == {"type": "output"}
+    assert events[-1]["content"] == "result"
+    assert events[-1]["completionTokens"] == 21
+    assert events[-1]["generationDurationMs"] > 0
+    assert requests[0]["model"] == "registered-model"
+    assert requests[0]["reasoning_effort"] == "high"
+    assert "stream_options" not in requests[0]
     assert "private reasoning" not in response.text
 
 
