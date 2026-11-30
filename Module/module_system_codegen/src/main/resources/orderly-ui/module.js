@@ -137,29 +137,32 @@ export function normalizeCodegenSession(input) {
 
 const GENERATION_STAGES = [
     ["PREPARING", "准备生成上下文"],
-    ["WAITING_FOR_MODEL", "等待模型返回"],
+    ["WAITING_FOR_MODEL", "等待模型开始输出"],
     ["VALIDATING", "校验提案并创建候选"],
     ["BUILDING", "构建候选"]
 ];
 
 export function generationProgress(task, session) {
     const build = session?.buildStatus;
+    const producing = task?.stage === "MODEL_OUTPUT" && !session;
     const current = Math.max(0, GENERATION_STAGES.findIndex(([stage]) =>
-        stage === (session ? "BUILDING" : task?.stage)));
+        stage === (session ? "BUILDING" : producing ? "WAITING_FOR_MODEL" : task?.stage)));
+    const stopped = Boolean(task?.cancelled);
     const failed = build === "FAILED" || Boolean(task?.error);
     const ready = build === "READY";
-    const stage = build === "FAILED" ? "候选构建失败" : failed ? "生成失败" : ready ? "候选就绪"
+    const stage = stopped ? "已停止" : build === "FAILED" ? "候选构建失败" : failed ? "生成失败" : ready ? "候选就绪"
         : build === "QUEUED" || build === "PENDING" ? "排队构建"
         : build === "BUILDING" ? "正在构建"
-        : GENERATION_STAGES[current][1];
+        : producing ? "模型正在生成" : GENERATION_STAGES[current][1];
     return {
         stage,
         message: task?.reconnecting ? "连接暂时中断，正在重连"
             : task?.error || session?.buildMessage || "",
-        active: !failed && !ready && Boolean(task || session),
+        active: !failed && !ready && !stopped && Boolean(task || session),
         steps: GENERATION_STAGES.map(([, label], index) => [
-            label,
-            index < current || ready ? "done" : index > current ? "pending" : failed ? "failed" : "active"
+            producing && index === current ? "模型正在生成" : label,
+            index < current || ready ? "done" : index > current ? "pending"
+                : stopped ? "stopped" : failed ? "failed" : "active"
         ])
     };
 }
@@ -718,6 +721,7 @@ export default async function mount(root, context) {
     }
 
     function finishGeneration(task, message, error = Boolean(task.error)) {
+        if (task.finishedAt) return;
         task.finishedAt = Date.now();
         saveGenerationResume(task);
         state.busy = false;
@@ -730,6 +734,36 @@ export default async function mount(root, context) {
 
     function retryableGenerationError(error) {
         return !error.status || error.status === 408 || error.status === 429 || error.status >= 500;
+    }
+
+    function markGenerationCancelled(task) {
+        task.cancelled = true;
+        task.reconnecting = false;
+        finishGeneration(task);
+    }
+
+    async function stopGeneration(task) {
+        if (task.finishedAt || task.submitting || task.stopping) return;
+        task.stopping = true;
+        render();
+        try {
+            const current = await request(`/api/codegen/tasks/${task.taskId}/cancel`, {
+                method: "POST",
+                action: "stop-codegen",
+                signal: AbortSignal.timeout(8000)
+            });
+            if (state.generation === task && current.status === "CANCELLED") {
+                task.stage = current.stage;
+                markGenerationCancelled(task);
+            }
+        } catch (error) {
+            if (root.isConnected && state.generation === task && !task.finishedAt) {
+                notify(error.message, { error: true });
+            }
+        } finally {
+            task.stopping = false;
+            if (root.isConnected && state.generation === task) render();
+        }
     }
 
     function pollGeneration(task) {
@@ -750,12 +784,14 @@ export default async function mount(root, context) {
                 const options = { signal: AbortSignal.timeout(8000) };
                 if (!task.sessionId) {
                     const current = await request(`/api/codegen/tasks/${task.taskId}`, options);
-                    if (!root.isConnected || state.generation !== task) return;
+                    if (!root.isConnected || state.generation !== task || task.finishedAt) return;
                     task.stage = current.stage;
                     task.startedAt = Date.parse(current.startedAt);
                     if (current.status === "FAILED") {
                         task.error = current.message;
                         finishGeneration(task, task.error);
+                    } else if (current.status === "CANCELLED") {
+                        markGenerationCancelled(task);
                     }
                     task.sessionId = current.sessionId;
                 }
@@ -774,7 +810,7 @@ export default async function mount(root, context) {
                 }
                 task.reconnecting = false;
             } catch (error) {
-                if (!root.isConnected || state.generation !== task) return;
+                if (!root.isConnected || state.generation !== task || task.finishedAt) return;
                 if (retryableGenerationError(error)) {
                     task.reconnecting = true;
                 } else {
@@ -869,6 +905,7 @@ export default async function mount(root, context) {
                 saveGenerationResume(task);
                 pollGeneration(task);
             }
+            if (root.isConnected && state.generation === task) render();
         }
     }
 
@@ -2700,6 +2737,14 @@ export default async function mount(root, context) {
             current.querySelector("button").focus();
         });
         panel.append(toggle);
+        if (task && !task.finishedAt && !task.sessionId && task.stage !== "VALIDATING") {
+            const stop = make("button", "module-codegen-ui-button is-small",
+                task.stopping ? "正在停止…" : "停止生成");
+            stop.type = "button";
+            stop.disabled = Boolean(task.submitting || task.stopping);
+            stop.addEventListener("click", () => stopGeneration(task));
+            panel.append(stop);
+        }
         const message = task?.reconnecting || task?.error ? progress.message
             : state.status || progress.message;
         if (message) panel.append(make("p", "module-codegen-ui-generation-message", message));
@@ -2718,7 +2763,9 @@ export default async function mount(root, context) {
             row.append(
                 make("span", "module-codegen-ui-motion-progress-dot"),
                 make("span", "", label),
-                make("small", "", { done: "已完成", pending: "待处理", failed: "失败", active: "进行中" }[status])
+                make("small", "", {
+                    done: "已完成", pending: "待处理", failed: "失败", active: "进行中", stopped: "已停止"
+                }[status])
             );
             details.append(row);
         });

@@ -8,8 +8,8 @@
   "properties": {
     "taskId": { "type": "string", "format": "uuid" },
     "mode": { "enum": ["module", "motion"] },
-    "status": { "enum": ["RUNNING", "GENERATED", "FAILED"] },
-    "stage": { "enum": ["PREPARING", "WAITING_FOR_MODEL", "VALIDATING"] },
+    "status": { "enum": ["RUNNING", "GENERATED", "FAILED", "CANCELLED"] },
+    "stage": { "enum": ["PREPARING", "WAITING_FOR_MODEL", "MODEL_OUTPUT", "VALIDATING"] },
     "startedAt": { "type": "string", "format": "date-time" },
     "sessionId": { "type": "string" },
     "message": { "type": "string" }
@@ -29,6 +29,10 @@
       "if": { "properties": { "status": { "const": "FAILED" } } },
       "then": { "properties": { "message": { "minLength": 1 } } },
       "else": { "properties": { "message": { "const": "" } } }
+    },
+    {
+      "if": { "properties": { "status": { "const": "CANCELLED" } } },
+      "then": { "properties": { "stage": { "enum": ["PREPARING", "WAITING_FOR_MODEL", "MODEL_OUTPUT"] } } }
     }
   ]
 }

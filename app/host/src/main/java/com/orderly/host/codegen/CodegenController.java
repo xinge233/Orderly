@@ -75,6 +75,15 @@ public class CodegenController {
         return service.generationTask(taskId);
     }
 
+    @PostMapping("/tasks/{taskId}/cancel")
+    public CodegenService.GenerationTaskView cancelGeneration(
+            @PathVariable String taskId,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action
+    ) {
+        requireAction(action, "stop-codegen");
+        return service.cancelGeneration(taskId);
+    }
+
     @PostMapping("/sessions/{sessionId}/rebuild")
     public CodegenService.SessionView rebuild(
             @PathVariable String sessionId,

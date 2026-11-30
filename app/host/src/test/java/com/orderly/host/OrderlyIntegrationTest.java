@@ -420,6 +420,12 @@ class OrderlyIntegrationTest {
         mockMvc.perform(get("/api/codegen/tasks/unknown"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("CODEGEN_TASK_NOT_FOUND"));
+        mockMvc.perform(post("/api/codegen/tasks/unknown/cancel"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("CODEGEN_ACTION_REQUIRED"));
+        mockMvc.perform(post("/api/codegen/tasks/unknown/cancel").header("X-Orderly-Action", "stop-codegen"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("CODEGEN_TASK_NOT_FOUND"));
     }
 
     @Test

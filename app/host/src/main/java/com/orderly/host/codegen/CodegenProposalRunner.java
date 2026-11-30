@@ -10,6 +10,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.io.BufferedInputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -21,6 +22,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Runs the system module's own Python proposal builder as a bounded child process.
@@ -36,6 +38,8 @@ public class CodegenProposalRunner {
     private static final int MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
     private static final Duration TIMEOUT = Duration.ofSeconds(100);
     private static final String STAGE_PREFIX = "ORDERLY_CODEGEN_STAGE=";
+    private static final String OUTPUT_SIGNAL = "ORDERLY_CODEGEN_OUTPUT";
+    private static final String HEARTBEAT_SIGNAL = "ORDERLY_CODEGEN_HEARTBEAT";
     private static final Map<String, String> STAGE_MESSAGES = Map.ofEntries(
             Map.entry("ipc_connect", "无法连接本机 AI 服务"),
             Map.entry("ipc_timeout", "等待本机 AI 服务超时"),
@@ -51,6 +55,8 @@ public class CodegenProposalRunner {
             Map.entry("response_headers", "等待模型响应头失败"),
             Map.entry("response_body", "读取模型结果失败"),
             Map.entry("response_validation", "模型服务返回错误或无效结果"),
+            Map.entry("first_output_timeout", "等待模型开始输出超时"),
+            Map.entry("output_idle_timeout", "模型停止输出后等待超时"),
             Map.entry("proposal", "模块生成器无法生成有效提案")
     );
 
@@ -79,7 +85,7 @@ public class CodegenProposalRunner {
      * @param request declarative prompt context assembled by the host service
      * @return parsed JSON proposal
      */
-    public JsonNode propose(Map<String, Object> request) {
+    public JsonNode propose(Map<String, Object> request, Runnable onOutput) {
         String diagnosticId = UUID.randomUUID().toString();
         long started = System.nanoTime();
         if (!Files.isRegularFile(script, LinkOption.NOFOLLOW_LINKS)
@@ -108,20 +114,22 @@ public class CodegenProposalRunner {
         }
 
         CompletableFuture<byte[]> stdout = readBounded(process.getInputStream());
-        CompletableFuture<byte[]> stderr = readBounded(process.getErrorStream());
+        AtomicLong lastSignal = new AtomicLong(System.nanoTime());
+        CompletableFuture<String> stderr = readSignals(process.getErrorStream(), lastSignal, onOutput);
         try {
             byte[] input = objectMapper.writeValueAsBytes(request);
             process.getOutputStream().write(input);
             process.getOutputStream().close();
-            if (!process.waitFor(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)) {
-                process.destroyForcibly();
-                throw failure(diagnosticId, started, "agent_timeout", HttpStatus.GATEWAY_TIMEOUT,
-                        "CODEGEN_AGENT_TIMEOUT", "等待模块生成器 AI 超时");
+            while (!process.waitFor(1, TimeUnit.SECONDS)) {
+                if (System.nanoTime() - lastSignal.get() >= TIMEOUT.toNanos()) {
+                    stopProcess(process);
+                    throw failure(diagnosticId, started, "agent_timeout", HttpStatus.GATEWAY_TIMEOUT,
+                            "CODEGEN_AGENT_TIMEOUT", "等待模块生成器 AI 超时");
+                }
             }
             byte[] output = stdout.get(5, TimeUnit.SECONDS);
-            byte[] errorOutput = stderr.get(5, TimeUnit.SECONDS);
+            String stage = stderr.get(5, TimeUnit.SECONDS);
             if (process.exitValue() != 0) {
-                String stage = agentStage(errorOutput);
                 throw failure(diagnosticId, started, stage, HttpStatus.BAD_GATEWAY,
                         "CODEGEN_AGENT_FAILED", STAGE_MESSAGES.getOrDefault(stage, "模块生成器 AI 执行失败"));
             }
@@ -136,11 +144,11 @@ public class CodegenProposalRunner {
             throw exception;
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
-            process.destroyForcibly();
+            stopProcess(process);
             throw failure(diagnosticId, started, "agent_interrupted", HttpStatus.SERVICE_UNAVAILABLE,
                     "CODEGEN_AGENT_INTERRUPTED", "模块生成器 AI 已中断");
         } catch (Exception exception) {
-            process.destroyForcibly();
+            stopProcess(process);
             throw failure(diagnosticId, started, "agent_exchange", HttpStatus.BAD_GATEWAY,
                     "CODEGEN_INVALID_PROPOSAL", "无法读取模块生成器的有效结果");
         } finally {
@@ -201,15 +209,46 @@ public class CodegenProposalRunner {
         });
     }
 
-    private String agentStage(byte[] stderr) {
-        String line = new String(stderr, StandardCharsets.UTF_8).strip();
-        if (line.startsWith(STAGE_PREFIX)) {
-            String stage = line.substring(STAGE_PREFIX.length());
-            if (STAGE_MESSAGES.containsKey(stage)) {
+    private CompletableFuture<String> readSignals(java.io.InputStream stream, AtomicLong lastSignal, Runnable onOutput) {
+        return CompletableFuture.supplyAsync(() -> {
+            try (var input = new BufferedInputStream(stream)) {
+                byte[] lineBytes = new byte[128];
+                int length = 0;
+                int next;
+                String stage = "agent_exit";
+                while ((next = input.read()) != -1) {
+                    if (next != '\n') {
+                        if (length < lineBytes.length) {
+                            lineBytes[length++] = (byte) next;
+                        }
+                        continue;
+                    }
+                    if (length < lineBytes.length) {
+                        String line = new String(lineBytes, 0, length, StandardCharsets.UTF_8).strip();
+                        if (HEARTBEAT_SIGNAL.equals(line) || OUTPUT_SIGNAL.equals(line)) {
+                            lastSignal.set(System.nanoTime());
+                            if (OUTPUT_SIGNAL.equals(line)) {
+                                onOutput.run();
+                            }
+                        } else if (line.startsWith(STAGE_PREFIX)) {
+                            String reported = line.substring(STAGE_PREFIX.length());
+                            if (STAGE_MESSAGES.containsKey(reported)) {
+                                stage = reported;
+                            }
+                        }
+                    }
+                    length = 0;
+                }
                 return stage;
+            } catch (IOException exception) {
+                throw new IllegalStateException("读取生成器状态失败", exception);
             }
-        }
-        return "agent_exit";
+        });
+    }
+
+    private void stopProcess(Process process) {
+        process.descendants().forEach(ProcessHandle::destroyForcibly);
+        process.destroyForcibly();
     }
 
     private ApiException failure(String id, long started, String stage, HttpStatus status, String code, String message) {

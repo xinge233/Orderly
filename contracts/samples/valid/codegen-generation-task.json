@@ -1,8 +1,8 @@
 {
   "taskId": "f41a87e4-6045-48be-8057-6f90ec8c8b76",
   "mode": "module",
-  "status": "RUNNING",
-  "stage": "WAITING_FOR_MODEL",
+  "status": "CANCELLED",
+  "stage": "MODEL_OUTPUT",
   "startedAt": "2026-11-30T01:00:00Z",
   "sessionId": "",
   "message": ""

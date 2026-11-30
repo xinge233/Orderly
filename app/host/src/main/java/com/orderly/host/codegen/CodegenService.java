@@ -43,10 +43,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -216,9 +218,10 @@ public class CodegenService {
             }
             var task = new GenerationTaskView(taskId, request.mode().trim(), GenerationStatus.RUNNING,
                     GenerationStage.PREPARING, Instant.now().toString(), "", "");
-            generationTasks.put(taskId, new GenerationTask(requestHash, task));
+            var worker = new FutureTask<Void>(() -> runGeneration(taskId, request), null);
+            generationTasks.put(taskId, new GenerationTask(requestHash, task, worker));
             try {
-                workers.submit(() -> runGeneration(taskId, request));
+                workers.execute(worker);
             } catch (RejectedExecutionException exception) {
                 generationTasks.remove(taskId);
                 throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE,
@@ -250,16 +253,38 @@ public class CodegenService {
         }
     }
 
+    public GenerationTaskView cancelGeneration(String taskId) {
+        synchronized (generationTasks) {
+            GenerationTaskView view = generationTask(taskId);
+            if (view.status() != GenerationStatus.RUNNING) {
+                return view;
+            }
+            if (view.stage() == GenerationStage.VALIDATING) {
+                throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_GENERATION_ALREADY_RECEIVED",
+                        "完整提案已返回，正在校验候选");
+            }
+            updateGenerationTask(taskId, GenerationStatus.CANCELLED, null, "", "");
+            generationTasks.get(taskId).worker().cancel(true);
+            return generationTask(taskId);
+        }
+    }
+
     private void runGeneration(String taskId, GenerateRequest request) {
         try {
-            SessionView session = generate(request, stage -> updateGenerationTask(
-                    taskId, GenerationStatus.RUNNING, stage, "", ""));
+            SessionView session = generate(request, stage -> advanceGeneration(taskId, stage));
             updateGenerationTask(taskId, GenerationStatus.GENERATED, null, session.sessionId(), "");
         } catch (RuntimeException exception) {
-            GenerationStage stage = generationTask(taskId).stage();
+            GenerationStage stage;
+            synchronized (generationTasks) {
+                GenerationTask task = generationTasks.get(taskId);
+                if (task == null || task.view().status() != GenerationStatus.RUNNING) {
+                    return;
+                }
+                stage = task.view().stage();
+            }
             String message = switch (stage) {
                 case PREPARING -> "无法准备生成上下文，请检查目标后重试。";
-                case WAITING_FOR_MODEL -> {
+                case WAITING_FOR_MODEL, MODEL_OUTPUT -> {
                     if (exception instanceof ApiException api) {
                         if (api.details().containsKey("diagnosticId")) {
                             yield api.getMessage();
@@ -276,27 +301,45 @@ public class CodegenService {
         }
     }
 
+    private void advanceGeneration(String taskId, GenerationStage stage) {
+        synchronized (generationTasks) {
+            GenerationTask task = generationTasks.get(taskId);
+            if (stage == GenerationStage.MODEL_OUTPUT) {
+                if (task == null || task.view().status() != GenerationStatus.RUNNING
+                        || task.view().stage() != GenerationStage.WAITING_FOR_MODEL) {
+                    return;
+                }
+            } else if (task == null || task.view().status() != GenerationStatus.RUNNING) {
+                throw new CancellationException();
+            }
+            updateGenerationTask(taskId, GenerationStatus.RUNNING, stage, "", "");
+        }
+    }
+
     private void updateGenerationTask(String taskId, GenerationStatus status, GenerationStage stage,
                                       String sessionId, String message) {
         synchronized (generationTasks) {
             GenerationTask task = generationTasks.get(taskId);
+            if (task == null || task.view().status() != GenerationStatus.RUNNING) {
+                return;
+            }
             GenerationTaskView previous = task.view();
             var view = new GenerationTaskView(taskId, previous.mode(), status,
                     stage == null ? previous.stage() : stage, previous.startedAt(), sessionId, message);
-            generationTasks.put(taskId, new GenerationTask(task.requestHash(), view));
+            generationTasks.put(taskId, new GenerationTask(task.requestHash(), view, task.worker()));
         }
     }
 
-    public enum GenerationStatus { RUNNING, GENERATED, FAILED }
+    public enum GenerationStatus { RUNNING, GENERATED, FAILED, CANCELLED }
 
-    public enum GenerationStage { PREPARING, WAITING_FOR_MODEL, VALIDATING }
+    public enum GenerationStage { PREPARING, WAITING_FOR_MODEL, MODEL_OUTPUT, VALIDATING }
 
     public record GenerationTaskView(
             String taskId, String mode, GenerationStatus status, GenerationStage stage,
             String startedAt, String sessionId, String message
     ) {}
 
-    private record GenerationTask(String requestHash, GenerationTaskView view) {}
+    private record GenerationTask(String requestHash, GenerationTaskView view, FutureTask<Void> worker) {}
 
     private SessionView generate(GenerateRequest request, Consumer<GenerationStage> progress) {
         String mode = request.mode().trim();
@@ -335,7 +378,7 @@ public class CodegenService {
         }
 
         progress.accept(GenerationStage.WAITING_FOR_MODEL);
-        JsonNode proposal = proposalRunner.propose(payload);
+        JsonNode proposal = proposalRunner.propose(payload, () -> progress.accept(GenerationStage.MODEL_OUTPUT));
         progress.accept(GenerationStage.VALIDATING);
         String moduleId = proposal.path("moduleId").asText("");
         moduleId = "framework".equals(resolved.motionTarget()) ? ""

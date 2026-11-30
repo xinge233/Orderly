@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orderly.local/contracts/ai-service-model-stream-event.schema.json",
+  "title": "AI service model completion stream event",
+  "description": "One newline-terminated JSON event from the authenticated POST /v1/model/complete/stream. Heartbeats and the optional first-output event carry no model text. One result or error ends the stream unless the peer disconnects.",
+  "type": "object",
+  "oneOf": [
+    {
+      "properties": { "type": { "enum": ["heartbeat", "output"] } },
+      "required": ["type"],
+      "additionalProperties": false
+    },
+    {
+      "properties": {
+        "type": { "const": "result" },
+        "content": { "type": "string", "minLength": 1, "maxLength": 2097152 }
+      },
+      "required": ["type", "content"],
+      "additionalProperties": false
+    },
+    {
+      "properties": {
+        "type": { "const": "error" },
+        "stage": {
+          "enum": [
+            "ipc_response", "transport", "tcp_connect", "proxy_tunnel", "tls",
+            "request_headers", "request_body", "response_headers", "response_body",
+            "response_validation", "first_output_timeout", "output_idle_timeout"
+          ]
+        }
+      },
+      "required": ["type", "stage"],
+      "additionalProperties": false
+    }
+  ]
+}

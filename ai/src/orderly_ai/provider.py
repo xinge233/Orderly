@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from typing import Any, Sequence
 
 import httpx
 
 from .errors import ProviderError
 from .model_diagnostics import ModelDiagnostics
+from .model_stream import MAX_COMPLETION_BYTES, completion_delta, completion_events
 from .models import ProviderConfig
 from .prompts import load_prompt_template
 
@@ -53,21 +55,7 @@ class OpenAICompatibleProvider:
         if not config.configured or config.api_key is None:
             raise ProviderError("AI 尚未配置 API Key。")
 
-        payload_messages = [
-            {"role": "system", "content": system_prompt},
-            *messages,
-        ]
-        payload = {
-            "model": config.model,
-            "messages": payload_messages,
-            "temperature": 0.1,
-            "stream": False,
-        }
-        headers = {
-            "Authorization": f"Bearer {config.api_key}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        }
+        payload, headers = self._completion_request(config, system_prompt, messages, stream=False)
 
         timeout = timeout_seconds or self._timeout_seconds
         try:
@@ -104,6 +92,92 @@ class OpenAICompatibleProvider:
             diagnostics.log("success")
         return content
 
+    async def complete_stream(
+        self, config: ProviderConfig, system_prompt: str, messages: Sequence[dict[str, str]],
+        idle_seconds: float, on_output: Callable[[], None], diagnostics: ModelDiagnostics | None,
+    ) -> str:
+        """Read until completion while enforcing first-output and output-idle deadlines."""
+        payload, headers = self._completion_request(config, system_prompt, messages, stream=True)
+        options = {"extensions": {"trace": diagnostics.trace}} if diagnostics else {}
+        started = False
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(idle_seconds, read=None),
+                follow_redirects=False, transport=self._transport,
+            ) as client:
+                async with asyncio.timeout(idle_seconds) as budget:
+                    async with client.stream(
+                        "POST", chat_completions_endpoint(config.base_url),
+                        headers=headers, json=payload, **options,
+                    ) as response:
+                        if diagnostics:
+                            diagnostics.upstream_status = response.status_code
+                        if not response.is_success:
+                            if diagnostics:
+                                diagnostics.begin("response_validation")
+                            raise ProviderError(f"模型服务返回 HTTP {response.status_code}。")
+                        content_type = response.headers.get("content-type", "").lower()
+                        if "application/json" in content_type:
+                            # Some compatible providers deliver a complete response despite stream=true.
+                            parts = bytearray()
+                            async for part in response.aiter_bytes():
+                                parts.extend(part)
+                                if len(parts) > MAX_COMPLETION_BYTES:
+                                    raise ProviderError("模型输出超过大小限制。")
+                            finished = self._response_content(httpx.Response(200, content=bytes(parts)))
+                        else:
+                            output = bytearray()
+                            finished_reason = None
+                            async for data in completion_events(response):
+                                if data == b"[DONE]":
+                                    break
+                                content, active, reason = completion_delta(data)
+                                if active:
+                                    budget.reschedule(asyncio.get_running_loop().time() + idle_seconds)
+                                    if not started:
+                                        started = True
+                                        on_output()
+                                output.extend(content.encode("utf-8"))
+                                if len(output) > MAX_COMPLETION_BYTES:
+                                    raise ProviderError("模型输出超过大小限制。")
+                                if reason is not None:
+                                    if reason != "stop":
+                                        raise ProviderError("模型未能完整生成结果。")
+                                    finished_reason = reason
+                            if finished_reason != "stop" or not output.strip():
+                                raise ProviderError("模型流未返回完整结果。")
+                            finished = output.decode("utf-8")
+        except asyncio.CancelledError:
+            if diagnostics:
+                diagnostics.log("cancelled")
+            raise
+        except TimeoutError as exc:
+            if diagnostics:
+                diagnostics.log("failure", "TimeoutError")
+            raise ModelStreamTimeout(started) from exc
+        except (httpx.HTTPError, ValueError, ProviderError) as exc:
+            if diagnostics:
+                diagnostics.log("failure", type(exc).__name__)
+            if isinstance(exc, ProviderError):
+                raise
+            raise ProviderError("模型流传输中断或响应无效。") from exc
+        if diagnostics:
+            diagnostics.log("success")
+        return finished
+
+    @staticmethod
+    def _completion_request(config, system_prompt, messages, *, stream):
+        return {
+            "model": config.model,
+            "messages": [{"role": "system", "content": system_prompt}, *messages],
+            "temperature": 0.1,
+            "stream": stream,
+        }, {
+            "Authorization": f"Bearer {config.api_key}",
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream, application/json" if stream else "application/json",
+        }
+
     @staticmethod
     def _response_content(response: httpx.Response) -> str:
         if not 200 <= response.status_code < 300:
@@ -128,6 +202,12 @@ class OpenAICompatibleProvider:
             load_prompt_template("模型连通测试提示词.md"),
             [{"role": "user", "content": "连接测试"}],
         )
+
+
+class ModelStreamTimeout(ProviderError):
+    def __init__(self, started: bool) -> None:
+        super().__init__("模型输出等待超时。")
+        self.stage = "output_idle_timeout" if started else "first_output_timeout"
 
 
 def chat_completions_endpoint(base_url: str) -> str:

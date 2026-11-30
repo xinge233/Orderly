@@ -22,7 +22,9 @@ MAX_OUTPUT_BYTES = 900_000
 MODEL_STAGES = {
     "transport", "tcp_connect", "proxy_tunnel", "tls", "request_headers",
     "request_body", "response_headers", "response_body", "response_validation",
+    "first_output_timeout", "output_idle_timeout",
 }
+MAX_IPC_EVENT_BYTES = 12 * 1024 * 1024
 
 
 class ModelRequestFailure(RuntimeError):
@@ -159,7 +161,7 @@ def _complete(*, system_prompt: str, user_content: str) -> str:
     diagnostic_id = _text(os.environ.get("ORDERLY_CODEGEN_DIAGNOSTIC_ID"))
     if not base_url.startswith("http://127.0.0.1:") or not token:
         raise ModelRequestFailure("ipc_connect")
-    endpoint = base_url.rstrip("/") + "/v1/model/complete"
+    endpoint = base_url.rstrip("/") + "/v1/model/complete/stream"
     body = json.dumps(
         {
             "systemPrompt": system_prompt,
@@ -176,17 +178,13 @@ def _complete(*, system_prompt: str, user_content: str) -> str:
         headers={
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
-            "Accept": "application/json",
+            "Accept": "application/x-ndjson",
             **({"X-Orderly-Diagnostic-Id": diagnostic_id} if diagnostic_id else {}),
         },
     )
     try:
-        with request.urlopen(req, timeout=95) as response:
-            response_body = response.read()
-        try:
-            payload = json.loads(response_body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ModelRequestFailure("ipc_response") from exc
+        with request.urlopen(req, timeout=15) as response:
+            return _read_completion(response)
     except error.HTTPError as exc:
         stage = {
             400: "ipc_validation",
@@ -208,10 +206,36 @@ def _complete(*, system_prompt: str, user_content: str) -> str:
     except error.URLError as exc:
         stage = "ipc_timeout" if isinstance(exc.reason, TimeoutError) else "ipc_connect"
         raise ModelRequestFailure(stage) from exc
-    content = payload.get("content") if isinstance(payload, dict) else None
-    if not isinstance(content, str) or not content.strip():
-        raise ModelRequestFailure("ipc_response")
-    return content
+
+
+def _read_completion(response) -> str:
+    while line := response.readline(MAX_IPC_EVENT_BYTES + 1):
+        if len(line) > MAX_IPC_EVENT_BYTES or not line.endswith(b"\n"):
+            break
+        try:
+            event = json.loads(line)
+        except (ValueError, UnicodeError) as exc:
+            raise ModelRequestFailure("ipc_response") from exc
+        if not isinstance(event, dict):
+            break
+        event_type = event.get("type")
+        if event_type == "output":
+            print("ORDERLY_CODEGEN_OUTPUT", file=sys.stderr, flush=True)
+        elif event_type == "heartbeat":
+            print("ORDERLY_CODEGEN_HEARTBEAT", file=sys.stderr, flush=True)
+        elif event_type == "result":
+            content = event.get("content")
+            if isinstance(content, str) and content.strip():
+                return content
+            break
+        elif event_type == "error":
+            stage = event.get("stage")
+            if isinstance(stage, str) and stage in MODEL_STAGES:
+                raise ModelRequestFailure(stage)
+            break
+        else:
+            break
+    raise ModelRequestFailure("ipc_response")
 
 
 def _parse_json_object(content: str) -> dict[str, Any]:

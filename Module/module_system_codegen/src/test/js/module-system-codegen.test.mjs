@@ -23,9 +23,15 @@ const codegenModule = await import(moduleUrl.href);
 test("generation progress follows the actual host stage and candidate build result", () => {
     const task = { stage: "WAITING_FOR_MODEL", reconnecting: true };
     const waiting = codegenModule.generationProgress(task, null);
-    assert.equal(waiting.stage, "等待模型返回");
+    assert.equal(waiting.stage, "等待模型开始输出");
     assert.match(waiting.message, /正在重连/);
     assert.deepEqual(waiting.steps.map(([, state]) => state), ["done", "active", "pending", "pending"]);
+
+    assert.equal(codegenModule.generationProgress({ stage: "MODEL_OUTPUT" }, null).stage, "模型正在生成");
+    const stopped = codegenModule.generationProgress({ stage: "MODEL_OUTPUT", cancelled: true }, null);
+    assert.equal(stopped.stage, "已停止");
+    assert.equal(stopped.active, false);
+    assert.equal(stopped.steps[1][1], "stopped");
 
     const rejected = codegenModule.generationProgress({ stage: "VALIDATING", error: "提案校验失败" }, null);
     assert.equal(rejected.active, false);

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from jsonschema import Draft202012Validator
 
 from conftest import (
     AUTH_HEADERS,
@@ -61,6 +64,10 @@ def test_health_is_public_and_other_endpoints_fail_closed(make_client):
                 "messages": [{"role": "user", "content": "生成候选"}],
             },
         ),
+        ("POST", "/v1/model/complete/stream", {
+            "systemPrompt": "只返回 JSON。",
+            "messages": [{"role": "user", "content": "生成候选"}],
+        }),
         ("POST", "/v1/turns", turn_body()),
         (
             "POST",
@@ -377,6 +384,34 @@ def test_model_completion_diagnostic_header_propagates_only_safe_failure_stage(c
     for private in ("private upstream exception", "private prompt", "private text", "private-invalid-id"):
         assert private not in caplog.text
         assert private not in response.text
+
+
+def test_model_stream_ipc_reports_only_safe_events_and_complete_result():
+    def completion(request):
+        assert json.loads(request.content)["stream"] is True
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=(
+            b'data: {"choices":[{"delta":{"reasoning_content":"private reasoning"}}]}\n\n'
+            b'data: {"choices":[{"delta":{"content":"result"},"finish_reason":"stop"}]}\n\n'
+            b'data: [DONE]\n\n'
+        ))
+
+    provider = OpenAICompatibleProvider(transport=httpx.MockTransport(completion))
+    with TestClient(create_app(ipc_token=IPC_TOKEN, provider=provider)) as client:
+        configure_settings(client)
+        response = client.post(
+            "/v1/model/complete/stream", headers=AUTH_HEADERS,
+            json={"systemPrompt": "private prompt", "messages": [{"role": "user", "content": "private text"}]},
+        )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/x-ndjson")
+    schema_file = Path(__file__).resolve().parents[2] / "contracts/ai-service-model-stream-event.schema.json"
+    validator = Draft202012Validator(json.loads(schema_file.read_text(encoding="utf-8")))
+    events = [json.loads(line) for line in response.iter_lines()]
+    for event in events:
+        validator.validate(event)
+    assert events[0] == {"type": "heartbeat"}
+    assert events[-1] == {"type": "result", "content": "result"}
+    assert "private reasoning" not in response.text
 
 
 def test_response_decision_has_no_internal_null_fields():

@@ -43,6 +43,7 @@ from .prompts import (
     build_repair_message,
     build_system_prompt,
 )
+from .provider import ModelStreamTimeout
 from .settings import SettingsStore
 
 
@@ -64,6 +65,11 @@ class Provider(Protocol):
     ) -> str: ...
 
     async def test(self, config: ProviderConfig) -> None: ...
+
+    async def complete_stream(
+        self, config: ProviderConfig, system_prompt: str, messages: Sequence[dict[str, str]],
+        idle_seconds: float, on_output: Callable[[], None], diagnostics: ModelDiagnostics | None,
+    ) -> str: ...
 
 
 @dataclass(slots=True)
@@ -144,11 +150,7 @@ class AIService:
         该入口供系统模块自己的 Python AI 编排使用。提示词、输出结构和模块
         文件提案由模块目录持有，根 AI 只提供通用模型传输与凭据隔离。
         """
-        diagnostics = None
-        if diagnostic_id and re.fullmatch(
-            r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", diagnostic_id
-        ):
-            diagnostics = ModelDiagnostics(diagnostic_id)
+        diagnostics = self._model_diagnostics(diagnostic_id)
         config = self.settings.require_configured()
         before_version = config.version
         try:
@@ -174,6 +176,36 @@ class AIService:
                 "AI 设置已变更，本次请求未执行；请重新提交。",
             )
         return ModelCompletionView(content=content)
+
+    async def complete_model_stream(
+        self, request: ModelCompletionRequest, diagnostic_id: str | None, on_output: Callable[[], None],
+    ) -> str:
+        config = self.settings.require_configured()
+        diagnostics = self._model_diagnostics(diagnostic_id)
+        try:
+            content = await self.provider.complete_stream(
+                config, request.system_prompt,
+                [message.model_dump(by_alias=True) for message in request.messages],
+                request.timeout_seconds, on_output, diagnostics,
+            )
+        except ProviderError as exc:
+            failure = provider_unavailable(exc)
+            if isinstance(exc, ModelStreamTimeout):
+                failure.details["modelStage"] = exc.stage
+            elif diagnostics:
+                failure.details["modelStage"] = diagnostics.stage
+            raise failure from exc
+        if self.settings.snapshot().version != config.version:
+            raise ServiceError(409, "AI_SETTINGS_CHANGED", "AI 设置已变更，请重新提交。")
+        return content
+
+    @staticmethod
+    def _model_diagnostics(diagnostic_id: str | None) -> ModelDiagnostics | None:
+        if diagnostic_id and re.fullmatch(
+            r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", diagnostic_id
+        ):
+            return ModelDiagnostics(diagnostic_id)
+        return None
 
     async def turn(self, request: TurnRequest) -> Decision:
         """处理首轮目标并允许模型在有界范围内提出 Query。"""

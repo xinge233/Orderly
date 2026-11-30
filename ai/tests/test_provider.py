@@ -14,7 +14,7 @@ import pytest
 from orderly_ai.errors import ProviderError
 from orderly_ai.model_diagnostics import ModelDiagnostics
 from orderly_ai.models import ProviderConfig
-from orderly_ai.provider import OpenAICompatibleProvider, chat_completions_endpoint
+from orderly_ai.provider import ModelStreamTimeout, OpenAICompatibleProvider, chat_completions_endpoint
 
 
 def provider_config(
@@ -283,3 +283,70 @@ def test_model_diagnostics_records_real_http_response_and_bounds_keepalive(
     assert ("response_body" in record["completedStagesMs"]) != keepalive
     for private in ("provider-secret", "private system prompt", "private model output"):
         assert private not in caplog.text
+
+
+class CompletionStream(httpx.AsyncByteStream):
+    def __init__(self, chunks):
+        self.chunks = chunks
+        self.closed = False
+
+    async def __aiter__(self):
+        for chunk, delay in self.chunks:
+            await asyncio.sleep(delay)
+            yield chunk
+
+    async def aclose(self):
+        self.closed = True
+
+
+def streamed_provider(stream):
+    def handler(request):
+        assert json.loads(request.content)["stream"] is True
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=stream)
+
+    return OpenAICompatibleProvider(transport=httpx.MockTransport(handler))
+
+
+def sse_delta(delta, finish_reason=None):
+    body = {"choices": [{"delta": delta, "finish_reason": finish_reason}]}
+    return b"data: " + json.dumps(body).encode() + b"\r\n\r\n"
+
+
+def test_stream_updates_idle_deadline_on_reasoning_and_content_longer_than_first_budget():
+    reasoning = sse_delta({"reasoning_content": "secret reasoning"})
+    stream = CompletionStream([
+        (reasoning[:8], 0.01), (reasoning[8:], 0.01),
+        *[(sse_delta({"content": "chunk"}), 0.08)] * 6,
+        (sse_delta({}, "stop") + b"data: [DONE]\n\n", 0.01),
+    ])
+    signals = []
+    result = asyncio.run(streamed_provider(stream).complete_stream(
+        provider_config(), "system", [], 0.3, lambda: signals.append("output"), None,
+    ))
+    assert result == "chunk" * 6
+    assert signals == ["output"]
+    assert stream.closed
+
+
+@pytest.mark.parametrize("starts_output", [False, True])
+def test_stream_keepalive_and_empty_delta_do_not_reset_deadline(starts_output):
+    beginning = [(sse_delta({"reasoning_content": "thinking"}), 0)] if starts_output else []
+    stream = CompletionStream(beginning + [(b": keep-alive\n\n" + sse_delta({}), 0.02)] * 30)
+    with pytest.raises(ModelStreamTimeout) as result:
+        asyncio.run(streamed_provider(stream).complete_stream(
+            provider_config(), "system", [], 0.3, lambda: None, None,
+        ))
+    assert result.value.stage == ("output_idle_timeout" if starts_output else "first_output_timeout")
+    assert stream.closed
+
+
+def test_stream_discards_partial_output_on_truncation():
+    stream = CompletionStream([
+        (sse_delta({"content": "partial"}), 0),
+        (sse_delta({}, "length"), 0),
+    ])
+    with pytest.raises(ProviderError):
+        asyncio.run(streamed_provider(stream).complete_stream(
+            provider_config(), "system", [], 0.5, lambda: None, None,
+        ))
+    assert stream.closed
