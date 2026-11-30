@@ -133,6 +133,7 @@
 | 纯 Markdown/DOCX 文档门禁 | `.\scripts\doc-gate.ps1` |
 | 完整门禁 | `.\scripts\gate.ps1` |
 | 模块化验收 | `.\scripts\modularity.ps1` |
+| 构建目录占用 | `scripts/measure-build-runs.ps1` 只读列出每次构建的字节数和完成标记；无标记的历史目录需单独核实 |
 | 构建与分层启动 | `.\scripts\build.ps1 -MaxParallel 3` 或 `.\scripts\test-build-parallel.ps1`；分层启动用 `.\scripts\start.ps1 -BackgroundModules` 先启动控制模块与宿主，再按默认两路、可调 1-4 的队列并行构建并由单线程发布业务模块 |
 | WebView2 宿主 | 构建用 `.\scripts\build-webview2-host.ps1`；自检用 `.\scripts\test-webview2-host.ps1` |
 | 构建检测、运行包与完整版 | `test-build-plan.ps1` 与 `build-plan.ps1` 校验输入；`package-runtime.ps1`、`verify-runtime.ps1` 处理轻量包；`package-full.ps1 -OutputDirectory <目录>` 和 `verify-full.ps1` 处理内置 JDK、Maven、AI 的完整版 |

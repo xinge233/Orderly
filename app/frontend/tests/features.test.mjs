@@ -385,3 +385,34 @@ test("settings provide reusable accessible help tooltips", async () => {
     );
     assert.match(css, /max-width: calc\(100% - var\(--space-8\)\);/);
 });
+
+test("慢模块不阻塞总览和其他计数，迟到响应不覆盖后续刷新", async () => {
+    const source = await read("../src/app.js");
+    const functions = between(source, "let overviewCountGeneration", "function renderModuleCards");
+    const overview = between(source, "async function loadOverview(", "function renderOverview(");
+    const metrics = new Map();
+    const pending = [];
+    const state = {
+        modules: ["fast", "slow"].map(moduleId => ({ moduleId })),
+        moduleUi: { fast: { card: { queryId: "count" } }, slow: { card: { queryId: "count" } } },
+        moduleCounts: {}, activeView: "overview"
+    };
+    const api = { queryModule: id => id === "fast" ? 0 : new Promise(resolve => pending.push(resolve)) };
+    let renders = 0;
+    const start = new Function("state", "api", "isModuleVisible", "readCount", "CSS", "document",
+        "renderOverview", "renderNavigation", functions + overview + "return loadOverview;")(
+        state, api, () => true, value => value, { escape: id => id },
+        { querySelector: key => {
+            if (!metrics.has(key)) metrics.set(key, {});
+            return metrics.get(key);
+        } }, () => renders++, () => {});
+    await start();
+    assert.equal(renders, 1);
+    assert.equal(state.moduleCounts.fast, 0);
+    assert.equal(state.moduleCounts.slow, undefined);
+    await start();
+    pending[1](5);
+    pending[0](9);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(state.moduleCounts.slow, 5);
+});

@@ -985,16 +985,6 @@ function Restore-HostStage {
     }
 }
 
-function Complete-HostStage {
-    param([Parameter(Mandatory = $true)]$Transaction)
-    if (Test-Path -LiteralPath $Transaction.StagingBackup) {
-        Remove-Item -LiteralPath $Transaction.StagingBackup -Recurse -Force
-    }
-    if (Test-Path -LiteralPath $Transaction.HostJarBackup) {
-        Remove-Item -LiteralPath $Transaction.HostJarBackup -Recurse -Force
-    }
-}
-
 function Remove-TestArtifacts {
     # 测试会产生多种随机夹具。仅清理这些已知前缀，并在删除前再次校验绝对路径仍在目标根内。
     $testRoots = @(
@@ -1192,7 +1182,6 @@ try {
             throw "宿主 fat JAR 不得包含用户主题：$($bundledThemes.FullName -join ', ')"
         }
 
-        Complete-HostStage $transaction
     }
     catch {
         $hostFailure = $_
@@ -1206,12 +1195,7 @@ try {
     }
 
     Write-Host "构建完成。运行时模块目录：$stagingRoot"
-    if ($MaxParallel -gt 1 -and $moduleDirectoriesToBuild.Count -gt 1) {
-        Write-Host "模块 worker 日志与隔离仓库：$runRoot"
-    }
-    else {
-        Write-Host "模块 worker 日志：$runRoot；模块 Maven 使用共享仓库：$localRepository"
-    }
+    Write-Host "模块 worker 日志：$workerLogRoot"
     }
     if (-not $BackgroundWorker) {
         $existingManifest = Read-OrderlyBuildManifest $buildManifestPath
@@ -1227,6 +1211,13 @@ try {
                 -PreserveBusinessModules:$PreserveBusinessModules
         }
     }
+    foreach ($temporaryRoot in @($candidateStagingRoot, $workerRepositoryRoot, $rollbackRoot)) {
+        $ownedPath = Assert-PathWithin $temporaryRoot $runRoot "本次构建临时目录"
+        if (Test-Path -LiteralPath $ownedPath -PathType Container) {
+            Remove-Item -LiteralPath $ownedPath -Recurse -Force
+        }
+    }
+    [IO.File]::WriteAllText((Join-Path $runRoot "completed"), "")
 }
 finally {
     # 即使构建中途失败也清理测试夹具并恢复调用方目录；正式暂存和宿主 JAR 由宿主阶段事务单独恢复。

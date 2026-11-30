@@ -635,7 +635,7 @@ async function bootstrap() {
     bindHistoryDialogs();
     const previewRequest = motionPreviewRequest();
 
-    // 目录、偏好、主题、功能开关和 AI 状态彼此独立；使用 allSettled 隔离失败来源，
+    // 目录、偏好、主题、功能开关和模块构建状态彼此独立；使用 allSettled 隔离失败来源，
     // 避免一个可选能力不可用拖垮整个本地工作台。
     const [
         moduleResult,
@@ -643,8 +643,6 @@ async function bootstrap() {
         preferenceResult,
         themeResult,
         featureResult,
-        buildSettingsResult,
-        aiSettingsResult,
         moduleBuildResult
     ] = await Promise.allSettled([
         api.getModules(),
@@ -652,8 +650,6 @@ async function bootstrap() {
         api.getModulePreferences(),
         api.getThemes(),
         api.getSystemFeatures(),
-        api.getBuildSettings(),
-        api.getAiSettings(),
         api.getModuleBuilds()
     ]);
     const catalogs = normalizeModuleCatalogs(
@@ -682,22 +678,6 @@ async function bootstrap() {
     themeManager.setCatalog(themeCatalog);
     state.planningFeatureLoading = false;
     state.aiPlanFeatureLoading = false;
-    state.buildSettingsLoading = false;
-    state.aiSettingsLoading = false;
-    if (buildSettingsResult.status === "fulfilled") {
-        state.buildSettings = normalizeBuildSettings(buildSettingsResult.value, 2);
-        state.buildSettingsError = "";
-    } else {
-        state.buildSettings = normalizeBuildSettings({}, 2);
-        state.buildSettingsError = errorMessage(buildSettingsResult.reason);
-    }
-    if (aiSettingsResult.status === "fulfilled") {
-        state.aiSettings = normalizeAiSettings(aiSettingsResult.value);
-        state.aiSettingsError = "";
-        aiDialog?.setAiSettings?.(state.aiSettings);
-    } else {
-        state.aiSettingsError = errorMessage(aiSettingsResult.reason);
-    }
     applyPlanningFeatureState(
         normalizePlanningFeature(
             featureResult.status === "fulfilled" ? featureResult.value : {},
@@ -729,18 +709,8 @@ async function bootstrap() {
     if (!previewRequest) {
         connectEventStream();
     }
-    try {
-        const [health, events] = await Promise.all([
-            api.health(),
-            api.getEvents().catch(() => [])
-        ]);
-        state.health = health && typeof health === "object" ? health : {};
-        state.events = mergeEvents([], unwrapList(events, ["events"]));
-        updateHealth();
-    } catch (error) {
-        updateHealth(error);
-        toast(errorMessage(error), { error: true });
-    }
+    void loadInitialSettings();
+    void loadInitialHealthAndEvents();
 
     if (moduleResult.status === "rejected") {
         toast(`模块目录读取失败：${errorMessage(moduleResult.reason)}`, { error: true });
@@ -756,11 +726,6 @@ async function bootstrap() {
     }
     if (featureResult.status === "rejected") {
         toast(`计划功能状态读取失败，已按关闭处理：${errorMessage(featureResult.reason)}`, {
-            error: true
-        });
-    }
-    if (buildSettingsResult.status === "rejected") {
-        toast(`模块构建设置读取失败，后台将使用两路并发：${errorMessage(buildSettingsResult.reason)}`, {
             error: true
         });
     }
@@ -786,6 +751,50 @@ async function bootstrap() {
     }
     if (!previewRequest) {
         scheduleModuleBuildPoll();
+    }
+}
+
+async function loadInitialSettings() {
+    const [buildSettingsResult, aiSettingsResult] = await Promise.allSettled([
+        api.getBuildSettings(),
+        api.getAiSettings()
+    ]);
+    state.buildSettingsLoading = false;
+    state.aiSettingsLoading = false;
+    if (buildSettingsResult.status === "fulfilled") {
+        state.buildSettings = normalizeBuildSettings(buildSettingsResult.value, 2);
+        state.buildSettingsError = "";
+    } else {
+        state.buildSettings = normalizeBuildSettings({}, 2);
+        state.buildSettingsError = errorMessage(buildSettingsResult.reason);
+    }
+    if (aiSettingsResult.status === "fulfilled") {
+        state.aiSettings = normalizeAiSettings(aiSettingsResult.value);
+        state.aiSettingsError = "";
+        aiDialog?.setAiSettings?.(state.aiSettings);
+    } else {
+        state.aiSettingsError = errorMessage(aiSettingsResult.reason);
+    }
+    if (buildSettingsResult.status === "rejected") {
+        toast(`模块构建设置读取失败，后台将使用两路并发：${errorMessage(buildSettingsResult.reason)}`, {
+            error: true
+        });
+    }
+    if (document.querySelector("#settings-dialog")?.open) renderSettings();
+}
+
+async function loadInitialHealthAndEvents() {
+    try {
+        const [health, events] = await Promise.all([
+            api.health(),
+            api.getEvents().catch(() => [])
+        ]);
+        state.health = health && typeof health === "object" ? health : {};
+        state.events = mergeEvents(state.events, unwrapList(events, ["events"]));
+        updateHealth();
+    } catch (error) {
+        updateHealth(error);
+        toast(errorMessage(error), { error: true });
     }
 }
 
@@ -3068,10 +3077,10 @@ function renderGenericModule(module, localError = "") {
 
 /** 加载总览和模块声明的摘要查询。 */
 async function loadOverview(isCurrent = () => true) {
-    await loadOverviewCounts();
     if (!isCurrent()) return;
     renderNavigation(document.querySelector("#nav-search")?.value ?? "");
     renderOverview();
+    void loadOverviewCounts();
 }
 
 /**
@@ -3253,22 +3262,26 @@ function renderModuleBuildOverview() {
     strip.append(header, list);
 }
 
+let overviewCountGeneration = 0;
+
 async function loadOverviewCounts() {
-    const jobs = state.modules.filter(isModuleVisible).map(async (module) => {
-        const ui = state.moduleUi[module.moduleId];
-        if (!ui?.card?.queryId) return [module.moduleId, null];
+    const generation = ++overviewCountGeneration;
+    await Promise.all(state.modules.filter(isModuleVisible).map(async (module) => {
+        const id = module.moduleId;
+        const card = state.moduleUi[id]?.card;
+        if (!card?.queryId) return;
+        let value;
         try {
-            const payload = await api.queryModule(module.moduleId, ui.card.queryId);
-            return [module.moduleId, readCount(payload, ui.card.countKey)];
+            const payload = await api.queryModule(id, card.queryId);
+            value = readCount(payload, card.countKey);
         } catch {
-            return [module.moduleId, "—"];
+            value = "读取失败";
         }
-    });
-    state.moduleCounts = Object.fromEntries(await Promise.all(jobs));
-    if (state.activeView === "overview" && document.querySelector("#module-card-grid")) {
-        renderModuleCards();
-        renderNavigation(document.querySelector("#nav-search")?.value ?? "");
-    }
+        if (generation !== overviewCountGeneration || state.activeView !== "overview") return;
+        state.moduleCounts[id] = value;
+        const metric = document.querySelector(`#module-card-grid [data-count-module="${CSS.escape(id)}"]`);
+        if (metric) metric.textContent = String(value ?? "—");
+    }));
 }
 
 function renderModuleCards() {
@@ -3331,8 +3344,10 @@ function renderModuleCards() {
         );
         const metric = element("div", "surface-card__metric");
         const value = state.moduleCounts[module.moduleId];
+        const count = element("strong", "", ui?.card?.queryId ? String(value ?? "加载中") : "—");
+        count.dataset.countModule = module.moduleId;
         metric.append(
-            element("strong", "", value == null ? "—" : String(value)),
+            count,
             element("small", "", card.unit)
         );
         content.append(copy, metric);

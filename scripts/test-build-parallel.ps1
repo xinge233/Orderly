@@ -166,6 +166,7 @@ function ConvertTo-ProcessArgument {
 function New-FixtureModule {
     param([Parameter(Mandatory = $true)][string]$Name)
     $moduleRoot = Assert-PathWithin (Join-Path $fixtureRoot "Module\$Name") $fixtureRoot "fixture 模块"
+    [System.IO.Directory]::CreateDirectory((Join-Path $moduleRoot "src/main")) | Out-Null
     Write-Utf8File (Join-Path $moduleRoot "pom.xml") @"
 <?xml version="1.0" encoding="UTF-8"?>
 <project>
@@ -184,6 +185,16 @@ function Initialize-Fixture {
     [System.IO.Directory]::CreateDirectory($traceRoot) | Out-Null
     [System.IO.Directory]::CreateDirectory($driverLogRoot) | Out-Null
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "build.ps1") -Destination $fixtureBuildScript
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "build-plan.ps1") -Destination (Join-Path $fixtureRoot "scripts")
+    $inventoryScript = Join-Path $fixtureRoot "scripts/measure-build-runs.ps1"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "measure-build-runs.ps1") -Destination $inventoryScript
+    foreach ($path in @("contracts", "app/kernel/src/main", "app/host/src/main", "app/frontend/src", "app/frontend/styles")) {
+        [System.IO.Directory]::CreateDirectory((Join-Path $fixtureRoot $path)) | Out-Null
+    }
+    foreach ($path in @("pom.xml", "app/kernel/pom.xml", "app/host/pom.xml")) {
+        Write-Utf8File (Join-Path $fixtureRoot $path) "<project><version>1.0.0</version></project>"
+    }
+    Write-Utf8File (Join-Path $fixtureRoot "app/frontend/index.html") "<title>fixture</title>"
     foreach ($moduleName in @("module_system_control", "module_alpha", "module_beta", "module_gamma")) {
         New-FixtureModule $moduleName
     }
@@ -725,6 +736,12 @@ try {
         }
     }
 
+    $successfulRun = Get-LatestBuildRun
+    foreach ($name in @("candidate-modules", "maven-repositories", "rollback")) {
+        if (Test-Path -LiteralPath (Join-Path $successfulRun.FullName $name)) {
+            throw "成功构建残留临时目录：$name"
+        }
+    }
     $baseline = Get-ArtifactFingerprint
     if ($baseline.Modules -eq "<missing>" -or [string]::IsNullOrWhiteSpace($baseline.Host)) {
         throw "并发成功后未生成模块暂存或宿主 JAR 基线。"
@@ -749,6 +766,15 @@ try {
         }
     }
     $moduleFailureRun = Get-LatestBuildRun
+    $inventory = @(& (Join-Path $fixtureRoot "scripts/measure-build-runs.ps1"))
+    $completedRun = @($inventory | Where-Object { $_.Directory -eq $successfulRun.FullName -and $_.Status -eq "Completed" })
+    $failedRun = @($inventory | Where-Object { $_.Directory -eq $moduleFailureRun.FullName -and $_.Status -eq "Unconfirmed" })
+    if ($completedRun.Count -ne 1 -or $failedRun.Count -ne 1 -or $completedRun[0].Bytes -le 0) {
+        throw "构建盘点未正确识别成功和未确认目录。"
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $moduleFailureRun.FullName "maven-repositories") -PathType Container)) {
+        throw "失败现场缺少 worker 隔离仓库。"
+    }
     $moduleFailureLog = Join-Path $moduleFailureRun.FullName "logs\module_alpha\maven-stderr.log"
     if (-not (Test-Path -LiteralPath $moduleFailureLog -PathType Leaf)) {
         throw "模块失败未保留 worker stderr 日志：$moduleFailureLog"
