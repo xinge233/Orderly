@@ -27,14 +27,15 @@ function mount(workspace) {
     bar.className = "calendar-concept-agenda-head";
     bar.append(sectionTitle, status, add);
     agenda.before(bar);
+    let scheduled = false;
     function refresh() {
         heading.textContent = find(".calendar-day.is-selected")?.getAttribute("aria-label") || "日程管理";
         const weekday = strip.querySelector(".is-active span")?.textContent;
         if (weekday) heading.append(" · 星期" + weekday);
         const empty = agenda.querySelector(".calendar-empty");
         status.textContent = empty?.textContent || "";
-        empty?.remove();
         const rows = [...agenda.querySelectorAll(".calendar-agenda-item")];
+        agenda.replaceChildren();
         const byHour = Map.groupBy(rows, row => Number(row.querySelector("time").textContent.split(":")[0]));
         const first = Math.min(8, ...byHour.keys());
         const last = Math.max(18, ...byHour.keys());
@@ -51,8 +52,18 @@ function mount(workspace) {
     }
     refresh();
     const observer = new MutationObserver(() => {
-        if (!workspace.isConnected) { observer.disconnect(); return; }
-        if (!agenda.querySelector(".calendar-concept-slot")) refresh();
+        if (!workspace.isConnected) {
+            observer.disconnect();
+            return;
+        }
+        if (scheduled) return;
+        scheduled = true;
+        queueMicrotask(() => {
+            scheduled = false;
+            if (!workspace.isConnected) return;
+            refresh();
+            observer.takeRecords();
+        });
     });
     observer.observe(agenda, {childList:true});
     observer.observe(strip, {childList:true});
