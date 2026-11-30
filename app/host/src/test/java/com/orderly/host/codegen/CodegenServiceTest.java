@@ -79,8 +79,11 @@ class CodegenServiceTest {
     void generationTaskReportsTimeoutAndRejectedProposalAtTheirStages() throws Exception {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
+        String diagnosticId = UUID.randomUUID().toString();
         when(runner.propose(any()))
                 .thenThrow(new ApiException(HttpStatus.GATEWAY_TIMEOUT, "CODEGEN_AGENT_TIMEOUT", "private detail"))
+                .thenThrow(new ApiException(HttpStatus.BAD_GATEWAY, "CODEGEN_AGENT_FAILED",
+                        "建立模型代理隧道失败。诊断 ID " + diagnosticId, Map.of("diagnosticId", diagnosticId)))
                 .thenReturn(context.mapper().createObjectNode());
         CodegenService service = service(context, runner, mock(CodegenPreviewService.class));
         var request = request("motion", "framework", "paper");
@@ -91,6 +94,11 @@ class CodegenServiceTest {
             assertThat(timeout.status()).isEqualTo(CodegenService.GenerationStatus.FAILED);
             assertThat(timeout.stage()).isEqualTo(CodegenService.GenerationStage.WAITING_FOR_MODEL);
             assertThat(timeout.message()).contains("超时").doesNotContain("private detail");
+            UUID proxyFailureId = UUID.randomUUID();
+            service.startGeneration(proxyFailureId, request);
+            var proxyFailure = awaitGeneration(service, proxyFailureId);
+            assertThat(proxyFailure.stage()).isEqualTo(CodegenService.GenerationStage.WAITING_FOR_MODEL);
+            assertThat(proxyFailure.message()).contains("代理隧道", diagnosticId);
             UUID rejectedId = UUID.randomUUID();
             service.startGeneration(rejectedId, request);
             var rejected = awaitGeneration(service, rejectedId);

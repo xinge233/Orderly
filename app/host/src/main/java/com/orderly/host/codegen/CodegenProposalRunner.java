@@ -3,6 +3,8 @@ package com.orderly.host.codegen;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.orderly.host.api.ApiException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -16,6 +18,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -29,8 +32,27 @@ import java.util.concurrent.TimeUnit;
 @Component
 public class CodegenProposalRunner {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(CodegenProposalRunner.class);
     private static final int MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
     private static final Duration TIMEOUT = Duration.ofSeconds(100);
+    private static final String STAGE_PREFIX = "ORDERLY_CODEGEN_STAGE=";
+    private static final Map<String, String> STAGE_MESSAGES = Map.ofEntries(
+            Map.entry("ipc_connect", "无法连接本机 AI 服务"),
+            Map.entry("ipc_timeout", "等待本机 AI 服务超时"),
+            Map.entry("ipc_auth", "本机 AI 服务拒绝内部请求鉴权"),
+            Map.entry("ipc_validation", "本机 AI 服务拒绝生成请求格式或大小"),
+            Map.entry("ipc_response", "本机 AI 服务未返回有效结果"),
+            Map.entry("transport", "模型网络请求失败"),
+            Map.entry("tcp_connect", "建立模型网络连接失败"),
+            Map.entry("proxy_tunnel", "建立模型代理隧道失败"),
+            Map.entry("tls", "建立模型加密连接失败"),
+            Map.entry("request_headers", "发送模型请求头失败"),
+            Map.entry("request_body", "发送模型请求体失败"),
+            Map.entry("response_headers", "等待模型响应头失败"),
+            Map.entry("response_body", "读取模型结果失败"),
+            Map.entry("response_validation", "模型服务返回错误或无效结果"),
+            Map.entry("proposal", "模块生成器无法生成有效提案")
+    );
 
     private final ObjectMapper objectMapper;
     private final Path script;
@@ -58,13 +80,12 @@ public class CodegenProposalRunner {
      * @return parsed JSON proposal
      */
     public JsonNode propose(Map<String, Object> request) {
+        String diagnosticId = UUID.randomUUID().toString();
+        long started = System.nanoTime();
         if (!Files.isRegularFile(script, LinkOption.NOFOLLOW_LINKS)
                 || Files.isSymbolicLink(script)) {
-            throw new ApiException(
-                    HttpStatus.SERVICE_UNAVAILABLE,
-                    "CODEGEN_AGENT_MISSING",
-                    "模块生成器 Python AI 文件缺失"
-            );
+            throw failure(diagnosticId, started, "agent_setup", HttpStatus.SERVICE_UNAVAILABLE,
+                    "CODEGEN_AGENT_MISSING", "模块生成器 Python AI 文件缺失");
         }
         List<String> command = runnerCommand();
         ProcessBuilder builder = new ProcessBuilder(command);
@@ -74,6 +95,7 @@ public class CodegenProposalRunner {
         builder.redirectErrorStream(false);
         Map<String, String> environment = builder.environment();
         environment.put("ORDERLY_AI_SERVICE_URL", aiServiceUrl);
+        environment.put("ORDERLY_CODEGEN_DIAGNOSTIC_ID", diagnosticId);
         environment.put("PYTHONIOENCODING", "utf-8");
         environment.put("PYTHONUTF8", "1");
 
@@ -81,11 +103,8 @@ public class CodegenProposalRunner {
         try {
             process = builder.start();
         } catch (IOException exception) {
-            throw new ApiException(
-                    HttpStatus.SERVICE_UNAVAILABLE,
-                    "CODEGEN_AGENT_UNAVAILABLE",
-                    "无法启动模块生成器 Python AI"
-            );
+            throw failure(diagnosticId, started, "agent_start", HttpStatus.SERVICE_UNAVAILABLE,
+                    "CODEGEN_AGENT_UNAVAILABLE", "无法启动模块生成器 Python AI");
         }
 
         CompletableFuture<byte[]> stdout = readBounded(process.getInputStream());
@@ -96,48 +115,34 @@ public class CodegenProposalRunner {
             process.getOutputStream().close();
             if (!process.waitFor(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)) {
                 process.destroyForcibly();
-                throw new ApiException(
-                        HttpStatus.GATEWAY_TIMEOUT,
-                        "CODEGEN_AGENT_TIMEOUT",
-                        "模块生成器 AI 超时"
-                );
+                throw failure(diagnosticId, started, "agent_timeout", HttpStatus.GATEWAY_TIMEOUT,
+                        "CODEGEN_AGENT_TIMEOUT", "等待模块生成器 AI 超时");
             }
             byte[] output = stdout.get(5, TimeUnit.SECONDS);
             byte[] errorOutput = stderr.get(5, TimeUnit.SECONDS);
             if (process.exitValue() != 0) {
-                String message = new String(errorOutput, StandardCharsets.UTF_8).trim();
-                throw new ApiException(
-                        HttpStatus.BAD_GATEWAY,
-                        "CODEGEN_AGENT_FAILED",
-                        message.isBlank() ? "模块生成器 AI 执行失败" : safeMessage(message)
-                );
+                String stage = agentStage(errorOutput);
+                throw failure(diagnosticId, started, stage, HttpStatus.BAD_GATEWAY,
+                        "CODEGEN_AGENT_FAILED", STAGE_MESSAGES.getOrDefault(stage, "模块生成器 AI 执行失败"));
             }
             JsonNode result = objectMapper.readTree(output);
             if (result == null || !result.isObject()) {
-                throw new ApiException(
-                        HttpStatus.BAD_GATEWAY,
-                        "CODEGEN_INVALID_PROPOSAL",
-                        "模块生成器 AI 未返回 JSON 对象"
-                );
+                throw failure(diagnosticId, started, "proposal", HttpStatus.BAD_GATEWAY,
+                        "CODEGEN_INVALID_PROPOSAL", "模块生成器 AI 未返回 JSON 对象");
             }
+            LOGGER.info("codegen_proposal diagnosticId={} outcome=success elapsedMs={}", diagnosticId, elapsed(started));
             return result;
         } catch (ApiException exception) {
             throw exception;
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             process.destroyForcibly();
-            throw new ApiException(
-                    HttpStatus.SERVICE_UNAVAILABLE,
-                    "CODEGEN_AGENT_INTERRUPTED",
-                    "模块生成器 AI 已中断"
-            );
+            throw failure(diagnosticId, started, "agent_interrupted", HttpStatus.SERVICE_UNAVAILABLE,
+                    "CODEGEN_AGENT_INTERRUPTED", "模块生成器 AI 已中断");
         } catch (Exception exception) {
             process.destroyForcibly();
-            throw new ApiException(
-                    HttpStatus.BAD_GATEWAY,
-                    "CODEGEN_INVALID_PROPOSAL",
-                    "模块生成器 AI 返回不可解析结果"
-            );
+            throw failure(diagnosticId, started, "agent_exchange", HttpStatus.BAD_GATEWAY,
+                    "CODEGEN_INVALID_PROPOSAL", "无法读取模块生成器的有效结果");
         } finally {
             stdout.cancel(true);
             stderr.cancel(true);
@@ -196,8 +201,24 @@ public class CodegenProposalRunner {
         });
     }
 
-    private String safeMessage(String message) {
-        String singleLine = message.replaceAll("[\\r\\n]+", " ").trim();
-        return singleLine.length() <= 500 ? singleLine : singleLine.substring(0, 500);
+    private String agentStage(byte[] stderr) {
+        String line = new String(stderr, StandardCharsets.UTF_8).strip();
+        if (line.startsWith(STAGE_PREFIX)) {
+            String stage = line.substring(STAGE_PREFIX.length());
+            if (STAGE_MESSAGES.containsKey(stage)) {
+                return stage;
+            }
+        }
+        return "agent_exit";
+    }
+
+    private ApiException failure(String id, long started, String stage, HttpStatus status, String code, String message) {
+        LOGGER.warn("codegen_proposal diagnosticId={} outcome=failure stage={} code={} elapsedMs={}",
+                id, stage, code, elapsed(started));
+        return new ApiException(status, code, message + "。诊断 ID " + id, Map.of("diagnosticId", id));
+    }
+
+    private long elapsed(long started) {
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
     }
 }

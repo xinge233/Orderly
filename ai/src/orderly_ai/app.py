@@ -197,9 +197,10 @@ def create_app(
     )
     async def complete_model(
         request: ModelCompletionRequest,
+        diagnostic_id: str | None = Header(default=None, alias="X-Orderly-Diagnostic-Id"),
     ) -> ModelCompletionView:
         """执行无状态通用补全；业务提示词与文件能力不在根 AI 内。"""
-        return await ai_service.complete_model(request)
+        return await ai_service.complete_model(request, diagnostic_id)
 
     @app.post(
         "/v1/turns",

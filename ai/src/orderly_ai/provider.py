@@ -7,12 +7,14 @@ Provider 只发送系统规则、短时会话和工具卡生成的目标上下�
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any, Sequence
 
 import httpx
 
 from .errors import ProviderError
+from .model_diagnostics import ModelDiagnostics
 from .models import ProviderConfig
 from .prompts import load_prompt_template
 
@@ -39,6 +41,8 @@ class OpenAICompatibleProvider:
         system_prompt: str,
         messages: Sequence[dict[str, str]],
         timeout_seconds: float | None = None,
+        *,
+        diagnostics: ModelDiagnostics | None = None,
     ) -> str:
         """完成一次非流式模型调用并提取文本内容。
 
@@ -65,21 +69,43 @@ class OpenAICompatibleProvider:
             "Accept": "application/json",
         }
 
+        timeout = timeout_seconds or self._timeout_seconds
         try:
             # 禁止跟随重定向，防止 Bearer Key 被转发到配置之外的地址。
             async with httpx.AsyncClient(
-                timeout=timeout_seconds or self._timeout_seconds,
+                timeout=timeout,
                 follow_redirects=False,
                 transport=self._transport,
             ) as client:
-                response = await client.post(
-                    chat_completions_endpoint(config.base_url),
-                    headers=headers,
-                    json=payload,
-                )
-        except (httpx.HTTPError, ValueError) as exc:
+                options = {"extensions": {"trace": diagnostics.trace}} if diagnostics else {}
+                async with asyncio.timeout(timeout if diagnostics else None):
+                    response = await client.post(
+                        chat_completions_endpoint(config.base_url),
+                        headers=headers,
+                        json=payload,
+                        **options,
+                    )
+        except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+            if diagnostics:
+                diagnostics.log("failure", type(exc).__name__)
             raise ProviderError("无法连接模型服务。") from exc
 
+        if diagnostics:
+            diagnostics.upstream_status = response.status_code
+            diagnostics.begin("response_validation")
+        try:
+            content = self._response_content(response)
+        except ProviderError:
+            if diagnostics:
+                diagnostics.log("failure", "InvalidModelResponse" if response.is_success else "HTTPStatus")
+            raise
+        if diagnostics:
+            diagnostics.end()
+            diagnostics.log("success")
+        return content
+
+    @staticmethod
+    def _response_content(response: httpx.Response) -> str:
         if not 200 <= response.status_code < 300:
             # 只保留状态码；上游正文可能回显请求内容或秘密。
             raise ProviderError(f"模型服务返回 HTTP {response.status_code}。")

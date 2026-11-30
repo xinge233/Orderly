@@ -259,10 +259,17 @@ public class CodegenService {
             GenerationStage stage = generationTask(taskId).stage();
             String message = switch (stage) {
                 case PREPARING -> "无法准备生成上下文，请检查目标后重试。";
-                case WAITING_FOR_MODEL -> exception instanceof ApiException api
-                        && "CODEGEN_AGENT_TIMEOUT".equals(api.code())
-                        ? "等待模型返回超时，请重试。"
-                        : "模型提案生成失败，请检查模型设置或连接后重试。";
+                case WAITING_FOR_MODEL -> {
+                    if (exception instanceof ApiException api) {
+                        if (api.details().containsKey("diagnosticId")) {
+                            yield api.getMessage();
+                        }
+                        if ("CODEGEN_AGENT_TIMEOUT".equals(api.code())) {
+                            yield "等待模型返回超时，请重试。";
+                        }
+                    }
+                    yield "模型提案生成失败，请检查模型设置或连接后重试。";
+                }
                 case VALIDATING -> "候选提案校验或保存失败，请调整需求后重试。";
             };
             updateGenerationTask(taskId, GenerationStatus.FAILED, stage, "", message);

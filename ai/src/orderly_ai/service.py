@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -25,6 +26,7 @@ from .errors import (
     invalid_response,
     provider_unavailable,
 )
+from .model_diagnostics import ModelDiagnostics
 from .models import (
     ConnectionTestView,
     Decision,
@@ -135,12 +137,18 @@ class AIService:
     async def complete_model(
         self,
         request: ModelCompletionRequest,
+        diagnostic_id: str | None = None,
     ) -> ModelCompletionView:
         """使用当前内存模型配置完成一次无状态文本请求。
 
         该入口供系统模块自己的 Python AI 编排使用。提示词、输出结构和模块
         文件提案由模块目录持有，根 AI 只提供通用模型传输与凭据隔离。
         """
+        diagnostics = None
+        if diagnostic_id and re.fullmatch(
+            r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", diagnostic_id
+        ):
+            diagnostics = ModelDiagnostics(diagnostic_id)
         config = self.settings.require_configured()
         before_version = config.version
         try:
@@ -152,9 +160,13 @@ class AIService:
                     for message in request.messages
                 ],
                 timeout_seconds=request.timeout_seconds,
+                **({"diagnostics": diagnostics} if diagnostics else {}),
             )
         except ProviderError as exc:
-            raise provider_unavailable(exc) from exc
+            failure = provider_unavailable(exc)
+            if diagnostics:
+                failure.details["modelStage"] = diagnostics.stage
+            raise failure from exc
         if self.settings.snapshot().version != before_version:
             raise ServiceError(
                 409,
