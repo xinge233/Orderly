@@ -19,6 +19,16 @@ MAX_INPUT_FILES = 80
 MAX_INPUT_BYTES = 700_000
 MAX_OUTPUT_STEPS = 48
 MAX_OUTPUT_BYTES = 900_000
+MODEL_STAGES = {
+    "transport", "tcp_connect", "proxy_tunnel", "tls", "request_headers",
+    "request_body", "response_headers", "response_body", "response_validation",
+    "first_output_timeout", "output_idle_timeout",
+}
+MAX_IPC_EVENT_BYTES = 12 * 1024 * 1024
+
+
+class ModelRequestFailure(RuntimeError):
+    """Carries a fixed diagnostic stage through the child-process error channel."""
 PROMPTS_ROOT = Path(__file__).resolve().parent / "prompts"
 
 
@@ -31,8 +41,11 @@ def main() -> int:
         except json.JSONDecodeError as exc:
             raise ValueError("标准输入不是有效的 JSON 请求") from exc
         result = build_proposal(payload)
-    except Exception as exc:  # 保持诊断稳定，且不得泄露密钥。
-        print(str(exc) or "代码生成提案失败", file=sys.stderr)
+    except ModelRequestFailure as exc:
+        print(f"ORDERLY_CODEGEN_STAGE={exc}", file=sys.stderr)
+        return 1
+    except Exception:  # 模型提案或异常正文可能包含源码及请求内容。
+        print("ORDERLY_CODEGEN_STAGE=proposal", file=sys.stderr)
         return 1
     json.dump(result, sys.stdout, ensure_ascii=False, separators=(",", ":"))
     return 0
@@ -145,11 +158,10 @@ def _prompt(name: str) -> str:
 def _complete(*, system_prompt: str, user_content: str) -> str:
     base_url = _text(os.environ.get("ORDERLY_AI_SERVICE_URL"))
     token = _text(os.environ.get("ORDERLY_AI_IPC_TOKEN"))
-    if not base_url.startswith("http://127.0.0.1:"):
-        raise ValueError("ORDERLY_AI_SERVICE_URL 必须指向本机回环 HTTP 地址")
-    if not token:
-        raise ValueError("尚未配置 ORDERLY_AI_IPC_TOKEN")
-    endpoint = base_url.rstrip("/") + "/v1/model/complete"
+    diagnostic_id = _text(os.environ.get("ORDERLY_CODEGEN_DIAGNOSTIC_ID"))
+    if not base_url.startswith("http://127.0.0.1:") or not token:
+        raise ModelRequestFailure("ipc_connect")
+    endpoint = base_url.rstrip("/") + "/v1/model/complete/stream"
     body = json.dumps(
         {
             "systemPrompt": system_prompt,
@@ -166,32 +178,64 @@ def _complete(*, system_prompt: str, user_content: str) -> str:
         headers={
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
-            "Accept": "application/json",
+            "Accept": "application/x-ndjson",
+            **({"X-Orderly-Diagnostic-Id": diagnostic_id} if diagnostic_id else {}),
         },
     )
     try:
-        with request.urlopen(req, timeout=95) as response:
-            response_body = response.read()
-        try:
-            payload = json.loads(response_body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValueError("模型服务返回了非 JSON 响应") from exc
+        with request.urlopen(req, timeout=15) as response:
+            return _read_completion(response)
     except error.HTTPError as exc:
-        message = f"模型服务返回 HTTP {exc.code}"
+        stage = {
+            400: "ipc_validation",
+            401: "ipc_auth",
+            403: "ipc_auth",
+        }.get(exc.code, "ipc_response")
         try:
-            details = json.loads(exc.read().decode("utf-8"))
-            safe_message = details.get("message")
-            if isinstance(safe_message, str) and safe_message.strip():
-                message = f"模型服务返回 HTTP {exc.code}：{safe_message.strip()[:300]}"
-        except Exception:
+            details = json.loads(exc.read(8192)).get("details")
+            reported = details.get("modelStage") if isinstance(details, dict) else None
+            if isinstance(reported, str) and reported in MODEL_STAGES:
+                stage = reported
+        except (OSError, ValueError, AttributeError):
             pass
-        raise RuntimeError(message) from exc
+        finally:
+            exc.close()
+        raise ModelRequestFailure(stage) from exc
+    except TimeoutError as exc:
+        raise ModelRequestFailure("ipc_timeout") from exc
     except error.URLError as exc:
-        raise RuntimeError("模型服务不可用") from exc
-    content = payload.get("content") if isinstance(payload, dict) else None
-    if not isinstance(content, str) or not content.strip():
-        raise ValueError("模型服务返回了空内容")
-    return content
+        stage = "ipc_timeout" if isinstance(exc.reason, TimeoutError) else "ipc_connect"
+        raise ModelRequestFailure(stage) from exc
+
+
+def _read_completion(response) -> str:
+    while line := response.readline(MAX_IPC_EVENT_BYTES + 1):
+        if len(line) > MAX_IPC_EVENT_BYTES or not line.endswith(b"\n"):
+            break
+        try:
+            event = json.loads(line)
+        except (ValueError, UnicodeError) as exc:
+            raise ModelRequestFailure("ipc_response") from exc
+        if not isinstance(event, dict):
+            break
+        event_type = event.get("type")
+        if event_type == "output":
+            print("ORDERLY_CODEGEN_OUTPUT", file=sys.stderr, flush=True)
+        elif event_type == "heartbeat":
+            print("ORDERLY_CODEGEN_HEARTBEAT", file=sys.stderr, flush=True)
+        elif event_type == "result":
+            content = event.get("content")
+            if isinstance(content, str) and content.strip():
+                return content
+            break
+        elif event_type == "error":
+            stage = event.get("stage")
+            if isinstance(stage, str) and stage in MODEL_STAGES:
+                raise ModelRequestFailure(stage)
+            break
+        else:
+            break
+    raise ModelRequestFailure("ipc_response")
 
 
 def _parse_json_object(content: str) -> dict[str, Any]:

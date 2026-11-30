@@ -20,6 +20,33 @@ const contractUrl = new URL(
 );
 const codegenModule = await import(moduleUrl.href);
 
+test("generation progress follows the actual host stage and candidate build result", () => {
+    const task = { stage: "WAITING_FOR_MODEL", reconnecting: true };
+    const waiting = codegenModule.generationProgress(task, null);
+    assert.equal(waiting.stage, "等待模型开始输出");
+    assert.match(waiting.message, /正在重连/);
+    assert.deepEqual(waiting.steps.map(([, state]) => state), ["done", "active", "pending", "pending"]);
+
+    assert.equal(codegenModule.generationProgress({ stage: "MODEL_OUTPUT" }, null).stage, "模型正在生成");
+    const stopped = codegenModule.generationProgress({ stage: "MODEL_OUTPUT", cancelled: true }, null);
+    assert.equal(stopped.stage, "已停止");
+    assert.equal(stopped.active, false);
+    assert.equal(stopped.steps[1][1], "stopped");
+
+    const rejected = codegenModule.generationProgress({ stage: "VALIDATING", error: "提案校验失败" }, null);
+    assert.equal(rejected.active, false);
+    assert.equal(rejected.steps[2][1], "failed");
+
+    const failed = codegenModule.generationProgress(null, { buildStatus: "FAILED", buildMessage: "构建错误" });
+    assert.equal(failed.message, "构建错误");
+    assert.equal(failed.steps[3][1], "failed");
+
+    const ready = codegenModule.generationProgress(null, { buildStatus: "READY" });
+    assert.equal(ready.stage, "候选就绪");
+    assert.equal(ready.active, false);
+    assert.ok(ready.steps.every(([, state]) => state === "done"));
+});
+
 test("codegen target catalog contains business modules only and preserves order", () => {
     const modules = codegenModule.normalizeCodegenModules([
         {
@@ -91,6 +118,8 @@ test("system service delegates generation to the protected host API", async () =
     assert.deepEqual(contract.actions, []);
     assert.deepEqual(contract.queries, []);
     assert.match(source, /\/api\/codegen\/sessions/);
+    assert.match(source, /request\("\/api\/codegen\/tasks",/);
+    assert.match(source, /"X-Orderly-Task-Id": taskId/);
     assert.match(source, /generate-codegen/);
     assert.match(source, /preview-codegen/);
     assert.match(source, /restoreSession/);
@@ -114,7 +143,8 @@ test("system service delegates generation to the protected host API", async () =
     assert.match(source, /module-codegen-ui-motion-composer-region/);
     assert.match(source, /buildMotionCandidateActions/);
     assert.match(source, /buildMotionProgressSteps/);
-    assert.match(source, /state\.motionGenerating \|\| state\.session/);
+    assert.match(source, /state\.generation\?\.mode === "motion" \|\| state\.session/);
+    assert.match(source, /buildGenerationProgressPanel\("motion"\)/);
     assert.match(source, /state\.status = "版本已回滚，生成前文件已恢复。"/);
     assert.match(source, /const actionLabel = version\.status === "ROLLED_BACK"/);
     assert.match(source, /module-codegen-ui-motion-side-tabs/);

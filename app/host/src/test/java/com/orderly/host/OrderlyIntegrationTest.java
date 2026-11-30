@@ -392,24 +392,40 @@ class OrderlyIntegrationTest {
 
     @Test
     void codegenRoutesRequireExplicitLocalActions() throws Exception {
+        String request = """
+                {
+                  "mode": "module",
+                  "prompt": "创建一个演示模块",
+                  "targetModuleId": "",
+                  "motionTarget": "",
+                  "themeId": "paper",
+                  "moduleCatalog": [],
+                  "motionScopes": []
+                }
+                """;
         mockMvc.perform(get("/api/codegen/sessions"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$").isArray());
-        mockMvc.perform(post("/api/codegen/sessions")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {
-                                  "mode": "module",
-                                  "prompt": "创建一个演示模块",
-                                  "targetModuleId": "",
-                                  "motionTarget": "",
-                                  "themeId": "paper",
-                                  "moduleCatalog": [],
-                                  "motionScopes": []
-                                }
-                                """))
+        for (String path : List.of("/api/codegen/sessions", "/api/codegen/tasks")) {
+            mockMvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(request))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("CODEGEN_ACTION_REQUIRED"));
+        }
+        mockMvc.perform(post("/api/codegen/tasks")
+                        .header("X-Orderly-Action", "generate-codegen")
+                        .header("X-Orderly-Task-Id", "invalid")
+                        .contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("CODEGEN_TASK_ID_INVALID"));
+        mockMvc.perform(get("/api/codegen/tasks/unknown"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("CODEGEN_TASK_NOT_FOUND"));
+        mockMvc.perform(post("/api/codegen/tasks/unknown/cancel"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("CODEGEN_ACTION_REQUIRED"));
+        mockMvc.perform(post("/api/codegen/tasks/unknown/cancel").header("X-Orderly-Action", "stop-codegen"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("CODEGEN_TASK_NOT_FOUND"));
     }
 
     @Test

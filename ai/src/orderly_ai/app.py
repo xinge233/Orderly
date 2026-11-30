@@ -7,7 +7,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
+import json
 import os
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -15,7 +17,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .errors import ServiceError
@@ -197,9 +199,41 @@ def create_app(
     )
     async def complete_model(
         request: ModelCompletionRequest,
+        diagnostic_id: str | None = Header(default=None, alias="X-Orderly-Diagnostic-Id"),
     ) -> ModelCompletionView:
         """执行无状态通用补全；业务提示词与文件能力不在根 AI 内。"""
-        return await ai_service.complete_model(request)
+        return await ai_service.complete_model(request, diagnostic_id)
+
+    @app.post("/v1/model/complete/stream", dependencies=protected, response_class=StreamingResponse)
+    async def complete_model_stream(
+        request: ModelCompletionRequest,
+        diagnostic_id: str | None = Header(default=None, alias="X-Orderly-Diagnostic-Id"),
+    ) -> StreamingResponse:
+        async def events():
+            changed = asyncio.Event()
+            task = asyncio.create_task(ai_service.complete_model_stream(request, diagnostic_id, changed.set))
+            task.add_done_callback(lambda _: changed.set())
+            try:
+                yield b'{"type":"heartbeat"}\n'
+                while not task.done():
+                    try:
+                        await asyncio.wait_for(changed.wait(), timeout=2)
+                    except TimeoutError:
+                        yield b'{"type":"heartbeat"}\n'
+                    else:
+                        changed.clear()
+                        if not task.done():
+                            yield b'{"type":"output"}\n'
+                event = {"type": "result", "content": await task}
+            except ServiceError as exc:
+                event = {"type": "error", "stage": exc.details.get("modelStage", "ipc_response")}
+            finally:
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            yield json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+
+        return StreamingResponse(events(), media_type="application/x-ndjson")
 
     @app.post(
         "/v1/turns",
