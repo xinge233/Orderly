@@ -28,7 +28,12 @@ test("module_fs uses host file-root authorization and tokenized reads", async ()
     assert.match(moduleSource, /context\.fileRoots\.grantRead\(/);
     assert.match(moduleSource, /context\.fileRoots\.revoke\(/);
     assert.match(moduleSource, /context\.fileVolumes\.list\(/);
-    assert.match(moduleSource, /context\.fileVolumes\.authorizeReadOnly\(/);
+    assert.match(moduleSource, /context\.fileVolumes\.openReadOnly\(/);
+    assert.match(moduleSource, /context\.fileRoots\.persist\(/);
+    assert.match(moduleSource, /async function rememberVolume\(/);
+    assert.match(moduleSource, /只读访问 · 本次运行/);
+    assert.match(moduleSource, /只读访问 · 已记住/);
+    assert.doesNotMatch(moduleSource, /以只读方式打开 \$\{volume\.displayName\}/);
     assert.match(moduleSource, /context\.fileBrowser\.getLocation\(/);
     assert.match(moduleSource, /context\.fileBrowser\.saveLocation\(/);
     assert.match(moduleSource, /context\.fileBrowser\.clearLocation\(/);

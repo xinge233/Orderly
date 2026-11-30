@@ -12,7 +12,8 @@
       "totalSpace": 161061269504,
       "usableSpace": 36385234944,
       "authorized": true,
-      "rootId": "f3a9fc3f-05f1-35fb-8433-e9e92e08ea0f"
+      "rootId": "f3a9fc3f-05f1-35fb-8433-e9e92e08ea0f",
+      "persistent": true
     }
   ]
 }

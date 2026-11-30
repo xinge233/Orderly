@@ -102,6 +102,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
     private final ReminderScheduler reminders;
     private Path workspaceReal;
     private List<FileRootRegistration> fileRoots = List.of();
+    private final Map<String, FileRootRegistration> sessionFileRoots = new LinkedHashMap<>();
     private final Map<String, ReadGrant> readGrants = new ConcurrentHashMap<>();
     private final ThreadLocal<String> activeReminderOwner = new ThreadLocal<>();
 
@@ -160,7 +161,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
     /** 返回当前显式授权根的不可变快照，不暴露可修改集合。 */
     @Override
     public synchronized List<AuthorizedFileRoot> listFileRoots() {
-        return fileRoots.stream()
+        return allFileRoots().stream()
                 .filter(this::isFileRootAvailable)
                 .map(FileRootRegistration::descriptor)
                 .toList();
@@ -197,10 +198,81 @@ public class WorkspaceRuntime implements ModuleRuntime {
         return registerFileRoot(absolutePath, label, allowWrite, allowDelete, identity);
     }
 
+    /**
+     * 为当前进程登记一个只读会话文件根。
+     *
+     * <p>会话根不写入 {@code file-roots.json}，宿主重启后必须由用户重新选择磁盘。
+     * 它复用持久根相同的路径、卷身份和读取权限校验，但不授予写入或回收站能力。</p>
+     */
+    public synchronized AuthorizedFileRoot authorizeSessionFileVolume(
+            String absolutePath,
+            String label,
+            String volumeIdentity
+    ) {
+        String identity = Objects.requireNonNullElse(volumeIdentity, "").trim();
+        if (identity.isEmpty()) {
+            throw new IllegalArgumentException("本地磁盘缺少稳定卷标识");
+        }
+        return authorizeSessionFileRoot(absolutePath, label, identity);
+    }
+
+    /** 为当前进程登记一个不落盘的只读目录根。 */
+    public synchronized AuthorizedFileRoot authorizeSessionFileRoot(
+            String absolutePath,
+            String label
+    ) {
+        return authorizeSessionFileRoot(absolutePath, label, null);
+    }
+
+    private synchronized AuthorizedFileRoot authorizeSessionFileRoot(
+            String absolutePath,
+            String label,
+            String volumeIdentity
+    ) {
+        String identity = Objects.requireNonNullElse(volumeIdentity, "").trim();
+        if (!identity.isEmpty()) {
+            Optional<AuthorizedFileRoot> persistent = findFileRootForVolume(identity);
+            if (persistent.isPresent()) {
+                return persistent.get();
+            }
+        }
+        FileRootRegistration root = createFileRootRegistration(
+                absolutePath,
+                label,
+                false,
+                false,
+                identity.isEmpty() ? null : identity
+        );
+        sessionFileRoots.put(root.id(), root);
+        return root.descriptor();
+    }
+
+    /** 把当前会话中的只读磁盘根提升为持久只读授权。 */
+    public synchronized AuthorizedFileRoot persistSessionFileRoot(String rootId) {
+        FileRootRegistration session = sessionFileRoots.get(
+                Objects.requireNonNullElse(rootId, "").trim()
+        );
+        if (session == null) {
+            if (isPersistentFileRoot(rootId)) {
+                throw new IllegalArgumentException("文件根已经持久授权");
+            }
+            throw new IllegalArgumentException("会话文件根不存在或已结束");
+        }
+        AuthorizedFileRoot persisted = registerFileRoot(
+                session.path(),
+                session.label(),
+                session.write(),
+                session.delete(),
+                session.volumeIdentity()
+        );
+        sessionFileRoots.remove(session.id());
+        return persisted;
+    }
+
     /** 返回与卷标识对应的持久授权指纹，不暴露磁盘路径。 */
     public synchronized Optional<AuthorizedFileRoot> findFileRootForVolume(String volumeIdentity) {
         String identity = Objects.requireNonNullElse(volumeIdentity, "").trim();
-        return fileRoots.stream()
+        return allFileRoots().stream()
                 .filter(root -> identity.equals(root.volumeIdentity()))
                 .findFirst()
                 .map(FileRootRegistration::descriptor);
@@ -215,7 +287,40 @@ public class WorkspaceRuntime implements ModuleRuntime {
                 .findFirst();
     }
 
+    /** 判断根是否已经写入持久授权清单，而不是仅存在于当前会话。 */
+    public synchronized boolean isPersistentFileRoot(String rootId) {
+        String id = Objects.requireNonNullElse(rootId, "").trim();
+        return fileRoots.stream().anyMatch(root -> root.id().equals(id));
+    }
+
     private synchronized AuthorizedFileRoot registerFileRoot(
+            String absolutePath,
+            String label,
+            boolean allowWrite,
+            boolean allowDelete,
+            String volumeIdentity
+    ) {
+        FileRootRegistration root = createFileRootRegistration(
+                absolutePath,
+                label,
+                allowWrite,
+                allowDelete,
+                volumeIdentity
+        );
+        List<FileRootRegistration> updated = new ArrayList<>(fileRoots);
+        updated.removeIf(entry -> entry.id().equals(root.id()));
+        updated.add(root);
+        try {
+            persistFileRoots(updated);
+        } catch (IOException exception) {
+            throw new IllegalStateException("保存文件根授权失败", exception);
+        }
+        this.fileRoots = List.copyOf(updated);
+        this.sessionFileRoots.remove(root.id());
+        return root.descriptor();
+    }
+
+    private FileRootRegistration createFileRootRegistration(
             String absolutePath,
             String label,
             boolean allowWrite,
@@ -269,16 +374,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
                 allowDelete,
                 volumeIdentity
         );
-        List<FileRootRegistration> updated = new ArrayList<>(fileRoots);
-        updated.removeIf(entry -> entry.id().equals(rootId));
-        updated.add(root);
-        try {
-            persistFileRoots(updated);
-        } catch (IOException exception) {
-            throw new IllegalStateException("保存文件根授权失败", exception);
-        }
-        this.fileRoots = List.copyOf(updated);
-        return root.descriptor();
+        return root;
     }
 
     /**
@@ -288,6 +384,13 @@ public class WorkspaceRuntime implements ModuleRuntime {
      * 授权目录中的任何真实文件。未知根标识直接拒绝。</p>
      */
     public synchronized AuthorizedFileRoot revokeFileRoot(String rootId) {
+        FileRootRegistration session = sessionFileRoots.remove(
+                Objects.requireNonNullElse(rootId, "").trim()
+        );
+        if (session != null) {
+            readGrants.entrySet().removeIf(entry -> entry.getValue().rootId().equals(session.id()));
+            return session.descriptor();
+        }
         FileRootRegistration removed = requireFileRoot(rootId);
         List<FileRootRegistration> updated = fileRoots.stream()
                 .filter(root -> !root.id().equals(removed.id()))
@@ -1169,7 +1272,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
     /** 按 id 查找授权根，未知 id 直接拒绝。 */
     private FileRootRegistration requireFileRoot(String rootId) {
         String id = Objects.requireNonNullElse(rootId, "").trim();
-        FileRootRegistration root = fileRoots.stream()
+        FileRootRegistration root = allFileRoots().stream()
                 .filter(candidate -> candidate.id().equals(id))
                 .findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("文件根不存在或未授权"));
@@ -1182,10 +1285,19 @@ public class WorkspaceRuntime implements ModuleRuntime {
     /** 查找路径所属的授权根；嵌套根优先选择最长路径。 */
     private Optional<FileRootRegistration> authorizedRootFor(Path path) {
         Path normalized = path.toAbsolutePath().normalize();
-        return fileRoots.stream()
+        return allFileRoots().stream()
                 .filter(this::isFileRootAvailable)
                 .filter(root -> normalized.startsWith(Path.of(root.path()).normalize()))
                 .max(Comparator.comparingInt(root -> root.path().length()));
+    }
+
+    private List<FileRootRegistration> allFileRoots() {
+        if (sessionFileRoots.isEmpty()) {
+            return fileRoots;
+        }
+        List<FileRootRegistration> roots = new ArrayList<>(fileRoots);
+        roots.addAll(sessionFileRoots.values());
+        return roots;
     }
 
     /** 卷授权只在同一物理卷重新挂载时有效，避免同盘符替换后继承旧权限。 */
@@ -1318,7 +1430,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
         if (normalized.equals(workspaceRoot)) {
             return true;
         }
-        return fileRoots.stream()
+        return allFileRoots().stream()
                 .anyMatch(root -> normalized.equals(Path.of(root.path()).normalize()));
     }
 

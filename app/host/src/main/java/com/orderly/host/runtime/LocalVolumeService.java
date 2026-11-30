@@ -14,6 +14,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
 /** Lists local Windows drives and grants persistent read-only roots by volume identity. */
@@ -40,15 +41,44 @@ public class LocalVolumeService {
                 .toList();
     }
 
+    /**
+     * 仅为当前宿主进程授权只读访问；重启后不会保留。
+     */
+    public AuthorizedFileRoot authorizeSessionReadOnly(String volumeId) {
+        LocalVolume volume = requireVolume(volumeId);
+        Path root = Path.of(volume.driveLetter() + "\\");
+        String identity = LocalVolumeIdentity.identityFor(root)
+                .orElseThrow(() -> new IllegalStateException("无法读取本地磁盘卷标识"));
+        return runtime.authorizeSessionFileVolume(root.toString(), volume.displayName(), identity);
+    }
+
+    /**
+     * 持久记住一个本地磁盘的只读授权。
+     */
     public AuthorizedFileRoot authorizeReadOnly(String volumeId) {
-        LocalVolume volume = list().stream()
-                .filter(candidate -> candidate.id().equals(volumeId))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("本地磁盘不存在、已断开或不属于支持类型"));
+        LocalVolume volume = requireVolume(volumeId);
         Path root = Path.of(volume.driveLetter() + "\\");
         String identity = LocalVolumeIdentity.identityFor(root)
                 .orElseThrow(() -> new IllegalStateException("无法读取本地磁盘卷标识"));
         return runtime.authorizeFileVolume(root.toString(), volume.displayName(), identity, false, false);
+    }
+
+    /** 把当前会话中的磁盘根提升为持久只读授权。 */
+    public AuthorizedFileRoot persistReadOnly(String rootId) {
+        return runtime.persistSessionFileRoot(rootId);
+    }
+
+    /** 判断文件根是否已写入持久授权清单。 */
+    public boolean persistent(String rootId) {
+        return runtime.isPersistentFileRoot(rootId);
+    }
+
+    private LocalVolume requireVolume(String volumeId) {
+        LocalVolume volume = list().stream()
+                .filter(candidate -> candidate.id().equals(volumeId))
+                .findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("本地磁盘不存在、已断开或不属于支持类型"));
+        return volume;
     }
 
     public String volumeIdForIdentity(String identity) {
@@ -84,7 +114,9 @@ public class LocalVolumeService {
             String typeLabel = systemVolume ? "系统磁盘" : removable ? "可移动磁盘" : "本地磁盘";
             String displayName = (label.isEmpty() ? typeLabel : label) + " (" + driveLetter + ")";
             AuthorizedFileRoot authorized = runtime.findFileRootForVolume(identity).orElse(null);
-            return java.util.Optional.of(new LocalVolume(
+            boolean persistent = authorized != null
+                    && runtime.volumeIdentityForRoot(authorized.id()).isPresent();
+            return Optional.of(new LocalVolume(
                     volumeId,
                     label,
                     driveLetter,
@@ -95,10 +127,11 @@ public class LocalVolumeService {
                     store.getTotalSpace(),
                     store.getUsableSpace(),
                     authorized != null,
-                    authorized == null ? "" : authorized.id()
+                    authorized == null ? "" : authorized.id(),
+                    persistent
             ));
         } catch (IOException | RuntimeException exception) {
-            return java.util.Optional.empty();
+            return Optional.empty();
         }
     }
 
@@ -114,7 +147,8 @@ public class LocalVolumeService {
             long totalSpace,
             long usableSpace,
             boolean authorized,
-            String rootId
+            String rootId,
+            boolean persistent
     ) {
     }
 }

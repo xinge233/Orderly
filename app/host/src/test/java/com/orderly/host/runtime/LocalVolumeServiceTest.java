@@ -44,4 +44,38 @@ class LocalVolumeServiceTest {
                 .extracting(entry -> entry.id())
                 .contains(root.id());
     }
+
+    @Test
+    void sessionOpenDoesNotPersistUntilRemembered() throws Exception {
+        assumeTrue(LocalVolumeIdentity.isWindows());
+        ObjectMapper mapper = new ObjectMapper();
+        String data = temporaryDirectory.resolve("session-data").toString();
+        WorkspaceRuntime runtime = new WorkspaceRuntime(data, mapper);
+        runtime.initialize();
+        LocalVolumeService service = new LocalVolumeService(runtime);
+
+        List<LocalVolumeService.LocalVolume> volumes = service.list();
+        assumeTrue(!volumes.isEmpty());
+        LocalVolumeService.LocalVolume volume = volumes.getFirst();
+
+        var root = service.authorizeSessionReadOnly(volume.id());
+        assertThat(root.read()).isTrue();
+        assertThat(root.write()).isFalse();
+        assertThat(root.delete()).isFalse();
+        assertThat(service.persistent(root.id())).isFalse();
+        assertThat(mapper.readTree(
+                java.nio.file.Files.readString(
+                        Path.of(data).resolve("file-roots.json")
+                )
+        ).isEmpty()).isTrue();
+
+        service.persistReadOnly(root.id());
+        assertThat(service.persistent(root.id())).isTrue();
+
+        WorkspaceRuntime restored = new WorkspaceRuntime(data, mapper);
+        restored.initialize();
+        assertThat(restored.listFileRoots())
+                .extracting(entry -> entry.id())
+                .contains(root.id());
+    }
 }

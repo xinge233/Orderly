@@ -24,7 +24,8 @@
           "totalSpace",
           "usableSpace",
           "authorized",
-          "rootId"
+          "rootId",
+          "persistent"
         ],
         "properties": {
           "id": {
@@ -46,6 +47,10 @@
               { "const": "" },
               { "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" }
             ]
+          },
+          "persistent": {
+            "type": "boolean",
+            "description": "是否已写入跨重启保留的只读文件根授权。"
           }
         }
       }

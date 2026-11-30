@@ -2880,12 +2880,14 @@ async function mountModule(module, isCurrent = () => true) {
                         allowDelete,
                         options
                     ),
+                persist: (rootId, options) => api.persistFileRoot(rootId, options),
                 revoke: (rootId, options) => api.revokeFileRoot(rootId, options),
                 grantRead: (rootId, path, purpose, options) =>
                     api.grantFileRead(rootId, path, purpose, options)
             },
             fileVolumes: {
                 list: (options) => api.getFileVolumes(options),
+                openReadOnly: (volumeId, options) => api.openFileVolume(volumeId, options),
                 authorizeReadOnly: (volumeId, options) =>
                     api.authorizeFileVolume(volumeId, options)
             },
