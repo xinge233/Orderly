@@ -2390,6 +2390,15 @@ body.is-navigation-dragging * {
     pointer-events: auto;
 }
 
+.ai-composer__memory:not([hidden]) {
+    padding: var(--space-2) var(--space-4);
+    overflow-wrap: anywhere;
+}
+
+.ai-composer__memory p {
+    margin: 0;
+}
+
 .ai-composer__form {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto auto auto;

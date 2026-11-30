@@ -514,6 +514,10 @@ export function mountAiDialog({
     confirmAiActions = async () => {
         throw new Error("AI 动作确认接口未配置。");
     },
+    loadMemoryGreeting = async () => null,
+    acknowledgeMemoryGreeting = async () => {},
+    revokeMemoryGreeting = async () => {},
+    openMemorySettings = () => {},
     beforeAiTurn = async () => true,
     onAiSettingsChanged = () => {},
     getAiPanelWidth = () => AI_PANEL_WIDTH_LIMITS.default,
@@ -2151,8 +2155,57 @@ export function mountAiDialog({
         }
     }
 
+    let greetingLoaded = false;
+
+    async function showMemoryGreeting() {
+        const target = dock.querySelector("#ai-memory-greeting");
+        if (!target || greetingLoaded) return;
+        greetingLoaded = true;
+        try {
+            const greeting = await loadMemoryGreeting();
+            const notice = greeting?.latest;
+            if (!notice) return;
+
+            const pending = notice.kind === "proposal";
+            const temporary = notice.kind === "short";
+            const summary = document.createElement("p");
+            summary.textContent = (pending ? "长期记忆提案待确认 · " : "已记住 · ")
+                + notice.key + "：" + notice.value;
+            if (temporary && notice.expiresAt) {
+                summary.textContent += " · " + new Date(notice.expiresAt).toLocaleDateString("zh-CN") + " 到期";
+            }
+            if (greeting.count > 1) summary.textContent += " · 共 " + greeting.count + " 条更新";
+
+            const review = elementText("button", "text-button", pending ? "查看提案" : "查看记忆");
+            review.type = "button";
+            review.addEventListener("click", openMemorySettings);
+            target.replaceChildren(summary, review);
+            if (temporary) {
+                const undo = elementText("button", "text-button", "撤销");
+                undo.type = "button";
+                undo.addEventListener("click", async () => {
+                    undo.disabled = true;
+                    try {
+                        await revokeMemoryGreeting(notice);
+                        target.hidden = true;
+                        onNotice("已撤销短期记忆。");
+                    } catch (error) {
+                        undo.disabled = false;
+                        onNotice(error.message || "撤销失败。", { error: true });
+                    }
+                });
+                target.append(undo);
+            }
+            target.hidden = false;
+            if (dialog.composerOpen) await acknowledgeMemoryGreeting(notice.id);
+        } catch {
+            // 本地记忆不可用时仍然可以打开对话。
+        }
+    }
+
     function openComposer() {
         if (!dialog.enabled) return;
+        void showMemoryGreeting();
         clearPlan();
         dialog.conversationId = "";
         dialog.popoverOpen = false;
@@ -2374,6 +2427,7 @@ export function mountAiDialog({
                     dialog.execution = null;
                     dialog.plan = {
                         pendingActions: response.actions,
+                        memoryTurn: response.requestId,
                         highestRisk: response.highestRisk,
                         queryResults: response.queryResults,
                         summary: response.message,
@@ -2606,7 +2660,7 @@ export function mountAiDialog({
     // 待执行动作和独立 AI 计划只在用户点击确认后调用宿主。模块轨迹由宿主实际 STEP 事件驱动，
     // 不在确认前预演；最终状态仅采信宿主返回的执行记录。
     async function confirmPlan() {
-        const { planId, pendingActions } = dialog.plan ?? {};
+        const { planId, pendingActions, memoryTurn } = dialog.plan ?? {};
         if ((!planId && !pendingActions) || dialog.busy || dialog.plan.status !== "PREVIEW") {
             return;
         }
@@ -2620,7 +2674,7 @@ export function mountAiDialog({
         });
         try {
             const record = pendingActions
-                ? await confirmAiActions(pendingActions)
+                ? await confirmAiActions(pendingActions, memoryTurn)
                 : await confirmAiPlan(planId);
             if (generation !== dialog.requestGeneration) return;
             dialog.execution = record;

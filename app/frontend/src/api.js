@@ -724,10 +724,15 @@ export class OrderlyApi {
         });
     }
 
-    confirmAiActions(actions, options = {}) {
+    aiMemory(path = "", method = "GET", body) {
+        return this.request("/api/ai/memory" + path, { method, body });
+    }
+
+    confirmAiActions(actions, { memoryTurn, ...options } = {}) {
         return this.request("/api/ai/actions/execute", {
             ...options,
             method: "POST",
+            headers: memoryTurn ? { "X-Orderly-Memory-Turn": memoryTurn } : {},
             body: { confirmed: true, actions }
         });
     }

@@ -11,6 +11,23 @@ QUESTION = (
 )
 
 
+def test_only_validated_preferences_enter_the_turn_prompt(make_client, provider):
+    client = make_client()
+    configure_settings(client)
+    provider.responses.append(QUESTION)
+    payload = turn_body()
+    payload["preferences"] = {"日程范围": "7", "总笔记目录": "D 盘根目录"}
+    response = client.post("/v1/turns", headers=AUTH_HEADERS, json=payload)
+    assert response.status_code == 200
+    assert "D 盘根目录" in provider.calls[0].system_prompt
+    assert "本次明确要求" in provider.calls[0].system_prompt
+
+    payload["preferences"]["未授权字段"] = "任意数据"
+    response = client.post("/v1/turns", headers=AUTH_HEADERS, json=payload)
+    assert response.status_code == 400
+    assert len(provider.calls) == 1
+
+
 def test_plan_disabled_gets_one_repair_then_returns_question(make_client, provider):
     client = make_client()
     configure_settings(client)

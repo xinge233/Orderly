@@ -376,10 +376,17 @@ public final class AiContracts {
             String conversationId,
             String clientRequestId,
             boolean aiPlanEnabled,
-            List<ToolModule> modules
+            List<ToolModule> modules,
+            Map<String, String> preferences
     ) {
         public ServiceTurnRequest {
             modules = copy(modules);
+            preferences = Map.copyOf(preferences == null ? Map.of() : preferences);
+        }
+
+        public ServiceTurnRequest(String goal, String conversationId, String clientRequestId,
+                                  boolean aiPlanEnabled, List<ToolModule> modules) {
+            this(goal, conversationId, clientRequestId, aiPlanEnabled, modules, Map.of());
         }
     }
 
@@ -390,11 +397,19 @@ public final class AiContracts {
             String clientRequestId,
             boolean aiPlanEnabled,
             List<ToolModule> modules,
-            List<QueryResult> queryResults
+            List<QueryResult> queryResults,
+            Map<String, String> preferences
     ) {
         public ServiceQueryContinuationRequest {
             modules = copy(modules);
             queryResults = copy(queryResults);
+            preferences = Map.copyOf(preferences == null ? Map.of() : preferences);
+        }
+
+        public ServiceQueryContinuationRequest(String goal, String conversationId, String clientRequestId,
+                                               boolean aiPlanEnabled, List<ToolModule> modules,
+                                               List<QueryResult> queryResults) {
+            this(goal, conversationId, clientRequestId, aiPlanEnabled, modules, queryResults, Map.of());
         }
     }
 

@@ -232,6 +232,17 @@ class ToolModule(CamelModel):
     queries: list[QueryCard] = Field(default_factory=list)
 
 
+class MemoryPreferences(CamelModel):
+    """宿主筛选后的日程归档偏好；只作为数据提供给模型。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    archive_days: str | None = Field(default=None, alias="日程范围", pattern=r"^(?:[1-9]|[12][0-9]|30)$")
+    root_label: str | None = Field(default=None, alias="总笔记目录", min_length=1, max_length=40)
+    category_rule: str | None = Field(default=None, alias="资料分类", min_length=3, max_length=81)
+    collision: Literal["禁止覆盖"] | None = Field(default=None, alias="同名文件")
+
+
 class TurnRequest(CamelModel):
     """Java 发起的单回合目标请求。
 
@@ -244,6 +255,7 @@ class TurnRequest(CamelModel):
     client_request_id: str = Field(min_length=1, max_length=200)
     ai_plan_enabled: bool
     modules: list[ToolModule] = Field(default_factory=list)
+    preferences: MemoryPreferences = Field(default_factory=MemoryPreferences)
 
     @field_validator("goal", "client_request_id")
     @classmethod
@@ -293,6 +305,7 @@ class QueryResultsRequest(CamelModel):
     client_request_id: str = Field(min_length=1, max_length=200)
     ai_plan_enabled: bool
     modules: list[ToolModule] = Field(default_factory=list)
+    preferences: MemoryPreferences = Field(default_factory=MemoryPreferences)
     query_results: list[QueryResultItem] = Field(min_length=1, max_length=4)
 
     @field_validator("goal", "conversation_id", "client_request_id")

@@ -867,7 +867,10 @@ public class OrderlyController {
 
     /** 通过受确认标记约束的统一 Action 核心执行总体 AI 动作数组。 */
     @PostMapping("/ai/actions/execute")
-    public ExecutionRecord executeAiActions(@RequestBody AiActionsRequest request) {
+    public ExecutionRecord executeAiActions(
+            @RequestBody AiActionsRequest request,
+            @RequestHeader(name = "X-Orderly-Memory-Turn", required = false) String memoryTurn
+    ) {
         if (request == null) {
             throw new ApiException(
                     HttpStatus.BAD_REQUEST,
@@ -875,7 +878,9 @@ public class OrderlyController {
                     "请求体不能为空"
             );
         }
-        return aiActions.execute(request.confirmed(), request.actions());
+        ExecutionRecord record = aiActions.execute(request.confirmed(), request.actions());
+        if (request.confirmed()) aiInterpret.recordMemoryUse(memoryTurn, request.actions(), record);
+        return record;
     }
 
     /** 读取 Python 进程中的 AI 设置视图；响应不包含 API Key。 */
@@ -934,7 +939,9 @@ public class OrderlyController {
     /** 按持久化快照回滚一条可回滚执行记录。 */
     @PostMapping("/executions/{executionId}/rollback")
     public ExecutionRecord rollbackExecution(@PathVariable String executionId) {
-        return execution.rollbackExecution(executionId);
+        ExecutionRecord record = execution.rollbackExecution(executionId);
+        aiInterpret.undoMemoryUse(record);
+        return record;
     }
 
     /** 仅在旧版计划功能启用时列出运行记录。 */

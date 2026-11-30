@@ -25,6 +25,16 @@
       "maxLength": 200
     },
     "aiPlanEnabled": { "type": "boolean" },
+    "preferences": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "日程范围": { "type": "string", "pattern": "^(?:[1-9]|[12][0-9]|30)$" },
+        "总笔记目录": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "资料分类": { "type": "string", "minLength": 3, "maxLength": 81 },
+        "同名文件": { "const": "禁止覆盖" }
+      }
+    },
     "modules": {
       "type": "array",
       "items": { "$ref": "#/$defs/module" }
