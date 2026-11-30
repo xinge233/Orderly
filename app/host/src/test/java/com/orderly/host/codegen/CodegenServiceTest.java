@@ -1,16 +1,21 @@
 package com.orderly.host.codegen;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.orderly.host.api.ApiException;
 import com.orderly.host.contract.ContractCatalog;
 import com.orderly.host.event.ExecutionJournal;
 import com.orderly.host.runtime.WorkspaceRuntime;
+import com.orderly.host.theme.ThemeCatalog;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -688,6 +693,143 @@ class CodegenServiceTest {
         return contextWithTheme(false);
     }
 
+
+    @ParameterizedTest
+    @CsvSource({
+            "missing plannerRules, plannerRules",
+            "invalid parameters, parameters",
+            "mismatched moduleId, moduleId",
+            "additional contract, 只能声明一份"
+    })
+    void rejectsInvalidCandidateContractBeforeRegisteringSession(String defect, String field)
+            throws Exception {
+        TestContext context = contextWithTheme();
+        String moduleId = "module_candidate";
+        String path = "src/main/resources/orderly-modules/" + moduleId + ".json";
+        Path source = context.moduleSource().resolve(moduleId);
+        Path manifest = source.resolve(path);
+        Files.createDirectories(manifest.getParent());
+        Files.writeString(manifest, "{}");
+
+        var contract = context.mapper().createObjectNode();
+        contract.put("moduleId", moduleId).put("title", "Candidate").put("description", "test")
+                .put("order", 1);
+        contract.putArray("actions");
+        var query = contract.putArray("queries").addObject();
+        query.put("id", "candidate.read").put("title", "Read").put("description", "test");
+        query.putArray("parameters");
+        contract.putArray("plannerRules");
+        switch (defect) {
+            case "missing plannerRules" -> contract.remove("plannerRules");
+            case "invalid parameters" -> query.putObject("parameters");
+            case "mismatched moduleId" -> contract.put("moduleId", "module_other");
+            case "additional contract" -> { }
+            default -> throw new AssertionError(defect);
+        }
+
+        var proposal = context.mapper().createObjectNode();
+        proposal.put("moduleId", moduleId).put("summary", "candidate");
+        var steps = proposal.putArray("steps");
+        steps.addObject().put("path", path).put("content", contract.toString());
+        if ("additional contract".equals(defect)) {
+            steps.addObject().put("path", "src/main/resources/orderly-modules/extra.json")
+                    .put("content", contract.toString());
+        }
+        CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
+        when(runner.propose(any())).thenAnswer(invocation -> {
+            Map<String, Object> payload = invocation.getArgument(0);
+            assertThat(payload.get("moduleSchema").toString()).contains("plannerRules");
+            assertThat(payload.get("moduleSpi").toString())
+                    .contains("com.orderly.kernel.ModuleResult execute(",
+                            "com.orderly.kernel.ModuleResult rollback(");
+            assertThat(payload.get("motionVariables").toString()).contains("--duration-fast", "--ease-out");
+            return proposal;
+        });
+
+        CodegenService service = service(context, runner, mock(CodegenPreviewService.class));
+        try {
+            var request = new CodegenService.GenerateRequest("module", "update candidate", moduleId,
+                    "", "paper", List.of(), List.of(), List.of(), List.of());
+            // Supply the other source files needed by the candidate before its contract is read.
+            for (String file : List.of("pom.xml",
+                    "src/main/resources/META-INF/services/com.orderly.kernel.OrderlyModule",
+                    "src/main/resources/orderly-ui/module.json",
+                    "src/main/resources/orderly-ui/module.js",
+                    "src/main/resources/orderly-ui/module.css",
+                    "src/main/java/Candidate.java")) {
+                Path target = source.resolve(file);
+                Files.createDirectories(target.getParent());
+                Files.writeString(target, "");
+            }
+            assertThatThrownBy(() -> service.generate(request))
+                    .isInstanceOfSatisfying(ApiException.class, error -> {
+                        assertThat(error.code()).isEqualTo("CODEGEN_INVALID_PROPOSAL");
+                        assertThat(error.getMessage()).contains(path, field);
+                    });
+            assertThat(service.sessions()).isEmpty();
+            assertThat(Files.readString(manifest)).isEqualTo("{}");
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void validatesMotionAgainstMergedCandidateStylesBeforeRegisteringSession() throws Exception {
+        TestContext context = contextWithTheme();
+        CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
+        var proposal = context.mapper().createObjectNode();
+        proposal.put("summary", "motion candidate");
+        var steps = proposal.putArray("steps");
+        var motion = steps.addObject().put("path", "motion.css");
+        steps.addObject().put("path", "tokens.css").put("content", ":root { --candidate-duration: 1ms; }");
+        when(runner.propose(any())).thenReturn(proposal);
+        CodegenService service = service(context, runner, mock(CodegenPreviewService.class));
+        try {
+            motion.put("content", ".candidate { animation-duration: var(--missing, var(--also-missing)); }");
+            assertThatThrownBy(() -> service.generate(request("motion", "framework", "paper")))
+                    .isInstanceOfSatisfying(ApiException.class, error -> {
+                        assertThat(error.code()).isEqualTo("CODEGEN_INVALID_PROPOSAL");
+                        assertThat(error.getMessage()).contains("--also-missing", "motion.css");
+                    });
+            assertThat(service.sessions()).isEmpty();
+
+            motion.put("content", """
+                    .candidate {
+                      animation: fade var(--candidate-duration) var(--ease-out);
+                      transition-duration: var(--optional, var(--duration-fast));
+                    }
+                    """);
+            CodegenService.SessionView ready = service.generate(request("motion", "framework", "paper"));
+            assertThat(ready.buildStatus()).isEqualTo("READY");
+
+            service.rollbackStep(ready.sessionId(), ready.steps().get(1).stepId());
+            var failed = awaitBuildStatus(service, ready.sessionId(), "FAILED");
+            assertThat(failed.buildMessage()).contains("--candidate-duration", "motion.css");
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void limitsMotionValidationToNewUnresolvedReferences() {
+        Set<String> known = Set.of("--duration-fast");
+        String existing = ".old { animation-duration: var(--old); }";
+        assertThat(CodegenCssVariables.newUnresolved(existing,
+                existing + ".new { animation: fade var(--duration-fast, var(--unused)); }",
+                known, known)).isNull();
+        assertThat(CodegenCssVariables.newUnresolved(existing,
+                existing + ".new { animation-duration: var(--old); }",
+                known, known)).isEqualTo("--old");
+        assertThat(CodegenCssVariables.newUnresolved(existing,
+                ".old { transition-duration: var(--old); }", known, known)).isEqualTo("--old");
+        assertThat(CodegenCssVariables.newUnresolved("",
+                ".new { animation-name: var(--optional, \"fade\"); }",
+                known, known)).isNull();
+        assertThat(CodegenCssVariables.newUnresolved("",
+                "/* --ghost: 1ms; */ .new { animation-duration: var(--ghost); }",
+                known, known)).isEqualTo("--ghost");
+    }
+
     private TestContext contextWithTheme(boolean includeTokens) throws Exception {
         Path moduleSource = tempDir.resolve("Module");
         Path themes = tempDir.resolve("themes");
@@ -726,7 +868,8 @@ class CodegenServiceTest {
         return new CodegenService(
                 context.mapper(),
                 context.runtime(),
-                mock(ContractCatalog.class),
+                new ContractCatalog(context.mapper(), context.modules().toString()),
+                mock(ThemeCatalog.class),
                 mock(ExecutionJournal.class),
                 runner,
                 preview,
@@ -756,23 +899,28 @@ class CodegenServiceTest {
 
     private void awaitBuild(CodegenService service, String sessionId)
             throws InterruptedException {
+        awaitBuildStatus(service, sessionId, "READY");
+    }
+
+    private CodegenService.SessionView awaitBuildStatus(CodegenService service, String sessionId,
+                                                       String expected)
+            throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         String lastStatus = "";
         while (System.nanoTime() < deadline) {
             CodegenService.SessionView current = service.session(sessionId);
             lastStatus = current.buildStatus();
-            if ("READY".equals(current.buildStatus())) {
-                return;
+            if (expected.equals(lastStatus)) {
+                return current;
             }
-            if ("FAILED".equals(current.buildStatus())) {
-                throw new AssertionError(
-                        "codegen build failed: " + current.buildMessage()
-                );
+            if ("READY".equals(lastStatus) || "FAILED".equals(lastStatus)) {
+                throw new AssertionError("unexpected codegen build result " + lastStatus
+                        + ": " + current.buildMessage());
             }
             Thread.sleep(25);
         }
         throw new AssertionError(
-                "codegen build did not become ready; last status=" + lastStatus
+                "codegen build did not reach " + expected + "; last status=" + lastStatus
         );
     }
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -160,3 +161,28 @@ def test_rejects_invalid_motion_annotation_without_points():
     assert agent._motion_annotations([
         {"annotationId": "bad", "kind": "rect", "points": []}
     ]) == []
+
+
+def test_passes_host_references_to_model(monkeypatch):
+    agent = load_agent()
+    schema = {"required": ["plannerRules"], "properties": {"plannerRules": {"type": "array"}}}
+    spi = ["com.orderly.kernel.ModuleResult execute(com.orderly.kernel.ModuleInvocation)"]
+    variables = ["--duration-fast", "--ease-out"]
+
+    def complete(*, system_prompt, user_content):
+        context = json.loads(user_content)
+        assert context["moduleSchema"] == schema
+        assert context["moduleSpi"] == spi
+        assert context["motionVariables"] == variables
+        assert "parameters: []" in system_prompt
+        assert "参数类型和返回类型一致" in system_prompt
+        return '{"moduleId":"module_demo","summary":"demo","steps":[{"path":"pom.xml","content":"body"}]}'
+
+    monkeypatch.setattr(agent, "_complete", complete)
+    assert agent.build_proposal({
+        "mode": "module",
+        "prompt": "create a module",
+        "moduleSchema": schema,
+        "moduleSpi": spi,
+        "motionVariables": variables,
+    })["moduleId"] == "module_demo"
