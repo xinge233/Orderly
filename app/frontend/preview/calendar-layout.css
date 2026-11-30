@@ -28,3 +28,18 @@
     .calendar-workspace.calendar-concept { grid-template-columns: minmax(0,1fr); }
     .calendar-concept .calendar-schedule-panel { grid-row: 1; }
 }
+.calendar-concept .calendar-mini { padding: 10px; }
+.calendar-concept .calendar-mini-grid { margin-top: 4px; row-gap: 1px; }
+.calendar-concept .calendar-day { aspect-ratio: auto; min-height: 28px; }
+.calendar-concept-now { display: grid; justify-items: end; text-align: end; }
+.calendar-concept-now .calendar-clock { font-size: clamp(2rem, 4vw, 3.5rem); line-height: 1.05; font-variant-numeric: tabular-nums; }
+.calendar-concept-now .calendar-weather { justify-content: end; flex-wrap: wrap; }
+.calendar-concept-agenda-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+.calendar-concept .calendar-concept-agenda-head h3 { margin: 0; }
+.calendar-concept-agenda-head small { color: var(--color-text-soft); }
+.calendar-concept-agenda-head button { margin-inline-start: auto; }
+.calendar-concept .calendar-agenda { margin-top: 4px; padding-top: 0; }
+@media (max-width: 600px) {
+    .calendar-concept .calendar-panel-head { flex-wrap: wrap; }
+}
+.calendar-concept .calendar-schedule-panel { row-gap: 4px; }

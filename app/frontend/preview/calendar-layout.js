@@ -7,12 +7,11 @@ function mount(workspace) {
     workspace.classList.add("calendar-concept");
     const rail = document.createElement("div");
     rail.className = "calendar-concept-rail";
-    rail.append(find(".calendar-mini"), find(".calendar-space"), find(".calendar-todo-panel"));
-    const extras = document.createElement("details");
-    const summary = document.createElement("summary");
-    summary.textContent = "时钟、天气与顶部文本";
-    extras.append(summary, find(".calendar-date-line"), find(".calendar-focus-title"));
-    rail.append(extras);
+    rail.append(find(".calendar-mini"), find(".calendar-todo-panel"));
+    const now = document.createElement("div");
+    now.className = "calendar-concept-now";
+    now.append(find(".calendar-clock"), find(".calendar-weather"));
+    schedule.querySelector("header").append(now);
     workspace.prepend(rail, schedule);
     find(".calendar-hero").remove();
     find(".calendar-grid").remove();
@@ -23,9 +22,18 @@ function mount(workspace) {
     const strip = find(".calendar-date-strip");
     const sectionTitle = document.createElement("h3");
     sectionTitle.textContent = "日程表";
-    agenda.before(sectionTitle);
+    const bar = document.createElement("header");
+    const status = document.createElement("small");
+    bar.className = "calendar-concept-agenda-head";
+    bar.append(sectionTitle, status, add);
+    agenda.before(bar);
     function refresh() {
         heading.textContent = find(".calendar-day.is-selected")?.getAttribute("aria-label") || "日程管理";
+        const weekday = strip.querySelector(".is-active span")?.textContent;
+        if (weekday) heading.append(" · 星期" + weekday);
+        const empty = agenda.querySelector(".calendar-empty");
+        status.textContent = empty?.textContent || "";
+        empty?.remove();
         const rows = [...agenda.querySelectorAll(".calendar-agenda-item")];
         const byHour = Map.groupBy(rows, row => Number(row.querySelector("time").textContent.split(":")[0]));
         const first = Math.min(8, ...byHour.keys());
