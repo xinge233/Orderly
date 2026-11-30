@@ -79,6 +79,12 @@
         --duration-sidebar: 200ms;
         --duration-ai-call: 280ms;
         --duration-ai-activity: 900ms;
+        --duration-overview-title: 280ms;
+        --duration-overview-card: 180ms;
+        --delay-overview-support: 150ms;
+        --delay-overview-pause: 80ms;
+        --delay-overview-stagger: 36ms;
+        --delay-overview-stagger-cap: 144ms;
         --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
         --ease-spring: cubic-bezier(0.2, 0.85, 0.3, 1.16);
     }
@@ -91,6 +97,12 @@
         --duration-sidebar: 110ms;
         --duration-ai-call: 180ms;
         --duration-ai-activity: 520ms;
+        --duration-overview-title: 110ms;
+        --duration-overview-card: 100ms;
+        --delay-overview-support: 50ms;
+        --delay-overview-pause: 30ms;
+        --delay-overview-stagger: 14ms;
+        --delay-overview-stagger-cap: 42ms;
     }
 
     html[data-motion="none"] {
@@ -100,6 +112,12 @@
         --duration-sidebar: 0ms;
         --duration-ai-call: 0ms;
         --duration-ai-activity: 0ms;
+        --duration-overview-title: 0ms;
+        --duration-overview-card: 0ms;
+        --delay-overview-support: 0ms;
+        --delay-overview-pause: 0ms;
+        --delay-overview-stagger: 0ms;
+        --delay-overview-stagger-cap: 0ms;
     }
 
     /* 窄屏只收紧移动工具栏，不改变桌面侧栏轨道和应用网格的桌面几何。 */
