@@ -8,9 +8,11 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.UUID;
 
 /**
  * Loopback-only HTTP surface for the built-in module and motion generation studio.
@@ -45,6 +47,32 @@ public class CodegenController {
     ) {
         requireAction(action, "generate-codegen");
         return service.generate(request);
+    }
+
+    @PostMapping("/tasks")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public CodegenService.GenerationTaskView startGeneration(
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action,
+            @RequestHeader(name = "X-Orderly-Task-Id", defaultValue = "") String suppliedTaskId,
+            @RequestBody CodegenService.GenerateRequest request
+    ) {
+        requireAction(action, "generate-codegen");
+        UUID taskId;
+        try {
+            taskId = UUID.fromString(suppliedTaskId);
+            if (!taskId.toString().equalsIgnoreCase(suppliedTaskId)) {
+                throw new IllegalArgumentException("invalid UUID");
+            }
+        } catch (IllegalArgumentException exception) {
+            throw new ApiException(HttpStatus.BAD_REQUEST,
+                    "CODEGEN_TASK_ID_INVALID", "生成任务需要有效的 UUID 请求标识");
+        }
+        return service.startGeneration(taskId, request);
+    }
+
+    @GetMapping("/tasks/{taskId}")
+    public CodegenService.GenerationTaskView generationTask(@PathVariable String taskId) {
+        return service.generationTask(taskId);
     }
 
     @PostMapping("/sessions/{sessionId}/rebuild")

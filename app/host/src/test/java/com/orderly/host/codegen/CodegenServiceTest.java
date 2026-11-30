@@ -10,12 +10,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.http.HttpStatus;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -28,6 +31,90 @@ class CodegenServiceTest {
 
     @TempDir
     Path tempDir;
+
+    @Test
+    void generationTaskReportsLiveModelWaitAndHandsOffToCandidate() throws Exception {
+        TestContext context = contextWithTheme();
+        CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch reply = new CountDownLatch(1);
+        when(runner.propose(any())).thenAnswer(invocation -> {
+            entered.countDown();
+            assertThat(reply.await(5, TimeUnit.SECONDS)).isTrue();
+            return context.mapper().readTree("""
+                    {"summary":"motion candidate","steps":[
+                      {"path":"motion.css","content":".candidate { transition: none; }"}
+                    ]}
+                    """);
+        });
+        CodegenService service = service(context, runner, mock(CodegenPreviewService.class));
+        UUID id = UUID.randomUUID();
+        var request = request("motion", "framework", "paper");
+        try {
+            var accepted = service.startGeneration(id, request);
+            assertThat(accepted.stage()).isEqualTo(CodegenService.GenerationStage.PREPARING);
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            var waiting = service.generationTask(id.toString());
+            assertThat(waiting.stage()).isEqualTo(CodegenService.GenerationStage.WAITING_FOR_MODEL);
+            assertThat(waiting.sessionId()).isEmpty();
+            assertThat(service.startGeneration(id, request)).isEqualTo(waiting);
+            assertThatThrownBy(() -> service.startGeneration(id, request("motion", "framework", "other")))
+                    .isInstanceOfSatisfying(ApiException.class,
+                            error -> assertThat(error.code()).isEqualTo("CODEGEN_TASK_ID_CONFLICT"));
+            assertThatThrownBy(() -> service.startGeneration(UUID.randomUUID(), request))
+                    .isInstanceOfSatisfying(ApiException.class,
+                            error -> assertThat(error.status()).isEqualTo(HttpStatus.CONFLICT));
+            reply.countDown();
+            var completed = awaitGeneration(service, id);
+            assertThat(completed.status()).isEqualTo(CodegenService.GenerationStatus.GENERATED);
+            assertThat(completed.stage()).isEqualTo(CodegenService.GenerationStage.VALIDATING);
+            assertThat(service.session(completed.sessionId()).buildStatus()).isEqualTo("READY");
+        } finally {
+            reply.countDown();
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void generationTaskReportsTimeoutAndRejectedProposalAtTheirStages() throws Exception {
+        TestContext context = contextWithTheme();
+        CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
+        when(runner.propose(any()))
+                .thenThrow(new ApiException(HttpStatus.GATEWAY_TIMEOUT, "CODEGEN_AGENT_TIMEOUT", "private detail"))
+                .thenReturn(context.mapper().createObjectNode());
+        CodegenService service = service(context, runner, mock(CodegenPreviewService.class));
+        var request = request("motion", "framework", "paper");
+        try {
+            UUID timeoutId = UUID.randomUUID();
+            service.startGeneration(timeoutId, request);
+            var timeout = awaitGeneration(service, timeoutId);
+            assertThat(timeout.status()).isEqualTo(CodegenService.GenerationStatus.FAILED);
+            assertThat(timeout.stage()).isEqualTo(CodegenService.GenerationStage.WAITING_FOR_MODEL);
+            assertThat(timeout.message()).contains("超时").doesNotContain("private detail");
+            UUID rejectedId = UUID.randomUUID();
+            service.startGeneration(rejectedId, request);
+            var rejected = awaitGeneration(service, rejectedId);
+            assertThat(rejected.status()).isEqualTo(CodegenService.GenerationStatus.FAILED);
+            assertThat(rejected.stage()).isEqualTo(CodegenService.GenerationStage.VALIDATING);
+            assertThat(rejected.sessionId()).isEmpty();
+            assertThat(service.sessions()).isEmpty();
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    private CodegenService.GenerationTaskView awaitGeneration(CodegenService service, UUID id)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            var task = service.generationTask(id.toString());
+            if (task.status() != CodegenService.GenerationStatus.RUNNING) {
+                return task;
+            }
+            Thread.sleep(25);
+        }
+        throw new AssertionError("generation task did not finish");
+    }
 
     @Test
     void rejectsGeneratedModuleCssThatDependsOnShellSidebarLayout() throws Exception {

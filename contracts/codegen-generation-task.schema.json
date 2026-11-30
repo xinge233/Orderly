@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orderly.local/contracts/codegen-generation-task.schema.json",
+  "title": "Orderly code generation task status",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["taskId", "mode", "status", "stage", "startedAt", "sessionId", "message"],
+  "properties": {
+    "taskId": { "type": "string", "format": "uuid" },
+    "mode": { "enum": ["module", "motion"] },
+    "status": { "enum": ["RUNNING", "GENERATED", "FAILED"] },
+    "stage": { "enum": ["PREPARING", "WAITING_FOR_MODEL", "VALIDATING"] },
+    "startedAt": { "type": "string", "format": "date-time" },
+    "sessionId": { "type": "string" },
+    "message": { "type": "string" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "GENERATED" } } },
+      "then": {
+        "properties": {
+          "stage": { "const": "VALIDATING" },
+          "sessionId": { "format": "uuid" }
+        }
+      },
+      "else": { "properties": { "sessionId": { "const": "" } } }
+    },
+    {
+      "if": { "properties": { "status": { "const": "FAILED" } } },
+      "then": { "properties": { "message": { "minLength": 1 } } },
+      "else": { "properties": { "message": { "const": "" } } }
+    }
+  ]
+}
