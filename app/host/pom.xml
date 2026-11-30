@@ -53,6 +53,13 @@
                 <directory>src/main/resources</directory>
             </resource>
             <resource>
+                <directory>../../contracts</directory>
+                <targetPath>contracts</targetPath>
+                <includes>
+                    <include>module.schema.json</include>
+                </includes>
+            </resource>
+            <resource>
                 <directory>../frontend</directory>
                 <targetPath>static</targetPath>
                 <excludes>

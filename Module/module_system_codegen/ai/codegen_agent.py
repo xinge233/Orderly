@@ -54,6 +54,9 @@ def build_proposal(payload: dict[str, Any]) -> dict[str, Any]:
     theme_id = _text(payload.get("themeId"))
     files = _bounded_files(payload.get("files"))
     catalog = payload.get("catalog")
+    module_schema = payload.get("moduleSchema")
+    module_spi = payload.get("moduleSpi")
+    motion_variables = payload.get("motionVariables")
     motion_scopes = payload.get("motionScopes")
     motion_nodes = _motion_nodes(payload.get("motionNodes"))
     motion_annotations = _motion_annotations(payload.get("motionAnnotations"))
@@ -73,11 +76,17 @@ def build_proposal(payload: dict[str, Any]) -> dict[str, Any]:
             "themeId": theme_id,
         },
         "existingFiles": files,
+        "motionVariables": motion_variables if isinstance(motion_variables, list) else [],
         "moduleCatalog": catalog if isinstance(catalog, list) else [],
         "motionScopes": motion_scopes if isinstance(motion_scopes, list) else [],
         "motionNodes": motion_nodes,
         "motionAnnotations": motion_annotations,
     }
+    if mode == "module":
+        if isinstance(module_schema, dict):
+            user_prompt["moduleSchema"] = module_schema
+        if isinstance(module_spi, list):
+            user_prompt["moduleSpi"] = module_spi
     completion = _complete(
         system_prompt=system_prompt,
         user_content=json.dumps(

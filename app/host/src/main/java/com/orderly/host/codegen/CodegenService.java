@@ -1,20 +1,29 @@
 package com.orderly.host.codegen;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.orderly.host.api.ApiException;
 import com.orderly.host.contract.ContractCatalog;
-import com.orderly.host.contract.ModuleContract;
 import com.orderly.host.contract.SystemModulePolicy;
 import com.orderly.host.event.ExecutionJournal;
 import com.orderly.host.runtime.WorkspaceRuntime;
+import com.orderly.host.theme.ThemeCatalog;
+import com.orderly.kernel.OrderlyModule;
 import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -25,13 +34,13 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -56,6 +65,10 @@ import java.util.stream.Stream;
 public class CodegenService {
 
     private static final int SCHEMA_VERSION = 1;
+    private static final int MAX_REFERENCE_BYTES = 64 * 1024;
+    private static final String MODULE_SCHEMA = "contracts/module.schema.json";
+    private static final String FRAMEWORK_TOKENS = "static/styles/tokens.css";
+    private static final List<String> THEME_STYLE_FILES = List.of("tokens.css", "motion.css");
     private static final int MAX_TEXT_FILES = 80;
     private static final long MAX_INPUT_BYTES = 700L * 1024L;
     private static final long MAX_STEP_BYTES = 400L * 1024L;
@@ -79,6 +92,8 @@ public class CodegenService {
             "#sidebar",
             "#main-content"
     );
+    private static final TypeReference<List<Map<String, Object>>> INTERFACE_ROWS =
+            new TypeReference<>() {};
     private static final TypeReference<List<CodegenVersion>> VERSION_LIST =
             new TypeReference<>() {
             };
@@ -90,6 +105,7 @@ public class CodegenService {
     private final ObjectMapper objectMapper;
     private final WorkspaceRuntime runtime;
     private final ContractCatalog catalog;
+    private final ThemeCatalog themeCatalog;
     private final ExecutionJournal journal;
     private final CodegenProposalRunner proposalRunner;
     private final CodegenPreviewService previewService;
@@ -112,6 +128,7 @@ public class CodegenService {
             ObjectMapper objectMapper,
             WorkspaceRuntime runtime,
             ContractCatalog catalog,
+            ThemeCatalog themeCatalog,
             ExecutionJournal journal,
             CodegenProposalRunner proposalRunner,
             CodegenPreviewService previewService,
@@ -122,6 +139,7 @@ public class CodegenService {
         this.objectMapper = objectMapper;
         this.runtime = runtime;
         this.catalog = catalog;
+        this.themeCatalog = themeCatalog;
         this.journal = journal;
         this.proposalRunner = proposalRunner;
         this.previewService = previewService;
@@ -184,7 +202,8 @@ public class CodegenService {
         payload.put("prompt", request.prompt().trim());
         payload.put("targetModuleId", resolved.moduleId());
         payload.put("motionTarget", resolved.motionTarget());
-        payload.put("themeId", resolved.themeId());
+        String referenceTheme = resolved.themeId().isBlank() ? themeId : resolved.themeId();
+        payload.put("themeId", referenceTheme);
         payload.put("files", currentFiles);
         payload.put("catalog", request.moduleCatalog() == null ? List.of() : request.moduleCatalog());
         payload.put("motionScopes", request.motionScopes() == null ? List.of() : request.motionScopes());
@@ -194,9 +213,23 @@ public class CodegenService {
                 request.motionAnnotations() == null ? List.of() : request.motionAnnotations()
         );
 
+        boolean frameworkTarget = "framework".equals(resolved.motionTarget());
+        Set<String> sharedVariables = sharedMotionVariables(referenceTheme, frameworkTarget);
+        Set<String> promptVariables = new LinkedHashSet<>(sharedVariables);
+        if (frameworkTarget) {
+            THEME_STYLE_FILES.forEach(path -> promptVariables.addAll(
+                    CodegenCssVariables.declared(currentFiles.getOrDefault(path, ""))));
+        }
+        payload.put("motionVariables", CodegenCssVariables.motionNames(promptVariables));
+        if ("module".equals(mode)) {
+            payload.put("moduleSchema", readModuleSchema());
+            payload.put("moduleSpi", moduleSpiSignatures());
+        }
+
         JsonNode proposal = proposalRunner.propose(payload);
         String moduleId = proposal.path("moduleId").asText("");
-        moduleId = moduleId.isBlank() ? resolved.moduleId() : moduleId.trim();
+        moduleId = "framework".equals(resolved.motionTarget()) ? ""
+                : moduleId.isBlank() ? resolved.moduleId() : moduleId.trim();
         validateModuleId(mode, resolved, moduleId);
         String summary = proposal.path("summary").asText("").trim();
         if (summary.isBlank()) {
@@ -255,10 +288,13 @@ public class CodegenService {
             ));
         }
         ensureProposalComplete(mode, resolved, moduleId, workspace);
+        JsonNode contract = moduleId.isBlank() ? null : readCandidateContract(workspace, moduleId);
         if ("module".equals(mode)) {
-            normalizeGeneratedModule(workspace, moduleId, steps);
+            String queryId = textValue(contract.path("queries").path(0).path("id"));
+            normalizeGeneratedModule(workspace, moduleId, steps, queryId);
         }
-        Map<String, Object> interfaces = extractInterfaces(workspace);
+        validateMotionVariables(steps, workspace, frameworkTarget, sharedVariables);
+        Map<String, Object> interfaces = extractInterfaces(workspace, contract);
         String now = Instant.now().toString();
         CodegenSession session = new CodegenSession(
                 SCHEMA_VERSION,
@@ -588,7 +624,10 @@ public class CodegenService {
                 startedAt
         ));
         try {
+            Path workspace = workspaceFor(sessionId);
             if (!requiresBuild(session)) {
+                validateMotionVariables(session.steps(), workspace, true,
+                        sharedMotionVariables(session.themeId(), true));
                 saveSession(session.withBuild(
                         new BuildState(
                                 "READY",
@@ -601,7 +640,7 @@ public class CodegenService {
                 ));
                 return;
             }
-            Path workspace = workspaceFor(sessionId);
+            readCandidateContract(workspace, session.moduleId());
             Path buildRoot = buildsDirectory
                     .resolve(sessionId)
                     .resolve("compile-" + UUID.randomUUID())
@@ -1047,52 +1086,165 @@ public class CodegenService {
         }
     }
 
-    private Map<String, Object> extractInterfaces(Path workspace) {
-        List<Map<String, Object>> motionHooks = extractMotionHooks(workspace);
-        Path contractDirectory = workspace.resolve("src/main/resources/orderly-modules");
-        if (!Files.isDirectory(contractDirectory, LinkOption.NOFOLLOW_LINKS)) {
-            return Map.of(
-                    "actions", List.of(),
-                    "queries", List.of(),
-                    "plannerRules", List.of(),
-                    "motionHooks", motionHooks
-            );
+    private JsonNode readCandidateContract(Path workspace, String moduleId) {
+        String path = MODULE_RESOURCE_ROOT + "orderly-modules/" + moduleId + ".json";
+        Path file = workspace.resolve(path);
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            throw invalidProposal("候选模块缺少契约：" + path);
         }
-        try (Stream<Path> files = Files.list(contractDirectory)) {
-            Optional<Path> contract = files
-                    .filter(path -> path.getFileName().toString().endsWith(".json"))
-                    .filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
-                    .findFirst();
-            if (contract.isEmpty()) {
-                return Map.of(
-                        "actions", List.of(),
-                        "queries", List.of(),
-                        "plannerRules", List.of(),
-                        "motionHooks", motionHooks
-                );
+        JsonNode contract;
+        try (Stream<Path> candidates = Files.list(file.getParent())) {
+            boolean hasAdditionalContract = candidates.anyMatch(candidate -> !candidate.equals(file)
+                    && candidate.getFileName().toString().endsWith(".json")
+                    && Files.isRegularFile(candidate, LinkOption.NOFOLLOW_LINKS));
+            if (hasAdditionalContract) {
+                throw invalidProposal("候选模块只能声明一份契约：" + path);
             }
-            JsonNode root = objectMapper.readTree(Files.readString(contract.orElseThrow()));
-            Map<String, Object> result = new LinkedHashMap<>();
-            result.put("actions", objectMapper.convertValue(
-                    root.path("actions"),
-                    new TypeReference<List<Map<String, Object>>>() {
-                    }
-            ));
-            result.put("queries", objectMapper.convertValue(
-                    root.path("queries"),
-                    new TypeReference<List<Map<String, Object>>>() {
-                    }
-            ));
-            result.put("plannerRules", objectMapper.convertValue(
-                    root.path("plannerRules"),
-                    new TypeReference<List<Map<String, Object>>>() {
-                    }
-            ));
-            result.put("motionHooks", motionHooks);
-            return Map.copyOf(result);
         } catch (IOException exception) {
-            throw new IllegalStateException("读取候选模块接口失败", exception);
+            throw invalidProposal("无法读取候选模块契约目录：" + path);
         }
+        try (InputStream input = Files.newInputStream(file)) {
+            byte[] content = input.readNBytes((int) MAX_STEP_BYTES + 1);
+            if (content.length > MAX_STEP_BYTES) {
+                throw invalidProposal("候选模块契约超过大小限制：" + path);
+            }
+            contract = objectMapper.reader()
+                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                    .readTree(new ByteArrayInputStream(content));
+        } catch (JsonProcessingException exception) {
+            var location = exception.getLocation();
+            String position = location == null ? ""
+                    : "（第 " + location.getLineNr() + " 行，第 " + location.getColumnNr() + " 列）";
+            throw invalidProposal("候选模块契约 JSON 无效：" + path + position);
+        } catch (IOException exception) {
+            throw invalidProposal("无法读取候选模块契约：" + path);
+        }
+        if (contract == null || !contract.isObject()) {
+            throw invalidProposal("候选模块契约必须是 JSON 对象：" + path);
+        }
+        if (!moduleId.equals(contract.path("moduleId").asText())) {
+            throw invalidProposal("候选模块契约 moduleId 必须为 " + moduleId + "：" + path);
+        }
+        try {
+            catalog.parseAndValidateModule(contract);
+        } catch (IllegalStateException | IllegalArgumentException exception) {
+            throw invalidProposal("候选模块契约不合格：" + path + "，" + safeMessage(exception));
+        }
+        return contract;
+    }
+
+    private Map<String, Object> extractInterfaces(Path workspace, JsonNode contract) {
+        List<Map<String, Object>> motionHooks = extractMotionHooks(workspace);
+        if (contract == null) {
+            return Map.of("actions", List.of(), "queries", List.of(),
+                    "plannerRules", List.of(), "motionHooks", motionHooks);
+        }
+        return Map.of(
+                "actions", objectMapper.convertValue(contract.path("actions"), INTERFACE_ROWS),
+                "queries", objectMapper.convertValue(contract.path("queries"), INTERFACE_ROWS),
+                "plannerRules", objectMapper.convertValue(contract.path("plannerRules"), INTERFACE_ROWS),
+                "motionHooks", motionHooks
+        );
+    }
+
+    private static String readReference(String path) {
+        try (InputStream input = new ClassPathResource(path).getInputStream()) {
+            byte[] content = input.readNBytes(MAX_REFERENCE_BYTES + 1);
+            if (content.length <= MAX_REFERENCE_BYTES) {
+                return new String(content, StandardCharsets.UTF_8);
+            }
+        } catch (IOException exception) {
+            // Report a stable error without exposing the classpath or filesystem.
+        }
+        throw referenceUnavailable(path);
+    }
+
+    private JsonNode readModuleSchema() {
+        try {
+            return objectMapper.readTree(readReference(MODULE_SCHEMA));
+        } catch (IOException exception) {
+            throw referenceUnavailable(MODULE_SCHEMA);
+        }
+    }
+
+    private static ApiException referenceUnavailable(String path) {
+        return new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "CODEGEN_REFERENCE_UNAVAILABLE",
+                "生成器参考资料不可用：" + path);
+    }
+
+    private static List<String> moduleSpiSignatures() {
+        return Arrays.stream(OrderlyModule.class.getDeclaredMethods())
+                .filter(method -> Modifier.isAbstract(method.getModifiers()) || "query".equals(method.getName()))
+                .sorted(Comparator.comparing(Method::getName))
+                .map(method -> method.getGenericReturnType().getTypeName() + " " + method.getName()
+                        + "(" + String.join(", ", Arrays.stream(method.getGenericParameterTypes())
+                                .map(Type::getTypeName).toList()) + ")")
+                .toList();
+    }
+
+    private Set<String> sharedMotionVariables(String themeId, boolean frameworkTarget) {
+        Set<String> variables = CodegenCssVariables.declared(readReference(FRAMEWORK_TOKENS));
+        if (themeCatalog.contains(themeId)) {
+            for (String path : themeCatalog.require(themeId).styles()) {
+                if (frameworkTarget && THEME_STYLE_FILES.contains(path)) {
+                    continue;
+                }
+                themeCatalog.readAsset(themeId, path)
+                        .filter(asset -> asset.content().length <= MAX_STEP_BYTES)
+                        .map(asset -> new String(asset.content(), StandardCharsets.UTF_8))
+                        .ifPresent(css -> variables.addAll(CodegenCssVariables.declared(css)));
+            }
+        }
+        return variables;
+    }
+
+    private void validateMotionVariables(
+            List<CodegenStep> steps,
+            Path workspace,
+            boolean framework,
+            Set<String> sharedVariables
+    ) {
+        List<String> styles = framework ? THEME_STYLE_FILES : List.of(MODULE_CSS_PATH);
+        if (steps.stream().noneMatch(step -> styles.contains(step.path()))) {
+            return;
+        }
+        Map<String, String> before = new LinkedHashMap<>();
+        Map<String, String> after = new LinkedHashMap<>();
+        for (String path : styles) {
+            CodegenStep change = steps.stream().filter(step -> path.equals(step.path()))
+                    .findFirst().orElse(null);
+            String candidate = readCandidateStyle(workspace, path);
+            after.put(path, candidate);
+            before.put(path, change == null ? candidate : change.beforeContent());
+        }
+        Set<String> previousVariables = new LinkedHashSet<>(sharedVariables);
+        before.values().forEach(css -> previousVariables.addAll(CodegenCssVariables.declared(css)));
+        Set<String> candidateVariables = new LinkedHashSet<>(sharedVariables);
+        after.values().forEach(css -> candidateVariables.addAll(CodegenCssVariables.declared(css)));
+        for (String path : styles) {
+            String unknown = CodegenCssVariables.newUnresolved(
+                    before.get(path), after.get(path), previousVariables, candidateVariables);
+            if (unknown != null) {
+                throw invalidProposal("候选动效引用未定义的 CSS 变量 " + unknown + "：" + path);
+            }
+        }
+    }
+
+    private String readCandidateStyle(Path rootPath, String path) {
+        Path file = rootPath.resolve(path);
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            return "";
+        }
+        try (InputStream input = Files.newInputStream(file)) {
+            byte[] content = input.readNBytes((int) MAX_STEP_BYTES + 1);
+            if (content.length <= MAX_STEP_BYTES) {
+                return new String(content, StandardCharsets.UTF_8);
+            }
+        } catch (IOException exception) {
+            // The public diagnostic identifies the relative candidate file.
+        }
+        throw invalidProposal("无法读取候选动效样式：" + path);
     }
 
     private List<Map<String, Object>> extractMotionHooks(Path workspace) {
@@ -1214,7 +1366,8 @@ public class CodegenService {
     private void normalizeGeneratedModule(
             Path workspace,
             String moduleId,
-            List<CodegenStep> steps
+            List<CodegenStep> steps,
+            String fallbackQueryId
     ) {
         Path pom = workspace.resolve("pom.xml");
         if (Files.isRegularFile(pom, LinkOption.NOFOLLOW_LINKS)) {
@@ -1232,7 +1385,7 @@ public class CodegenService {
                 String normalizedManifest = normalizeModuleUiManifest(
                         readText(manifest),
                         moduleId,
-                        firstContractQueryId(workspace)
+                        fallbackQueryId
                 );
                 writeText(manifest, normalizedManifest);
                 replaceStepContent(
@@ -1268,27 +1421,6 @@ public class CodegenService {
                 steps.set(index, step.withAfterContent(content));
                 return;
             }
-        }
-    }
-
-    private String firstContractQueryId(Path workspace) {
-        Path directory = workspace.resolve("src/main/resources/orderly-modules");
-        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
-            return "";
-        }
-        try (Stream<Path> files = Files.list(directory)) {
-            Optional<Path> contract = files
-                    .filter(path -> path.getFileName().toString().endsWith(".json"))
-                    .filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
-                    .findFirst();
-            if (contract.isEmpty()) {
-                return "";
-            }
-            JsonNode root = objectMapper.readTree(readText(contract.orElseThrow()));
-            JsonNode query = root.path("queries").path(0);
-            return textValue(query.path("id"));
-        } catch (IOException exception) {
-            throw invalidProposal("无法读取候选模块契约中的 Query");
         }
     }
 
