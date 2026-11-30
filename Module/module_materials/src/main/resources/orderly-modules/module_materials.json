@@ -60,6 +60,58 @@
       }
     },
     {
+      "id": "materials.createCalendarMarkdown",
+      "title": "创建日程 Markdown 资料",
+      "description": "用已查明的单条日程标题、起止时间和目标分类生成 Markdown 并登记到资料库。每条日程单独创建一个资料。",
+      "risk": "WRITE",
+      "confirmationRequired": true,
+      "parameters": [
+        { "name": "title", "type": "string", "required": true, "description": "日程原始标题" },
+        { "name": "startAt", "type": "string", "required": true, "description": "日程开始时间，带时区偏移的 ISO-8601" },
+        { "name": "endAt", "type": "string", "required": true, "description": "日程结束时间，带时区偏移的 ISO-8601" },
+        { "name": "category", "type": "string", "required": true, "description": "用户指定或已唯一匹配的目标资料分类" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["item"],
+        "properties": {
+          "item": {
+            "type": "object",
+            "required": [
+              "id",
+              "title",
+              "description",
+              "category",
+              "tags",
+              "fileName",
+              "format",
+              "sizeBytes",
+              "contentType",
+              "storagePath",
+              "status",
+              "createdAt",
+              "updatedAt"
+            ],
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "description": { "type": "string" },
+              "category": { "type": "string" },
+              "tags": { "type": "array", "items": { "type": "string" } },
+              "fileName": { "type": "string" },
+              "format": { "type": "string" },
+              "sizeBytes": { "type": "integer" },
+              "contentType": { "type": "string" },
+              "storagePath": { "type": "string" },
+              "status": { "type": "string" },
+              "createdAt": { "type": "string" },
+              "updatedAt": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    {
       "id": "materials.update",
       "title": "更新资料信息",
       "description": "修改资料标题、分类、标签或说明，不改变文件内容。",
@@ -162,6 +214,34 @@
     }
   ],
   "queries": [
+    {
+      "id": "materials.categories",
+      "title": "资料分类",
+      "description": "只读返回有效资料中已有的分类名，用于匹配明确目标分类。",
+      "parameters": [],
+      "outputSchema": {
+        "type": "object",
+        "required": ["items", "count"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["category"],
+              "properties": { "category": { "type": "string" } }
+            }
+          },
+          "count": { "type": "integer" }
+        }
+      },
+      "display": {
+        "prompt": "以列表展示已有资料分类。",
+        "fallbackLayout": "list",
+        "rowPath": "items",
+        "fields": [{ "key": "category", "label": "分类", "format": "text" }],
+        "emptyText": "暂无资料分类"
+      }
+    },
     {
       "id": "materials.list",
       "title": "资料列表",

@@ -372,7 +372,7 @@ public class AiInterpretService {
     }
 
     /**
-     * 执行或降级 Python 提议的动作数组。
+     * 执行或降级 Python 提议的动作数组。由查询结果推导的写入必须先预览确认。
      *
      * <p>先由宿主预检全部动作。包含删除且未开启删除直执时，计划功能开启则转为
      * 独立计划确认，否则只返回删除确认问题；只有通过该策略后才进入统一 Action
@@ -410,12 +410,21 @@ public class AiInterpretService {
             );
         }
 
-        ExecutionRecord record = actions.executeAiDirect(calls);
+        boolean needsConfirmation = queryResults != null && !queryResults.isEmpty()
+                && preview.highestRisk() != RiskLevel.READ_ONLY;
+        if (needsConfirmation && aiPlanEnabled) {
+            return planResponse(conversationId, goal, decision, queryResults);
+        }
+
+        ExecutionRecord record = needsConfirmation ? null : actions.executeAiDirect(calls);
         return new AiContracts.TurnResponse(
                 "ACTIONS",
                 UUID.randomUUID().toString(),
                 conversationId,
-                defaultMessage(decision.message(), "动作已进入受控执行。"),
+                defaultMessage(
+                        decision.message(),
+                        needsConfirmation ? "请核对并确认待执行动作。" : "动作已进入受控执行。"
+                ),
                 preview.highestRisk(),
                 decision.actions(),
                 null,

@@ -618,6 +618,7 @@ async function bootstrap() {
         testAiSettings: () => api.testAiSettings(),
         interpretGoal: (payload) => api.interpretAiTurn(payload),
         confirmAiPlan: (planId) => api.confirmAiPlan(planId),
+        confirmAiActions: (actions) => api.confirmAiActions(actions),
         beforeAiTurn: waitForModulesBeforeAiTurn,
         getAiPanelWidth: () => settingsStore.getSnapshot().aiPanelWidth,
         onAiPanelWidthChange: (aiPanelWidth) => {

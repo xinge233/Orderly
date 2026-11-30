@@ -64,6 +64,42 @@ class MaterialsModuleTest {
     }
 
     @Test
+    void createsCalendarMarkdownAndRollsBackOnlyItsOwnRecord() throws IOException {
+        ModuleInvocation create = invocation("materials.createCalendarMarkdown", Map.of(
+                "title", "设计 <评审>", "category", "会议",
+                "startAt", "2026-12-01T09:30:00+08:00", "endAt", "2026-12-01T10:30:00+08:00"
+        ));
+        var snapshot = module.prepareSnapshot(create, runtime);
+        ModuleResult result = module.execute(create, runtime);
+        var item = nested(result.output(), "item");
+        assertThat(item).containsEntry("category", "会议").containsEntry("format", "MD");
+        Path file = runtime.resolveWorkspacePath("modules/module_materials/" + item.get("storagePath"));
+        assertThat(Files.readString(file)).contains("设计 &lt;评审&gt;", "09:30+08:00", "分类：会议");
+
+        ModuleResult other = module.execute(create, runtime);
+        assertThat(module.query("materials.categories", Map.of(), runtime))
+                .containsEntry("items", List.of(Map.of("category", "会议"))).containsEntry("count", 1);
+        module.rollback(create, snapshot, result.output(), runtime);
+        module.rollback(create, snapshot, result.output(), runtime);
+        assertThat(runtime.exists(file)).isFalse();
+        assertThat(runtime.readItems(MaterialsModule.ITEMS)).containsExactly(nested(other.output(), "item"));
+        assertThat(runtime.listTrash()).hasSize(1);
+    }
+
+    @Test
+    void movesNewMarkdownToTrashIfMetadataCannotBeSaved() {
+        org.mockito.Mockito.doThrow(new IllegalStateException("模拟资料保存失败"))
+                .when(runtime).writeItems(eq(MaterialsModule.ITEMS), anyList());
+        ModuleInvocation create = invocation("materials.createCalendarMarkdown", Map.of(
+                "title", "设计评审", "category", "会议",
+                "startAt", "2026-12-01T09:30:00+08:00", "endAt", "2026-12-01T10:30:00+08:00"
+        ));
+        assertThatThrownBy(() -> module.execute(create, runtime)).hasMessageContaining("模拟资料保存失败");
+        assertThat(runtime.readItems(MaterialsModule.ITEMS)).isEmpty();
+        assertThat(runtime.listTrash()).hasSize(1);
+    }
+
+    @Test
     void importsListsUpdatesAndRollsBackMetadata() throws IOException {
         Path upload = stageUpload("pdf", "%PDF-1.7\nmaterial".getBytes(StandardCharsets.UTF_8));
         ModuleInvocation importInvocation = invocation(

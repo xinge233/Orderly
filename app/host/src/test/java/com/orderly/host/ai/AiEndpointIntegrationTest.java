@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -11,9 +12,13 @@ import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Map;
 import java.util.List;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -247,6 +252,89 @@ class AiEndpointIntegrationTest {
         mockMvc.perform(post("/api/executions/{executionId}/rollback", executionId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("ROLLED_BACK"));
+    }
+
+    @Test
+    void calendarArchiveRequiresConfirmationAndRollsBackBothWrites(@TempDir Path root) throws Exception {
+        String conversation = "integration-calendar-archive";
+        String note = "日程笔记.md";
+        Path file = root.resolve(note);
+        String authorization = mockMvc.perform(post("/api/file-roots")
+                        .header("X-Orderly-Action", "authorize-file-root")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "path", root.toString(), "label", "归档测试根",
+                                "confirmed", true, "allowWrite", true, "allowDelete", false
+                        ))))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String rootId = objectMapper.readTree(authorization).path("root").path("id").asText();
+
+        mockMvc.perform(post("/api/modules/module_calendar/actions/calendar.event.create")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"confirmed":true,"arguments":{
+                                  "title":"集成验收会议","startAt":"2026-12-01T09:30:00+08:00",
+                                  "endAt":"2026-12-01T10:30:00+08:00"
+                                }}
+                                """))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("COMPLETED"));
+
+        var queryCalls = List.of(
+                new AiContracts.QueryCall("module_calendar", "calendar.agenda", java.util.Map.of(
+                        "from", "2026-12-01T00:00:00+08:00", "to", "2026-12-07T23:59:59+08:00"
+                )),
+                new AiContracts.QueryCall("module_fs", "fs.roots", java.util.Map.of()),
+                new AiContracts.QueryCall("module_materials", "materials.categories", java.util.Map.of())
+        );
+        when(aiService.createTurn(any(), any())).thenReturn(new AiContracts.ServiceDecision(
+                "QUERY", conversation, "查询日程与归档位置", null, queryCalls, null
+        ));
+        when(aiService.continueWithQueryResults(any(), any())).thenReturn(new AiContracts.ServiceDecision(
+                "ACTIONS", conversation, "归档日程到 Markdown",
+                List.of(
+                        new AiContracts.Action("module_fs", "fs.write", java.util.Map.of(
+                                "rootId", rootId, "path", note,
+                                "content", "# 日程笔记\n\n- 集成验收会议", "overwrite", false
+                        )),
+                        new AiContracts.Action("module_materials", "materials.createCalendarMarkdown", java.util.Map.of(
+                                "title", "集成验收会议", "category", "集成验收",
+                                "startAt", "2026-12-01T09:30:00+08:00", "endAt", "2026-12-01T10:30:00+08:00"
+                        ))
+                ),
+                null, null
+        ));
+
+        String body = mockMvc.perform(post("/api/ai/turns")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"goal":"从日程归档笔记和会议资料","clientRequestId":"calendar-archive"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.kind").value("PLAN"))
+                .andExpect(jsonPath("$.execution").doesNotExist())
+                .andExpect(jsonPath("$.queryResults[0].payload.items[0].title").value("集成验收会议"))
+                .andExpect(jsonPath("$.queryResults[2].status").value("OK"))
+                .andExpect(jsonPath("$.plan.steps[1].arguments.category").value("集成验收"))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(file).doesNotExist();
+        String planId = objectMapper.readTree(body).path("plan").path("planId").asText();
+        String execution = mockMvc.perform(post("/api/ai/plans/{planId}/confirm", planId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.steps[1].output.item.category").value("集成验收"))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(Files.readString(file)).contains("集成验收会议");
+        String executionId = objectMapper.readTree(execution).path("executionId").asText();
+
+        mockMvc.perform(post("/api/executions/{executionId}/rollback", executionId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ROLLED_BACK"));
+        assertThat(file).doesNotExist();
+        mockMvc.perform(post("/api/file-roots/{rootId}/revoke", rootId)
+                        .header("X-Orderly-Action", "revoke-file-root")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"confirmed\":true}"))
+                .andExpect(status().isOk());
     }
 
     private AiContracts.SettingsView settings() {

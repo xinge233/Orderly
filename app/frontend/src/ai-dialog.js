@@ -476,6 +476,7 @@ export function executionCompletedModules(execution) {
  * @param {() => Promise<{ok?: boolean, message?: string}>} [options.testAiSettings] 测试模型连接
  * @param {(request: object) => Promise<object>} [options.interpretGoal] 提交带 clientRequestId 的 AI 回合
  * @param {(planId: string) => Promise<object>} [options.confirmAiPlan] 请求宿主确认并执行独立 AI 计划
+ * @param {(actions: object[]) => Promise<object>} [options.confirmAiActions] 提交用户已确认的动作数组
  * @param {(request: object) => Promise<boolean>} [options.beforeAiTurn] 在请求模型前等待模块构建完成
  * @param {(settings: object) => void} [options.onAiSettingsChanged] 回传已归一化设置
  * @param {() => number} [options.getAiPanelWidth] 读取持久化的面板宽度
@@ -509,6 +510,9 @@ export function mountAiDialog({
     },
     confirmAiPlan = async () => {
         throw new Error("AI 计划确认接口未配置。");
+    },
+    confirmAiActions = async () => {
+        throw new Error("AI 动作确认接口未配置。");
     },
     beforeAiTurn = async () => true,
     onAiSettingsChanged = () => {},
@@ -1817,10 +1821,15 @@ export function mountAiDialog({
             return;
         }
 
-        nodes.planEyebrow.textContent = "AI 计划 · 请确认";
-        nodes.planTitle.textContent = dialog.plan.goal || "AI 计划";
+        nodes.planEyebrow.textContent = dialog.plan.pendingActions
+            ? "AI 动作 · 请确认"
+            : "AI 计划 · 请确认";
+        nodes.planTitle.textContent = dialog.plan.summary || dialog.plan.goal || "AI 计划";
         nodes.planList.replaceChildren();
         const steps = Array.isArray(dialog.plan.steps) ? dialog.plan.steps : [];
+        const roots = (dialog.plan.queryResults || []).flatMap(({ payload }) =>
+            Array.isArray(payload?.roots) ? payload.roots : []
+        );
         steps.forEach((action, index) => {
             const item = document.createElement("li");
             item.className = "ai-plan-step";
@@ -1837,6 +1846,17 @@ export function mountAiDialog({
             const meta = document.createElement("small");
             meta.textContent = `${action.moduleId || "未知模块"} · ${riskLabel(action.risk)}`;
             copy.append(title, meta);
+            if (dialog.plan.queryResults?.length && action.arguments) {
+                const details = document.createElement("details");
+                details.append(elementText("summary", "", "查看待确认参数"));
+                const args = { ...action.arguments };
+                const rootLabel = roots.find((root) => root?.id === args.rootId)?.label;
+                if (typeof rootLabel === "string" && rootLabel) {
+                    args.rootId = rootLabel;
+                }
+                details.append(elementText("pre", "ai-plan-step__message", JSON.stringify(args, null, 2)));
+                copy.append(details);
+            }
 
             const status = document.createElement("span");
             status.className = "ai-plan-step__status";
@@ -2332,7 +2352,11 @@ export function mountAiDialog({
                 dialog.question = null;
                 dialog.query = null;
                 dialog.execution = null;
-                dialog.plan = response.plan;
+                dialog.plan = {
+                    ...response.plan,
+                    queryResults: response.queryResults,
+                    summary: response.queryResults?.length ? response.message : null
+                };
                 setState({
                     mode: "planning",
                     composerOpen: true,
@@ -2344,6 +2368,39 @@ export function mountAiDialog({
             }
             if (response?.kind === "ACTIONS") {
                 const execution = response.execution || null;
+                if (!execution && response.actions?.length && response.queryResults?.length) {
+                    dialog.question = null;
+                    dialog.query = null;
+                    dialog.execution = null;
+                    dialog.plan = {
+                        pendingActions: response.actions,
+                        highestRisk: response.highestRisk,
+                        queryResults: response.queryResults,
+                        summary: response.message,
+                        status: "PREVIEW",
+                        steps: response.actions.map((action) => {
+                            const module = (getModules() || []).find(
+                                (candidate) => candidate?.moduleId === action.moduleId
+                            );
+                            const contract = module?.actions?.find(
+                                (candidate) => candidate?.id === action.actionId
+                            );
+                            return {
+                                ...action,
+                                title: contract?.title,
+                                risk: contract?.risk ?? response.highestRisk
+                            };
+                        })
+                    };
+                    setState({
+                        mode: "planning",
+                        composerOpen: true,
+                        panelOpen: true,
+                        focus: nodes.run
+                    });
+                    onNotice(response.message || "请核对并确认待执行动作。");
+                    return;
+                }
                 const succeeded = executionSucceeded(execution);
                 dialog.question = null;
                 dialog.query = null;
@@ -2546,10 +2603,11 @@ export function mountAiDialog({
         return true;
     }
 
-    // 独立 AI 计划只在用户点击确认后调用宿主。模块轨迹由宿主实际 STEP 事件驱动，
+    // 待执行动作和独立 AI 计划只在用户点击确认后调用宿主。模块轨迹由宿主实际 STEP 事件驱动，
     // 不在确认前预演；最终状态仅采信宿主返回的执行记录。
     async function confirmPlan() {
-        if (!dialog.plan?.planId || dialog.busy) {
+        const { planId, pendingActions } = dialog.plan ?? {};
+        if ((!planId && !pendingActions) || dialog.busy || dialog.plan.status !== "PREVIEW") {
             return;
         }
         const generation = ++dialog.requestGeneration;
@@ -2561,7 +2619,9 @@ export function mountAiDialog({
             panelOpen: true
         });
         try {
-            const record = await confirmAiPlan(dialog.plan.planId);
+            const record = pendingActions
+                ? await confirmAiActions(pendingActions)
+                : await confirmAiPlan(planId);
             if (generation !== dialog.requestGeneration) return;
             dialog.execution = record;
             const succeeded = executionSucceeded(record);

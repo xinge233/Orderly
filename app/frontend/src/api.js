@@ -724,6 +724,14 @@ export class OrderlyApi {
         });
     }
 
+    confirmAiActions(actions, options = {}) {
+        return this.request("/api/ai/actions/execute", {
+            ...options,
+            method: "POST",
+            body: { confirmed: true, actions }
+        });
+    }
+
     confirmAiPlan(planId, options = {}) {
         return this.request(`/api/ai/plans/${encodeURIComponent(planId)}/confirm`, {
             ...options,

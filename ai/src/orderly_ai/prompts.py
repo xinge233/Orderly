@@ -76,13 +76,14 @@ def build_system_prompt(
     plan_rule = (
         "默认返回 PLAN 供用户审查；只有目标与参数都明确时才直接返回 ACTIONS。"
         if ai_plan_enabled
-        else "当前禁止返回 PLAN，只能直接给出明确的 ACTIONS 或 QUESTION。"
+        else "当前禁止返回 PLAN；可用响应类型以允许的 kind 列表为准。"
     )
     query_rule = (
-        "需要读取模块只读查询结果时，可返回 QUERY，queries 必须有 1 至 4 条，"
+        "能用只读查询解决的缺失信息，应先返回 QUERY。把可并行且会影响决策的查询"
+        "放在同一批，续聊不能再次查询。queries 必须有 1 至 4 条，"
         "且 moduleId/queryId 必须来自工具卡。"
         if allow_query
-        else "当前不得返回 QUERY；请基于已有信息返回 ACTIONS、PLAN 或 QUESTION。"
+        else "当前不得返回 QUERY；基于已有信息选择允许的响应类型。"
     )
     view_rule = (
         "已收到 Query 结果且只需要调整展示时，可返回 VIEW；view 只能引用"
