@@ -2390,6 +2390,80 @@ body.is-navigation-dragging * {
     pointer-events: auto;
 }
 
+.ai-dock[data-chat-enabled="true"] {
+    --ai-chat-toolbar-height: 38px;
+}
+
+.ai-conversation-modes:not([hidden]) {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    height: var(--ai-chat-toolbar-height);
+    padding-inline: var(--space-3);
+}
+
+.ai-conversation-modes [aria-pressed="true"] {
+    color: var(--color-accent);
+    font-weight: 700;
+}
+
+.ai-chat-message {
+    list-style: none;
+    padding: var(--space-2) var(--space-3);
+    border-bottom: 1px solid var(--color-line);
+}
+
+.ai-chat-message p {
+    margin-block: var(--space-1);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.ai-chat-task {
+    margin-block: var(--space-2);
+    padding: var(--space-2);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-md);
+}
+
+.ai-plan-actions [hidden] {
+    display: none;
+}
+
+.ai-composer__memory:not([hidden]) {
+    padding: var(--space-2) var(--space-4);
+    overflow-wrap: anywhere;
+}
+
+.ai-composer__memory p {
+    margin: 0;
+}
+
+#ai-memory-confirmation:not([hidden]) {
+    border-block: 1px solid var(--color-line);
+}
+
+.ai-memory-settings,
+.ai-memory-controls {
+    overflow-wrap: anywhere;
+}
+
+.ai-memory-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    margin-block: var(--space-2);
+}
+
+.ai-memory-controls:empty {
+    display: none;
+}
+
+.ai-memory-controls :is(input, select) {
+    max-width: 100%;
+}
+
 .ai-composer__form {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto auto auto;
@@ -2505,10 +2579,10 @@ body.is-navigation-dragging * {
 
 .ai-plan-panel {
     right: 0;
-    bottom: calc(var(--ai-composer-height) + var(--space-3));
+    bottom: calc(var(--ai-composer-height) + var(--ai-chat-toolbar-height, 0px) + var(--space-3));
     display: flex;
     width: min(var(--ai-panel-width), calc(100vw - var(--space-6)));
-    max-height: min(64vh, calc(100vh - var(--ai-launcher-size) - var(--ai-composer-height) - 64px));
+    max-height: min(64vh, calc(100vh - var(--ai-launcher-size) - var(--ai-composer-height) - var(--ai-chat-toolbar-height, 0px) - 64px));
     height: auto;
     flex-direction: column;
     gap: var(--space-3);
@@ -3057,7 +3131,7 @@ body.is-navigation-dragging * {
 
 .ai-progress-popover {
     right: 0;
-    bottom: calc(var(--ai-composer-height) + var(--space-3));
+    bottom: calc(var(--ai-composer-height) + var(--ai-chat-toolbar-height, 0px) + var(--space-3));
     display: grid;
     width: min(280px, calc(100vw - 24px));
     gap: var(--space-2);

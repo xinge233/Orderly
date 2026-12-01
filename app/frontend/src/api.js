@@ -724,6 +724,31 @@ export class OrderlyApi {
         });
     }
 
+    chat(payload) {
+        return this.request("/api/ai/chat", { method: "POST", body: payload });
+    }
+
+    resetAiChat(conversationId) {
+        return this.request("/api/ai/chat/reset", { method: "POST", body: { conversationId } });
+    }
+
+    setAiChatEnabled(enabled) {
+        return this.request("/api/system/features/ai-chat", { method: "PUT", body: { enabled } });
+    }
+
+    aiMemory(path = "", method = "GET", body) {
+        return this.request("/api/ai/memory" + path, { method, body });
+    }
+
+    confirmAiActions(actions, { memoryTurn, ...options } = {}) {
+        return this.request("/api/ai/actions/execute", {
+            ...options,
+            method: "POST",
+            headers: memoryTurn ? { "X-Orderly-Memory-Turn": memoryTurn } : {},
+            body: { confirmed: true, actions }
+        });
+    }
+
     confirmAiPlan(planId, options = {}) {
         return this.request(`/api/ai/plans/${encodeURIComponent(planId)}/confirm`, {
             ...options,

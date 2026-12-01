@@ -7,7 +7,9 @@ import com.orderly.kernel.ModuleRuntime;
 import com.orderly.kernel.OrderlyModule;
 import com.orderly.kernel.TrashEntry;
 
+import java.nio.file.Path;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -16,6 +18,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
@@ -75,6 +78,17 @@ public final class MaterialsModule implements OrderlyModule {
         List<Map<String, Object>> items = runtime.readItems(ITEMS);
         return switch (queryId) {
             case "materials.list" -> result("ACTIVE", items);
+            case "materials.categories" -> {
+                var categories = items.stream()
+                        .filter(item -> "ACTIVE".equals(text(item.get("status"))))
+                        .map(item -> text(item.get("category")).strip())
+                        .filter(category -> !category.isEmpty())
+                        .distinct()
+                        .sorted()
+                        .map(category -> Map.of("category", category))
+                        .toList();
+                yield Map.of("items", categories, "count", categories.size());
+            }
             case "materials.trash.list" -> result("TRASHED", items);
             default -> throw new IllegalArgumentException("资料模块未提供查询：" + queryId);
         };
@@ -95,10 +109,11 @@ public final class MaterialsModule implements OrderlyModule {
      * 按契约执行单个资料动作。宿主必须在调用前完成模块启用、参数、风险和确认校验。
      */
     @Override
-    public ModuleResult execute(ModuleInvocation invocation, ModuleRuntime runtime) {
+    public synchronized ModuleResult execute(ModuleInvocation invocation, ModuleRuntime runtime) {
         requireModule(invocation);
         return switch (invocation.actionId()) {
             case "materials.import" -> importMaterial(invocation, runtime);
+            case "materials.createCalendarMarkdown" -> createCalendarMarkdown(invocation, runtime);
             case "materials.update" -> updateMaterial(invocation, runtime);
             case "materials.open" -> openMaterial(invocation, runtime, false);
             case "materials.openWith" -> openMaterial(invocation, runtime, true);
@@ -113,7 +128,7 @@ public final class MaterialsModule implements OrderlyModule {
      * 恢复回滚会再次把对象移入回收站。其余写入动作按执行前集合快照整体恢复。
      */
     @Override
-    public ModuleResult rollback(
+    public synchronized ModuleResult rollback(
             ModuleInvocation invocation,
             Map<String, Object> snapshot,
             Map<String, Object> executionOutput,
@@ -126,6 +141,9 @@ public final class MaterialsModule implements OrderlyModule {
                     executionOutput,
                     castItems(snapshot.get("items")),
                     runtime
+            );
+            case "materials.createCalendarMarkdown" -> rollbackCreatedMarkdown(
+                    invocation, executionOutput, runtime
             );
             case "materials.trash" -> rollbackTrash(
                     executionOutput,
@@ -168,21 +186,58 @@ public final class MaterialsModule implements OrderlyModule {
             throw new IllegalArgumentException("内容类型过长");
         }
 
-        String id = runtime.newId();
-        if (!SAFE_ID.matcher(id).matches()) {
-            throw new IllegalStateException("宿主生成的资料 ID 非法");
-        }
         var source = resolve(runtime, uploadPath);
         if (!runtime.exists(source)) {
             throw new IllegalArgumentException("上传文件不存在或已被清理");
         }
+        return storeMaterial(
+                invocation, runtime, title, fileName, format, category, description, tags, contentType,
+                target -> runtime.move(source, target), "已导入资料："
+        );
+    }
+
+    /** 使用已确认的结构化日程字段生成模块自有 Markdown 文件。 */
+    private ModuleResult createCalendarMarkdown(ModuleInvocation invocation, ModuleRuntime runtime) {
+        String title = singleLine(required(invocation, "title"), "日程标题", MAX_TITLE);
+        String category = singleLine(required(invocation, "category"), "分类", MAX_CATEGORY);
+        OffsetDateTime start = OffsetDateTime.parse(required(invocation, "startAt"));
+        OffsetDateTime end = OffsetDateTime.parse(required(invocation, "endAt"));
+        if (end.isBefore(start)) {
+            throw new IllegalArgumentException("日程结束时间不能早于开始时间");
+        }
+        String content = "# " + markdownText(title) + "\n\n"
+                + "- 开始：" + start + "\n"
+                + "- 结束：" + end + "\n"
+                + "- 分类：" + markdownText(category) + "\n";
+        return storeMaterial(
+                invocation, runtime, title, "日程-" + start.toLocalDate() + ".md",
+                "md", category, "", List.of(), "text/markdown",
+                target -> runtime.createTextFile(target, content), "已创建日程资料："
+        );
+    }
+
+    /** 文件与资料记录由同一动作创建，失败时只回收本次创建的目录。 */
+    private ModuleResult storeMaterial(
+            ModuleInvocation invocation,
+            ModuleRuntime runtime,
+            String title,
+            String fileName,
+            String format,
+            String category,
+            String description,
+            List<String> tags,
+            String contentType,
+            Consumer<Path> writeFile,
+            String successPrefix
+    ) {
+        String id = safeId(runtime.newId());
         var directory = itemDirectory(runtime, id);
         String storedName = "file." + format;
         var target = directory.resolve(storedName);
 
+        runtime.createDirectory(directory);
         try {
-            runtime.createDirectory(directory);
-            runtime.move(source, target);
+            writeFile.accept(target);
             long size = sizeOf(runtime, directory, storedName);
             Instant now = Instant.now();
             Map<String, Object> item = new LinkedHashMap<>();
@@ -206,13 +261,16 @@ public final class MaterialsModule implements OrderlyModule {
             List<Map<String, Object>> items = new ArrayList<>(runtime.readItems(ITEMS));
             items.add(immutable);
             runtime.writeItems(ITEMS, items);
-            return new ModuleResult("已导入资料：" + title, Map.of("item", immutable));
+            return new ModuleResult(successPrefix + title, Map.of("item", immutable));
         } catch (RuntimeException exception) {
             if (runtime.exists(directory)) {
                 try {
                     runtime.moveToTrash(directory, invocation.planId(), invocation.stepId());
                 } catch (RuntimeException cleanupFailure) {
                     exception.addSuppressed(cleanupFailure);
+                    throw new IllegalStateException(
+                            exception.getMessage() + "；资料目录回收失败，可能残留未登记文件", exception
+                    );
                 }
             }
             throw exception;
@@ -421,6 +479,39 @@ public final class MaterialsModule implements OrderlyModule {
         return ModuleResult.completed("已撤销资料导入");
     }
 
+    /** 只撤销本次创建的文件和记录，保留后来新增或编辑的其他资料。 */
+    private ModuleResult rollbackCreatedMarkdown(
+            ModuleInvocation invocation,
+            Map<String, Object> output,
+            ModuleRuntime runtime
+    ) {
+        String id = safeId(text(nestedMap(output, "item").get("id")));
+        var directory = itemDirectory(runtime, id);
+        List<Map<String, Object>> items = new ArrayList<>(runtime.readItems(ITEMS));
+        boolean removed = items.removeIf(item -> id.equals(text(item.get("id"))));
+        TrashEntry trash = runtime.exists(directory)
+                ? runtime.moveToTrash(directory, invocation.planId(), invocation.stepId())
+                : null;
+        try {
+            if (removed) {
+                runtime.writeItems(ITEMS, items);
+            }
+        } catch (RuntimeException exception) {
+            if (trash != null) {
+                try {
+                    runtime.restoreFromTrash(trash.id());
+                } catch (RuntimeException restoreFailure) {
+                    exception.addSuppressed(restoreFailure);
+                    throw new IllegalStateException(
+                            exception.getMessage() + "；资料目录恢复失败，文件与资料记录可能不一致", exception
+                    );
+                }
+            }
+            throw exception;
+        }
+        return ModuleResult.completed("已撤销日程资料创建");
+    }
+
     /** 删除回滚优先恢复原回收站条目，再恢复执行前元数据。 */
     private ModuleResult rollbackTrash(
             Map<String, Object> output,
@@ -577,6 +668,28 @@ public final class MaterialsModule implements OrderlyModule {
             throw new IllegalArgumentException("资料 ID 非法");
         }
         return value;
+    }
+
+    private String singleLine(String value, String label, int length) {
+        String checked = bounded(value, label, length);
+        if (checked.codePoints().anyMatch(Character::isISOControl)
+                || checked.contains("\u2028") || checked.contains("\u2029")) {
+            throw new IllegalArgumentException(label + "必须为单行文本");
+        }
+        return checked;
+    }
+
+    private String markdownText(String value) {
+        return value.replace("\\", "\\\\")
+                .replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("[", "\\[")
+                .replace("]", "\\]")
+                .replace("*", "\\*")
+                .replace("_", "\\_")
+                .replace("`", "\\`")
+                .replace("#", "\\#");
     }
 
     private String safeFileName(String value) {

@@ -1,0 +1,5 @@
+{
+  "conversationId": "chat-1",
+  "reply": "可以先生成一份日程笔记。",
+  "taskGoal": "将明天未取消的日程导出为 Markdown 笔记。"
+}

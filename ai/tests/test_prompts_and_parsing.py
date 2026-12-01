@@ -59,6 +59,15 @@ def test_prompt_disables_query_when_privacy_consent_is_off():
     assert "当前不得返回 QUERY" in prompt
 
 
+def test_query_first_rules_explain_when_to_ask_and_prohibit_guessing_targets():
+    main = load_prompt_template("主决策提示词.md")
+    continuation = load_prompt_template("查询结果续聊提示词.md")
+    assert "仅凭存在多个候选不得反问" in main
+    assert "连续 7 个自然日" in main
+    assert "缺少 payload 当成空结果" in continuation
+    assert "不得从根 ID、相似名称或唯一可写根推断盘符" in continuation
+
+
 def test_markdown_prompt_templates_are_loaded_and_rendered():
     template = load_prompt_template("主决策提示词.md")
 

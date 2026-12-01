@@ -8,15 +8,20 @@ import com.orderly.host.contract.ParameterContract;
 import com.orderly.host.contract.QueryContract;
 import com.orderly.host.execution.AiActionService;
 import com.orderly.host.execution.ExecutionRecord;
+import com.orderly.host.modulecontrol.ModuleControlCoordinator;
 import com.orderly.host.modulecontrol.ModuleControlService;
 import com.orderly.host.modulecontrol.ModuleControlInterfaces;
 import com.orderly.host.system.SystemFeatureService;
 import com.orderly.kernel.RiskLevel;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.util.HashMap;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -49,10 +54,22 @@ public class AiInterpretService {
     private final AiPlanService plans;
     private final SystemFeatureService systemFeatures;
     private final AiQueryService queries;
+    private final AiMemoryService memory;
+    private final AiProductContext productContext;
+    private final Map<String, PendingMemoryUse> pendingMemoryUses = new ConcurrentHashMap<>();
     /** 仅在当前进程内保存已完成回合及同一请求 ID 的并发锁。 */
     private final Map<ReplayKey, ReplayedTurn> replayedTurns = new ConcurrentHashMap<>();
     private final Map<String, Object> requestLocks = new ConcurrentHashMap<>();
 
+    AiInterpretService(
+            AiServiceClient aiService, ContractCatalog catalog, ModuleControlService moduleControl,
+            AiActionService actions, AiPlanService plans, SystemFeatureService systemFeatures, AiQueryService queries
+    ) {
+        this(aiService, catalog, moduleControl, actions, plans, systemFeatures, queries, null,
+                new AiProductContext(catalog, moduleControl, systemFeatures, new ModuleControlCoordinator()));
+    }
+
+    @Autowired
     public AiInterpretService(
             AiServiceClient aiService,
             ContractCatalog catalog,
@@ -60,7 +77,9 @@ public class AiInterpretService {
             AiActionService actions,
             AiPlanService plans,
             SystemFeatureService systemFeatures,
-            AiQueryService queries
+            AiQueryService queries,
+            AiMemoryService memory,
+            AiProductContext productContext
     ) {
         this.aiService = aiService;
         this.catalog = catalog;
@@ -69,6 +88,8 @@ public class AiInterpretService {
         this.plans = plans;
         this.systemFeatures = systemFeatures;
         this.queries = queries;
+        this.memory = memory;
+        this.productContext = productContext;
     }
 
     /**
@@ -135,6 +156,8 @@ public class AiInterpretService {
                 ReplayedTurn replay = replayedTurns.get(replayKey);
                 if (replay != null && now.isBefore(replay.expiresAt())) {
                     if (!replay.goal().equals(goal)
+                            || replay.requireConfirmation() != request.requireConfirmation()
+                            || !Objects.equals(replay.memoryContextId(), request.memoryContextId())
                             || !Objects.equals(
                                     replay.requestedConversationId(),
                                     requestedConversationId
@@ -153,13 +176,17 @@ public class AiInterpretService {
                         clientRequestId,
                         budget,
                         settings,
-                        aiPlanEnabled
+                        aiPlanEnabled,
+                        request.requireConfirmation(),
+                        request.memoryContextId()
                 );
                 replayedTurns.put(
                         replayKey,
                         new ReplayedTurn(
                                 goal,
                                 requestedConversationId,
+                                request.requireConfirmation(),
+                                request.memoryContextId(),
                                 response,
                                 Instant.now().plus(REPLAY_TTL)
                         )
@@ -173,7 +200,9 @@ public class AiInterpretService {
 
     /** 确认一个仍处于预览期内的独立 AI 计划。 */
     public ExecutionRecord confirmPlan(String planId) {
-        return plans.confirm(planId);
+        ExecutionRecord record = plans.confirm(planId);
+        recordMemoryUse(planId, null, record);
+        return record;
     }
 
     /** 组织首次 IPC 回合，并把 Python 的纯建议转换成 Java 宿主响应。 */
@@ -183,15 +212,22 @@ public class AiInterpretService {
             String clientRequestId,
             AiServiceClient.TurnBudget budget,
             AiContracts.SettingsView settings,
-            boolean aiPlanEnabled
+            boolean aiPlanEnabled,
+            boolean requireConfirmation,
+            String memoryContextId
     ) {
-        List<AiContracts.ToolModule> modules = enabledToolModules();
-        AiContracts.ServiceTurnRequest serviceRequest = new AiContracts.ServiceTurnRequest(
-                goal,
-                requestedConversationId,
-                clientRequestId,
-                aiPlanEnabled,
-                modules
+        AiMemoryService.Snapshot memorySnapshot = memory == null
+                ? AiMemoryService.Snapshot.EMPTY : memory.snapshot(goal, memoryContextId);
+        AiContracts.ServiceTurnRequest serviceRequest = productContext.readCurrent(
+                () -> new AiContracts.ServiceTurnRequest(
+                        goal,
+                        requestedConversationId,
+                        clientRequestId,
+                        aiPlanEnabled,
+                        enabledToolModules(),
+                        memorySnapshot.effective(),
+                        productContext.capture(goal)
+                )
         );
         AiContracts.ServiceDecision decision = aiService.createTurn(
                 serviceRequest,
@@ -201,18 +237,23 @@ public class AiInterpretService {
                 decision.conversationId(),
                 requestedConversationId
         );
-        return processDecision(
+        AiContracts.TurnResponse response = processDecision(
                 conversationId,
                 goal,
                 clientRequestId,
                 decision,
                 settings,
                 aiPlanEnabled,
-                modules,
+                serviceRequest.modules(),
                 List.of(),
                 true,
-                budget
+                budget,
+                memorySnapshot,
+                requireConfirmation,
+                serviceRequest.productContext()
         );
+        if (memory != null) memory.observe(goal, conversationId);
+        return response;
     }
 
     /**
@@ -231,7 +272,10 @@ public class AiInterpretService {
             List<AiContracts.ToolModule> modules,
             List<AiContracts.QueryResult> attachedQueryResults,
             boolean queryAllowed,
-            AiServiceClient.TurnBudget budget
+            AiServiceClient.TurnBudget budget,
+            AiMemoryService.Snapshot memorySnapshot,
+            boolean requireConfirmation,
+            AiContracts.ProductContext capabilities
     ) {
         String kind = decision.kind() == null
                 ? ""
@@ -254,7 +298,8 @@ public class AiInterpretService {
                     decision,
                     settings,
                     aiPlanEnabled,
-                    attachedQueryResults
+                    attachedQueryResults,
+                    requireConfirmation
             );
             case "QUERY" -> {
                 if (!queryAllowed) {
@@ -271,7 +316,9 @@ public class AiInterpretService {
                                     continuationRequestId(clientRequestId),
                                     aiPlanEnabled,
                                     modules,
-                                    queryResults
+                                    queryResults,
+                                    memorySnapshot.effective(),
+                                    capabilities
                             ),
                             budget.remaining()
                     );
@@ -288,7 +335,7 @@ public class AiInterpretService {
                         conversationId
                 );
                 try {
-                    yield processDecision(
+                    AiContracts.TurnResponse response = processDecision(
                             continuationConversationId,
                             goal,
                             clientRequestId,
@@ -298,8 +345,13 @@ public class AiInterpretService {
                             modules,
                             queryResults,
                             false,
-                            budget
+                            budget,
+                            memorySnapshot,
+                            requireConfirmation,
+                            capabilities
                     );
+                    trackMemoryUse(goal, memorySnapshot, decision.queries(), response);
+                    yield response;
                 } catch (RuntimeException exception) {
                     if ("VIEW".equalsIgnoreCase(continuation.kind())) {
                         yield queryResponse(
@@ -321,6 +373,133 @@ public class AiInterpretService {
             default -> throw invalidResponse("AI service 返回了未知 kind");
         };
     }
+
+    /**
+     * 只跟踪明确要求按偏好执行的查询写入。模型返回值必须与本轮快照实际匹配，
+     * 仅预览或生成建议不会计数。
+     */
+    private void trackMemoryUse(
+            String goal, AiMemoryService.Snapshot snapshot,
+            List<AiContracts.QueryCall> queryCalls, AiContracts.TurnResponse response
+    ) {
+        boolean byHabit = goal.strip().matches(
+                "按(?:我的)?(?:习惯|老规矩|偏好)[，, ]*(?:归档日程|导出日程|日程归档)[。！!]?");
+        boolean explicitChange = goal.matches("(?s).*(?:改成|改为|改用|改选|这次|本次).*");
+        if ((!byHabit && !explicitChange)
+                || (snapshot.shortRules().isEmpty() && snapshot.longRules().isEmpty())) return;
+        if (response.plan() == null && (response.actions().isEmpty() || response.execution() != null)) return;
+
+        List<AiActionService.ActionCall> calls = response.plan() == null
+                ? toCalls(response.actions())
+                : response.plan().steps().stream()
+                        .map(step -> new AiActionService.ActionCall(step.moduleId(), step.actionId(), step.arguments()))
+                        .toList();
+        var rules = new HashMap<String, AiMemoryService.RuleRef>();
+        snapshot.shortRules().forEach((key, reference) -> {
+            if (byHabit && appliesMemoryRule(key, reference.value(), queryCalls, response.queryResults(), calls)) {
+                rules.put(key, reference);
+            }
+        });
+        var longRules = new HashMap<String, String>();
+        var changes = new HashMap<String, String>();
+        snapshot.longRules().forEach((key, value) -> {
+            boolean matches = appliesMemoryRule(key, value, queryCalls, response.queryResults(), calls);
+            if (byHabit && matches) longRules.put(key, value);
+            if (explicitChange && !matches && relevantMemoryRule(key, value, queryCalls, calls)) changes.put(key, value);
+        });
+        if (rules.isEmpty() && longRules.isEmpty() && changes.isEmpty()) return;
+        Instant now = Instant.now();
+        pendingMemoryUses.values().removeIf(use -> !now.isBefore(use.expiresAt()));
+        if (pendingMemoryUses.size() >= 256) return;
+        String id = response.plan() == null ? response.requestId() : response.plan().planId();
+        pendingMemoryUses.put(id, new PendingMemoryUse(calls, Map.copyOf(rules), Map.copyOf(longRules),
+                Map.copyOf(changes), response.conversationId(), now.plus(Duration.ofMinutes(30))));
+    }
+
+    private boolean appliesMemoryRule(
+            String key, String value, List<AiContracts.QueryCall> queryCalls,
+            List<AiContracts.QueryResult> results, List<AiActionService.ActionCall> calls
+    ) {
+        var noteWrites = calls.stream().filter(call -> call.arguments().get("path") instanceof String path
+                && path.toLowerCase(Locale.ROOT).endsWith(".md")
+                && call.arguments().get("content") instanceof String).toList();
+        return switch (memoryKind(key)) {
+            case "同名文件" -> !noteWrites.isEmpty() && noteWrites.stream().allMatch(call ->
+                    !Boolean.TRUE.equals(call.arguments().get("overwrite")));
+            case "总笔记目录" -> !noteWrites.isEmpty() && noteWrites.stream().allMatch(call ->
+                    results.stream().anyMatch(result -> result.payload() instanceof Map<?, ?> data
+                                    && data.get("roots") instanceof List<?> roots
+                                    && roots.stream().anyMatch(root -> root instanceof Map<?, ?> item
+                                            && value.equals(item.get("label")) && Boolean.TRUE.equals(item.get("write"))
+                                            && Objects.equals(item.get("id"), call.arguments().get("rootId")))));
+            case "资料分类" -> {
+                String[] parts = value.split("=", 2);
+                var matching = calls.stream().filter(call -> call.arguments().containsKey("startAt")
+                        && call.arguments().containsKey("endAt")
+                        && call.arguments().get("title") instanceof String title
+                        && title.contains(parts[0])).toList();
+                yield !matching.isEmpty() && matching.stream().allMatch(call ->
+                        parts[1].equals(call.arguments().get("category")));
+            }
+            case "日程范围" -> queryCalls.stream().anyMatch(query -> matchesArchiveDays(value, query.arguments())
+                    && results.stream().anyMatch(result -> query.moduleId().equals(result.moduleId())
+                            && query.queryId().equals(result.queryId())
+                            && result.payload() instanceof Map<?, ?> data
+                            && data.get("items") instanceof List<?> items
+                            && items.stream().anyMatch(item -> item instanceof Map<?, ?> entry
+                                    && "EVENT".equals(entry.get("kind")))));
+            default -> false;
+        };
+    }
+
+    private String memoryKind(String key) {
+        return key.startsWith("资料分类:") ? "资料分类" : key;
+    }
+
+    private boolean relevantMemoryRule(String key, String value, List<AiContracts.QueryCall> queries,
+                                       List<AiActionService.ActionCall> calls) {
+        return switch (memoryKind(key)) {
+            case "日程范围" -> queries.stream().anyMatch(query ->
+                    query.arguments().containsKey("from") && query.arguments().containsKey("to"));
+            case "总笔记目录", "同名文件" -> calls.stream().anyMatch(call ->
+                    call.arguments().get("path") instanceof String path && path.toLowerCase(Locale.ROOT).endsWith(".md")
+                            && call.arguments().containsKey("content"));
+            case "资料分类" -> calls.stream().anyMatch(call -> call.arguments().containsKey("startAt")
+                    && call.arguments().containsKey("category") && call.arguments().get("title") instanceof String title
+                    && title.contains(value.split("=", 2)[0]));
+            default -> false;
+        };
+    }
+
+    private boolean matchesArchiveDays(String value, Map<String, Object> arguments) {
+        try {
+            LocalDate from = OffsetDateTime.parse(String.valueOf(arguments.get("from"))).toLocalDate();
+            LocalDate to = OffsetDateTime.parse(String.valueOf(arguments.get("to"))).toLocalDate();
+            return from.equals(LocalDate.now()) && to.equals(from.plusDays(Integer.parseInt(value) - 1L));
+        } catch (java.time.DateTimeException | NumberFormatException invalid) {
+            return false;
+        }
+    }
+
+    public void recordMemoryUse(String id, List<AiActionService.ActionCall> confirmed, ExecutionRecord record) {
+        if (memory == null || id == null || !"COMPLETED".equals(record.status())) return;
+        PendingMemoryUse use = pendingMemoryUses.get(id);
+        if (use == null || !Instant.now().isBefore(use.expiresAt())
+                || (confirmed != null && !use.calls().equals(confirmed))) return;
+        if (pendingMemoryUses.remove(id, use)) {
+            memory.used(use.rules(), use.longRules(), use.changes(), record.executionId(), use.session());
+        }
+    }
+
+    public void undoMemoryUse(ExecutionRecord record) {
+        if (memory != null && "ROLLED_BACK".equals(record.status())) {
+            memory.undoUse(record.executionId());
+        }
+    }
+
+    private record PendingMemoryUse(List<AiActionService.ActionCall> calls,
+                                    Map<String, AiMemoryService.RuleRef> rules, Map<String, String> longRules,
+                                    Map<String, String> changes, String session, Instant expiresAt) {}
 
     /** 校验并转换 Python 的澄清问题，不执行任何业务动作。 */
     private AiContracts.TurnResponse questionResponse(
@@ -372,7 +551,7 @@ public class AiInterpretService {
     }
 
     /**
-     * 执行或降级 Python 提议的动作数组。
+     * 执行或降级 Python 提议的动作数组。由查询结果推导的写入必须先预览确认。
      *
      * <p>先由宿主预检全部动作。包含删除且未开启删除直执时，计划功能开启则转为
      * 独立计划确认，否则只返回删除确认问题；只有通过该策略后才进入统一 Action
@@ -384,7 +563,8 @@ public class AiInterpretService {
             AiContracts.ServiceDecision decision,
             AiContracts.SettingsView settings,
             boolean aiPlanEnabled,
-            List<AiContracts.QueryResult> queryResults
+            List<AiContracts.QueryResult> queryResults,
+            boolean requireConfirmation
     ) {
         requireActions(decision);
         List<AiActionService.ActionCall> calls = toCalls(decision.actions());
@@ -410,12 +590,21 @@ public class AiInterpretService {
             );
         }
 
-        ExecutionRecord record = actions.executeAiDirect(calls);
+        boolean needsConfirmation = preview.highestRisk() != RiskLevel.READ_ONLY
+                && (requireConfirmation || (queryResults != null && !queryResults.isEmpty()));
+        if (needsConfirmation && aiPlanEnabled) {
+            return planResponse(conversationId, goal, decision, queryResults);
+        }
+
+        ExecutionRecord record = needsConfirmation ? null : actions.executeAiDirect(calls);
         return new AiContracts.TurnResponse(
                 "ACTIONS",
                 UUID.randomUUID().toString(),
                 conversationId,
-                defaultMessage(decision.message(), "动作已进入受控执行。"),
+                defaultMessage(
+                        decision.message(),
+                        needsConfirmation ? "请核对并确认待执行动作。" : "动作已进入受控执行。"
+                ),
                 preview.highestRisk(),
                 decision.actions(),
                 null,
@@ -885,6 +1074,8 @@ public class AiInterpretService {
     private record ReplayedTurn(
             String goal,
             String requestedConversationId,
+            boolean requireConfirmation,
+            String memoryContextId,
             AiContracts.TurnResponse response,
             Instant expiresAt
     ) {

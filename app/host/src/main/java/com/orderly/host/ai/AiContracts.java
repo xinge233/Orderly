@@ -94,9 +94,44 @@ public final class AiContracts {
     public record TurnRequest(
             String goal,
             String conversationId,
-            String clientRequestId
+            String clientRequestId,
+            boolean requireConfirmation,
+            String memoryContextId
     ) {
+        public TurnRequest(String goal, String conversationId, String clientRequestId) {
+            this(goal, conversationId, clientRequestId, false, null);
+        }
+
+        public TurnRequest(String goal, String conversationId, String clientRequestId, boolean requireConfirmation) {
+            this(goal, conversationId, clientRequestId, requireConfirmation, null);
+        }
     }
+
+    public record ChatRequest(String message, String conversationId, String clientRequestId,
+                              @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> temporaryPreferences,
+                              @JsonInclude(JsonInclude.Include.NON_NULL) ProductContext productContext) {
+        public ChatRequest(String message, String conversationId, String clientRequestId) {
+            this(message, conversationId, clientRequestId, Map.of(), null);
+        }
+    }
+
+    public enum ProductInterfaceStatus { AVAILABLE, MODULE_DISABLED, AI_DISABLED, RISK_LIMIT }
+
+    public record ProductInterface(String title, String kind, ProductInterfaceStatus status) {}
+
+    public record ProductModule(String title, boolean enabled, List<ProductInterface> interfaces) {
+        public ProductModule { interfaces = copy(interfaces); }
+    }
+
+    public record ProductContext(boolean chatEnabled, boolean aiPlanEnabled, boolean complete,
+                                 List<ProductModule> modules) {
+        public ProductContext { modules = copy(modules); }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ChatResponse(String conversationId, String reply, String taskGoal) {}
+
+    public record ChatResetRequest(String conversationId) {}
 
     /**
      * 宿主返回给前端的结构化回合结果。
@@ -376,10 +411,18 @@ public final class AiContracts {
             String conversationId,
             String clientRequestId,
             boolean aiPlanEnabled,
-            List<ToolModule> modules
+            List<ToolModule> modules,
+            Map<String, String> preferences,
+            @JsonInclude(JsonInclude.Include.NON_NULL) ProductContext productContext
     ) {
         public ServiceTurnRequest {
             modules = copy(modules);
+            preferences = Map.copyOf(preferences == null ? Map.of() : preferences);
+        }
+
+        public ServiceTurnRequest(String goal, String conversationId, String clientRequestId,
+                                  boolean aiPlanEnabled, List<ToolModule> modules) {
+            this(goal, conversationId, clientRequestId, aiPlanEnabled, modules, Map.of(), null);
         }
     }
 
@@ -390,11 +433,20 @@ public final class AiContracts {
             String clientRequestId,
             boolean aiPlanEnabled,
             List<ToolModule> modules,
-            List<QueryResult> queryResults
+            List<QueryResult> queryResults,
+            Map<String, String> preferences,
+            @JsonInclude(JsonInclude.Include.NON_NULL) ProductContext productContext
     ) {
         public ServiceQueryContinuationRequest {
             modules = copy(modules);
             queryResults = copy(queryResults);
+            preferences = Map.copyOf(preferences == null ? Map.of() : preferences);
+        }
+
+        public ServiceQueryContinuationRequest(String goal, String conversationId, String clientRequestId,
+                                               boolean aiPlanEnabled, List<ToolModule> modules,
+                                               List<QueryResult> queryResults) {
+            this(goal, conversationId, clientRequestId, aiPlanEnabled, modules, queryResults, Map.of(), null);
         }
     }
 

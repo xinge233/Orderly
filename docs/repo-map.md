@@ -72,7 +72,7 @@
 | `contracts/build-manifest.schema.json` | 源码构建清单、输入指纹和 JAR 产物 |
 | `contracts/ai-settings.schema.json` | AI 模式、临时 API Key 与删除直执设置 |
 | `contracts/ai-turn-request.schema.json` | 自然语言 AI 回合请求 |
-| `contracts/ai-turn-response.schema.json` | ACTIONS、PLAN、QUERY、QUESTION、VIEW 响应 |
+| `contracts/ai-turn-response.schema.json`、`contracts/ai-chat-*.schema.json` | 结构化任务响应和独立聊天、任务建议及会话清空 |
 | `contracts/ai-service-turn-request.schema.json`、`ai-service-model-stream-event.schema.json` | 本机 AI 服务的回合请求与模型流事件 |
 | `contracts/ai-query-continuation-request.schema.json` | Query 结果回传 Python 的受控续聊请求 |
 | `contracts/codegen-generate-request.schema.json` | 生成器模块/动效请求、目标与挂点范围 |

@@ -13,6 +13,7 @@
 import { ApiError, OrderlyApi } from "./api.js";
 import { executionCompletedModules, mountAiDialog } from "./ai-dialog.js";
 import { createSidebarNoticeController } from "./sidebar-notice.js";
+import { permanentCapacity, permanentKey, permanentReplacement } from "./ai-memory.js";
 import {
     AI_MODES,
     normalizeAiSettings,
@@ -200,6 +201,8 @@ const state = {
     planningFeatureLoading: true,
     planningFeatureSaving: false,
     aiPlanEnabled: true,
+    aiChatEnabled: false,
+    aiChatFeatureSaving: false,
     aiPlanFeatureLoading: true,
     aiPlanFeatureSaving: false,
     buildSettings: normalizeBuildSettings({}, 2),
@@ -617,7 +620,18 @@ async function bootstrap() {
         clearAiSettings: () => api.clearAiSettings(),
         testAiSettings: () => api.testAiSettings(),
         interpretGoal: (payload) => api.interpretAiTurn(payload),
+        sendChat: (payload) => api.chat(payload),
+        resetChat: (conversationId) => api.resetAiChat(conversationId),
+        openChatSettings: () => openSettings("ai"),
         confirmAiPlan: (planId) => api.confirmAiPlan(planId),
+        confirmAiActions: (actions, memoryTurn) => api.confirmAiActions(actions, { memoryTurn }),
+        loadMemoryGreeting: () => api.aiMemory("/greeting"),
+        acknowledgeMemoryGreeting: (id) => api.aiMemory("/greeting/seen", "POST", { id }),
+        revokeMemoryGreeting: (notice) => api.aiMemory("/entry", "POST", { kind: "short", key: notice.key, value: notice.value }),
+        loadMemory: () => api.aiMemory(),
+        proposeMemory: (payload) => api.aiMemory("/proposal", "POST", payload),
+        confirmMemory: (payload) => api.aiMemory("/proposal/confirm", "POST", payload),
+        openMemorySettings: () => openSettings("ai-memory"),
         beforeAiTurn: waitForModulesBeforeAiTurn,
         getAiPanelWidth: () => settingsStore.getSnapshot().aiPanelWidth,
         onAiPanelWidthChange: (aiPanelWidth) => {
@@ -689,6 +703,9 @@ async function bootstrap() {
         featureResult.status === "fulfilled" ? featureResult.value : {},
         true
     );
+
+    state.aiChatEnabled = featureResult.status === "fulfilled" && featureResult.value?.aiChatEnabled === true;
+    aiDialog?.setChatEnabled(state.aiChatEnabled);
 
     await loadModuleUis();
     const reconciled = reconcileSettingsForCatalog(
@@ -5016,7 +5033,7 @@ function closeMobileNav({ restoreFocus = true } = {}) {
  */
 function openSettings(section = "") {
     const dialog = document.querySelector("#settings-dialog");
-    if (["appearance", "ai", "system"].includes(section)) {
+    if (["appearance", "ai", "ai-memory", "system"].includes(section)) {
         state.settingsSection = section;
     }
     if (dialog && !dialog.open) {
@@ -5087,12 +5104,13 @@ function renderSettings({ focusPanel = false } = {}) {
     if (!nav || !panel) {
         return;
     }
-    if (!["appearance", "ai", "system"].includes(state.settingsSection)) {
+    if (!["appearance", "ai", "ai-memory", "system"].includes(state.settingsSection)) {
         state.settingsSection = "appearance";
     }
     const sections = [
         { id: "appearance", label: "外观", note: "主题与动效", icon: "palette" },
         { id: "ai", label: "AI 接入", note: "模型与临时凭据", icon: "spark" },
+        { id: "ai-memory", label: "AI 记忆", note: "偏好与升级提案", icon: "spark" },
         { id: "system", label: "系统设置", note: "本地运行边界", icon: "shield" }
     ];
     nav.replaceChildren();
@@ -5127,6 +5145,8 @@ function renderSettings({ focusPanel = false } = {}) {
         renderAppearanceSettings(panel);
     } else if (state.settingsSection === "ai") {
         renderAiSettings(panel);
+    } else if (state.settingsSection === "ai-memory") {
+        renderAiMemorySettings(panel);
     } else {
         renderSystemSettings(panel);
     }
@@ -5151,6 +5171,10 @@ function syncSettingsFooter() {
     }
     if (state.settingsSection === "ai") {
         setSettingsStatus("模型与临时凭据仅由当前 Python AI 服务进程持有。");
+        return;
+    }
+    if (state.settingsSection === "ai-memory") {
+        setSettingsStatus("记忆保存在本机。启用后，当前任务相关的偏好随请求发送给已配置的模型。");
         return;
     }
     if (state.settingsSection === "system") {
@@ -5322,6 +5346,217 @@ function renderAppearanceSettings(panel) {
  *
  * @param {HTMLElement} panel 面板
  */
+function renderAiMemorySettings(panel) {
+    const header = element("header", "settings-panel__header");
+    header.append(element("h3", "", "AI 记忆"));
+    const content = element("section", "settings-section");
+    content.append(element("p", "settings-note", "正在读取本地记忆…"));
+    panel.append(header, content);
+
+    const fields = [
+        ["日程范围", "1–30 个自然日", "7"],
+        ["总笔记目录", "已授权目录名称", "D 盘根目录"],
+        ["资料分类", "关键词=分类", "会议=会议"],
+        ["同名文件", "禁止覆盖", "禁止覆盖"]
+    ];
+
+    const perform = async (path, method, body) => {
+        const controls = [...content.querySelectorAll("input, button, select")].filter((control) => !control.disabled);
+        controls.forEach((control) => { control.disabled = true; });
+        try {
+            const result = await api.aiMemory(path, method, body);
+            if (!content.isConnected) return;
+            draw(typeof result?.use === "boolean" ? result : await api.aiMemory());
+            if (content.isConnected) setSettingsStatus("本地记忆已更新。");
+        } catch (error) {
+            controls.forEach((control) => { control.disabled = false; });
+            if (content.isConnected) setSettingsStatus(error.message || "本地记忆操作失败。", { error: true });
+        }
+    };
+    const button = (label, action) => {
+        const node = element("button", "text-button", label);
+        node.type = "button";
+        node.addEventListener("click", action);
+        return node;
+    };
+    const savePermanent = (memory, container, key, value, kind) => {
+        const replacement = permanentReplacement(memory, key, value);
+        if (replacement) container.append(replacement.field);
+        container.append(button(kind ? "确认永久保存" : "永久保存", () => {
+            if (replacement && !replacement.select.reportValidity()) return;
+            const payload = { key, value, ...(replacement ? { replacementKey: replacement.select.value } : {}) };
+            if (kind) void perform("/entry", "POST", { ...payload, kind });
+            else void perform("/permanent", "PUT", payload);
+        }));
+    };
+
+    const renderPermanent = (memory) => {
+        const section = element("section", "settings-section ai-memory-settings");
+        const { entries, limit } = permanentCapacity(memory);
+        section.append(element("h4", "", "永久记忆（" + entries.length + "/" + limit + "）"));
+        if (!entries.length) section.append(element("p", "settings-note", "暂无记录"));
+        for (const [key, value] of entries) {
+            const row = element("div", "ai-memory-controls");
+            const input = element("input");
+            input.maxLength = 81;
+            input.value = value;
+            const label = element("label", "settings-note", key + " ");
+            label.append(input);
+            row.append(label, button("更新", () => {
+                if (!input.value.trim()) {
+                    setSettingsStatus("请输入内容，或使用「清除」移除该条记忆。", { error: true });
+                    input.focus();
+                    return;
+                }
+                void perform("/permanent", "PUT", { key, value: input.value.trim() });
+            }), button("清除", () => void perform("/permanent", "PUT", { key, value: "" })));
+            section.append(row);
+        }
+
+        const editor = element("div", "ai-memory-controls");
+        const category = element("select");
+        for (const [key] of fields) category.append(new Option(key, key));
+        const value = element("input");
+        value.maxLength = 81;
+        const fieldLabel = element("label", "settings-note", "新增永久记忆 ");
+        const valueLabel = element("label", "settings-note", "内容 ");
+        const actions = element("div", "ai-memory-controls");
+        const updateActions = () => {
+            const text = value.value.trim();
+            actions.replaceChildren();
+            if (text) savePermanent(memory, actions, permanentKey(category.value, text), text);
+        };
+        const updateCategory = () => {
+            value.placeholder = fields.find(([key]) => key === category.value)[2];
+            updateActions();
+        };
+        category.addEventListener("change", updateCategory);
+        value.addEventListener("input", updateActions);
+        updateCategory();
+        fieldLabel.append(category);
+        valueLabel.append(value);
+        editor.append(fieldLabel, valueLabel, actions);
+        section.append(editor);
+
+        section.append(element("h5", "", "永久升级提案"));
+        const proposals = Object.entries(memory.permanentProposals || {});
+        if (!proposals.length) section.append(element("p", "settings-note", "暂无提案"));
+        for (const [key, proposal] of proposals) {
+            const { value, uses, days, sessions, stableSince, lastCorrection } = proposal;
+            const row = element("div", "ai-memory-controls");
+            row.append(element("p", "settings-note", key + "：" + value));
+            const details = [
+                `采用 ${uses} 次`,
+                `覆盖 ${days} 天`,
+                `涉及 ${sessions} 个会话`
+            ];
+            if (stableSince) details.push("稳定起始日 " + new Date(stableSince).toLocaleDateString("zh-CN"));
+            if (lastCorrection) details.push("最近纠正 " + new Date(lastCorrection).toLocaleDateString("zh-CN"));
+            row.append(element("p", "settings-note", details.join(" · ")));
+            savePermanent(memory, row, key, value, "accept-permanent");
+            row.append(button("忽略提案", () => void perform("/entry", "POST", {
+                kind: "dismiss-permanent", key, value
+            })));
+            section.append(row);
+        }
+        return section;
+    };
+
+    const draw = (memory) => {
+        const toggles = element("div", "settings-section");
+        for (const [key, label] of [
+            ["use", "在 AI 对话中使用已保存的偏好"],
+            ["upgrade", "启用记忆升级"],
+            ["greeting", "显示开屏记忆问候"]
+        ]) {
+            const input = element("input", "");
+            input.type = "checkbox";
+            input.checked = memory[key] === true;
+            input.addEventListener("change", () => {
+                const { use, upgrade, greeting } = memory;
+                void perform("/settings", "PUT", { use, upgrade, greeting, [key]: input.checked });
+            });
+            const row = element("label", "settings-note");
+            row.append(input, " " + label);
+            toggles.append(row, element("br", ""));
+        }
+
+        const persistent = element("section", "settings-section");
+        persistent.append(element("h4", "", "长期记忆"));
+        for (const [key, hint, placeholder] of fields) {
+            const input = element("input", "");
+            input.maxLength = 81;
+            input.value = memory.preferences?.[key] || "";
+            input.placeholder = placeholder;
+            const label = element("label", "settings-note", key + " · " + hint + " ");
+            label.append(input);
+            persistent.append(
+                label,
+                button("长期保存", () => void perform("/preference", "PUT", { key, value: input.value })),
+                button("保存 14 天", () => void perform("/short", "PUT", { key, value: input.value }))
+            );
+            if (memory.preferences?.[key]) {
+                persistent.append(button("清除", () =>
+                    void perform("/preference", "PUT", { key, value: "" })));
+            }
+            persistent.append(element("br", ""));
+        }
+
+        for (const [key, value] of Object.entries(memory.preferences || {})) {
+            if (fields.some(([fieldKey]) => fieldKey === key)) continue;
+            const row = element("div", "settings-note", key + "：" + value + " ");
+            row.append(button("清除", () => void perform("/preference", "PUT", { key, value: "" })));
+            persistent.append(row);
+        }
+
+        const temporary = element("section", "settings-section");
+        temporary.append(
+            element("h4", "", "暂时记忆"),
+            element("p", "settings-note", "只在当前会话使用。可在聊天或任务中说「记住」或「记下」，然后选择记忆期限。")
+        );
+        content.replaceChildren(toggles, temporary);
+        for (const [kind, label, entries] of [
+            ["short", "短期记忆", memory.shortTerm],
+            ["candidate", "记忆垃圾堆", memory.candidates],
+            ["proposal", "长期升级提案", memory.proposals]
+        ]) {
+            const section = element("section", "settings-section");
+            section.append(element("h4", "", label));
+            const rows = Object.entries(entries || {});
+            if (!rows.length) section.append(element("p", "settings-note", "暂无记录"));
+            for (const [key, entry] of rows) {
+                const value = typeof entry === "string" ? entry : entry.value;
+                const row = element("div", "settings-note", key + "：" + value + " ");
+                if (entry?.expiresAt) {
+                    row.append(new Date(entry.expiresAt).toLocaleDateString("zh-CN") + " 到期 ");
+                    row.append((kind === "candidate" ? "独立会话 " : "成功采用 ") + entry.evidenceCount + " 次 ");
+                }
+                if (kind === "proposal") {
+                    row.append(button("确认长期保存", () =>
+                        void perform("/entry", "POST", { kind: "accept", key, value })));
+                }
+                row.append(button(kind === "short" ? "撤销" : "清除", () =>
+                    void perform("/entry", "POST", { kind, key, value })));
+                section.append(row);
+            }
+            content.append(section);
+        }
+        const system = element("section", "settings-section ai-memory-settings");
+        const summary = typeof memory.system === "string" ? memory.system : memory.system?.summary;
+        const version = memory.system?.version ?? memory.systemVersion;
+        system.append(
+            element("h4", "", "系统记忆（只读）"),
+            element("p", "settings-note", summary || "暂无系统记忆摘要")
+        );
+        if (version != null) system.append(element("p", "settings-note", "版本 " + version));
+        content.append(persistent, renderPermanent(memory), system);
+    };
+
+    api.aiMemory().then(draw).catch((error) => {
+        content.replaceChildren(element("p", "settings-note", error.message || "本地记忆读取失败。"));
+    });
+}
+
 function renderAiSettings(panel) {
     const settings = state.aiSettings;
     const header = element("header", "settings-panel__header");
@@ -5457,6 +5692,16 @@ function renderAiSettings(panel) {
     );
     const policyRows = element("div", "settings-fields");
     policyRows.append(deleteRow, planRow);
+    const chatRow = settingRow(
+        "aiChatEnabled", "允许聊天模式",
+        "开启后可在 AI 面板切换聊天和任务。聊天正文随请求发送给所配置的模型。",
+        state.aiChatEnabled,
+        (enabled, input) => void persistAiChatFeature(enabled, input),
+        state.aiChatFeatureSaving,
+        "允许聊天模式",
+        "聊天任务卡由你提交后才进入任务流程，聊天本身没有工具权限。"
+    );
+    policyRows.append(chatRow);
     policyField.append(policyRows);
 
     const actions = element("div", "settings-actions");
@@ -5618,6 +5863,24 @@ async function clearAiSettings(panel) {
  * @param {boolean} enabled 目标状态
  * @param {HTMLInputElement} input 开关控件
  */
+async function persistAiChatFeature(enabled, input) {
+    state.aiChatFeatureSaving = true;
+    input.disabled = true;
+    try {
+        const updated = await api.setAiChatEnabled(enabled);
+        if (typeof updated?.aiChatEnabled !== "boolean") throw new Error("聊天设置响应无效。");
+        state.aiChatEnabled = updated.aiChatEnabled;
+        aiDialog?.setChatEnabled(state.aiChatEnabled);
+        setSettingsStatus(state.aiChatEnabled ? "已开启 AI 聊天模式。" : "已关闭 AI 聊天模式。");
+    } catch (error) {
+        setSettingsStatus(error.message || "无法保存聊天设置。");
+    } finally {
+        state.aiChatFeatureSaving = false;
+        input.checked = state.aiChatEnabled;
+        input.disabled = false;
+    }
+}
+
 async function persistAiPlanFeature(enabled, input) {
     if (state.aiPlanFeatureSaving) {
         return;

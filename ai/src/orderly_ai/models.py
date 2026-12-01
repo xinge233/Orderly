@@ -239,6 +239,87 @@ class ToolModule(CamelModel):
     queries: list[QueryCard] = Field(default_factory=list)
 
 
+class MemoryPreferences(CamelModel):
+    """宿主筛选后的日程归档偏好；只作为数据提供给模型。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    archive_days: str | None = Field(default=None, alias="日程范围", pattern=r"^(?:[1-9]|[12][0-9]|30)$")
+    root_label: str | None = Field(default=None, alias="总笔记目录", min_length=1, max_length=40)
+    category_rule: str | None = Field(default=None, alias="资料分类", min_length=3, max_length=5248)
+
+    @field_validator("category_rule")
+    @classmethod
+    def validate_category_rules(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        rules = value.split("；")
+        if len(rules) > 64 or any(
+            len(pair := rule.split("=")) != 2
+            or any(not 1 <= len(part) <= 40 or not part.strip()
+                   or any(not (char.isalnum() or char in " _-") for char in part) for part in pair)
+            for rule in rules
+        ):
+            raise ValueError("资料分类规则必须为受控的关键词与分类")
+        return value
+    collision: Literal["禁止覆盖"] | None = Field(default=None, alias="同名文件")
+
+
+class ProductInterface(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=64)
+    kind: Literal["ACTION", "QUERY"]
+    status: Literal["AVAILABLE", "MODULE_DISABLED", "AI_DISABLED", "RISK_LIMIT"]
+
+
+class ProductModule(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=64)
+    enabled: bool
+    interfaces: list[ProductInterface] = Field(max_length=18)
+
+
+class ProductContext(CamelModel):
+    """宿主生成的展示状态，不包含工具签名、路径或数据记录。"""
+    model_config = ConfigDict(extra="forbid")
+
+    chat_enabled: bool
+    ai_plan_enabled: bool
+    complete: bool
+    modules: list[ProductModule] = Field(max_length=20)
+
+
+class ChatRequest(CamelModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=False)
+
+    message: str = Field(min_length=1, max_length=4000, pattern=r"\S")
+    conversation_id: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"\S")
+    client_request_id: str = Field(min_length=1, max_length=200, pattern=r"\S")
+
+
+    temporary_preferences: MemoryPreferences = Field(default_factory=MemoryPreferences)
+    product_context: ProductContext | None = None
+
+
+class ChatResetRequest(CamelModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=False)
+
+    conversation_id: str = Field(min_length=1, max_length=200, pattern=r"\S")
+
+
+class ChatReply(CamelModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=False)
+
+    reply: str = Field(min_length=1, max_length=12000)
+    task_goal: str | None = Field(default=None, min_length=1, max_length=4000)
+
+
+class ChatView(ChatReply):
+    conversation_id: str = Field(min_length=1, max_length=200)
+
+
 class TurnRequest(CamelModel):
     """Java 发起的单回合目标请求。
 
@@ -251,6 +332,8 @@ class TurnRequest(CamelModel):
     client_request_id: str = Field(min_length=1, max_length=200)
     ai_plan_enabled: bool
     modules: list[ToolModule] = Field(default_factory=list)
+    preferences: MemoryPreferences = Field(default_factory=MemoryPreferences)
+    product_context: ProductContext | None = None
 
     @field_validator("goal", "client_request_id")
     @classmethod
@@ -300,6 +383,8 @@ class QueryResultsRequest(CamelModel):
     client_request_id: str = Field(min_length=1, max_length=200)
     ai_plan_enabled: bool
     modules: list[ToolModule] = Field(default_factory=list)
+    preferences: MemoryPreferences = Field(default_factory=MemoryPreferences)
+    product_context: ProductContext | None = None
     query_results: list[QueryResultItem] = Field(min_length=1, max_length=4)
 
     @field_validator("goal", "conversation_id", "client_request_id")

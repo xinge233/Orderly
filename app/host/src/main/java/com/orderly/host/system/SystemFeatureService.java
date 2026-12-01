@@ -29,7 +29,7 @@ public class SystemFeatureService {
     private final ObjectMapper objectMapper;
     private final ExecutionJournal journal;
     private final Path settingsFile;
-    private volatile FeatureSettings settings = new FeatureSettings(false, true);
+    private volatile FeatureSettings settings = new FeatureSettings(false, true, false);
 
     /** 绑定对象映射、应用数据目录和审计日志；构造过程不读写设置文件。 */
     public SystemFeatureService(
@@ -54,7 +54,7 @@ public class SystemFeatureService {
         try {
             Files.createDirectories(settingsFile.getParent());
             if (!Files.exists(settingsFile, LinkOption.NOFOLLOW_LINKS)) {
-                settings = new FeatureSettings(false, true);
+                settings = new FeatureSettings(false, true, false);
                 persist(settings);
                 return;
             }
@@ -62,7 +62,7 @@ public class SystemFeatureService {
                 throw new IllegalStateException("系统功能设置必须是普通本地文件：" + settingsFile);
             }
             FeatureSettings loaded = objectMapper.readValue(settingsFile.toFile(), FeatureSettings.class);
-            settings = new FeatureSettings(loaded.planningEnabled(), loaded.aiPlanEnabled());
+            settings = new FeatureSettings(loaded.planningEnabled(), loaded.aiPlanEnabled(), loaded.aiChatEnabled());
         } catch (IOException exception) {
             throw new IllegalStateException(
                     "读取系统功能设置失败：" + settingsFile + "；原因：" + exception.getMessage(),
@@ -81,11 +81,31 @@ public class SystemFeatureService {
         return settings.aiPlanEnabled() == null || settings.aiPlanEnabled();
     }
 
+    public boolean aiChatEnabled() {
+        return Boolean.TRUE.equals(settings.aiChatEnabled());
+    }
+
+    public void requireAiChatEnabled() {
+        if (!aiChatEnabled()) {
+            throw new ApiException(HttpStatus.CONFLICT, "AI_CHAT_DISABLED", "请先在 AI 接入设置中开启聊天模式");
+        }
+    }
+
+    public synchronized Map<String, Object> setAiChatEnabled(boolean enabled) {
+        FeatureSettings next = new FeatureSettings(planningEnabled(), aiPlansEnabled(), enabled);
+        persist(next);
+        settings = next;
+        journal.append("SYSTEM_FEATURE", "SYSTEM", null, null, null, "ai-chat",
+                enabled ? "ENABLED" : "DISABLED", enabled ? "AI 聊天已启用" : "AI 聊天已停用");
+        return features();
+    }
+
     /** 返回前端设置页使用的当前开关快照；不暴露设置文件路径。 */
     public Map<String, Object> features() {
         return Map.of(
                 "planningEnabled", planningEnabled(),
-                "aiPlanEnabled", aiPlansEnabled()
+                "aiPlanEnabled", aiPlansEnabled(),
+                "aiChatEnabled", aiChatEnabled()
         );
     }
 
@@ -96,7 +116,7 @@ public class SystemFeatureService {
      * 当前内存值保持不变。重复设置同一值仍会再次写文件并产生事件，因此不是幂等操作。</p>
      */
     public synchronized Map<String, Object> setPlanningEnabled(boolean enabled) {
-        FeatureSettings next = new FeatureSettings(enabled, aiPlansEnabled());
+        FeatureSettings next = new FeatureSettings(enabled, aiPlansEnabled(), aiChatEnabled());
         persist(next);
         settings = next;
         journal.append(
@@ -119,7 +139,7 @@ public class SystemFeatureService {
      * 值仍会再次写入并审计；该开关不会改变模型凭据或启用本地规则回退。</p>
      */
     public synchronized Map<String, Object> setAiPlanEnabled(boolean enabled) {
-        FeatureSettings next = new FeatureSettings(planningEnabled(), enabled);
+        FeatureSettings next = new FeatureSettings(planningEnabled(), enabled, aiChatEnabled());
         persist(next);
         settings = next;
         journal.append(
@@ -182,6 +202,6 @@ public class SystemFeatureService {
      * @param planningEnabled 旧版计划是否开启
      * @param aiPlanEnabled AI 计划返回是否开启；旧文件缺失时为 {@code null}
      */
-    public record FeatureSettings(boolean planningEnabled, Boolean aiPlanEnabled) {
+    public record FeatureSettings(boolean planningEnabled, Boolean aiPlanEnabled, Boolean aiChatEnabled) {
     }
 }

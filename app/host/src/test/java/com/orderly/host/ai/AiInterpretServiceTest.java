@@ -149,6 +149,31 @@ class AiInterpretServiceTest {
     }
 
     @Test
+    void submittedChatTaskRequiresWriteConfirmationEvenWithoutAQueryOrPlan() {
+        when(systemFeatures.aiPlansEnabled()).thenReturn(false);
+        whereTaskProducesWrite();
+
+        var response = service.interpret(new AiContracts.TurnRequest("创建归档目录", null, "chat-write", true));
+
+        assertThat(response.kind()).isEqualTo("ACTIONS");
+        assertThat(response.highestRisk()).isEqualTo(RiskLevel.WRITE);
+        assertThat(response.execution()).isNull();
+        assertThat(response.actions()).hasSize(1);
+        verify(actions, never()).executeAiDirect(anyList());
+        verifyNoInteractions(plans, queries);
+        assertThatThrownBy(() -> service.interpret(new AiContracts.TurnRequest("创建归档目录", null, "chat-write")))
+                .isInstanceOfSatisfying(ApiException.class, error ->
+                        assertThat(error.code()).isEqualTo("AI_CLIENT_REQUEST_ID_CONFLICT"));
+    }
+
+    private void whereTaskProducesWrite() {
+        when(aiService.createTurn(any(), any())).thenReturn(decision(
+                "ACTIONS", new AiContracts.Action("module_fs", "fs.mkdir", Map.of("path", "归档"))
+        ));
+        when(actions.preview(anyList())).thenReturn(preview(RiskLevel.WRITE, "fs.mkdir"));
+    }
+
+    @Test
     void queryResultsAlwaysSendBoundedResultsAndOnlyUseFinalDecisionKinds() {
         when(aiService.createTurn(any(), any())).thenReturn(queryDecision());
         List<AiContracts.QueryResult> results = List.of(okQueryResult());
@@ -165,7 +190,7 @@ class AiInterpretServiceTest {
         );
 
         AiContracts.TurnResponse response = service.interpret(new AiContracts.TurnRequest(
-                "看看待办",
+                "归序里看看待办",
                 null,
                 "query-shared-request"
         ));
@@ -175,12 +200,39 @@ class AiInterpretServiceTest {
                         AiContracts.ServiceQueryContinuationRequest.class
                 );
         verify(aiService).continueWithQueryResults(captor.capture(), any());
-        assertThat(captor.getValue().goal()).isEqualTo("看看待办");
+        assertThat(captor.getValue().goal()).isEqualTo("归序里看看待办");
+        var first = ArgumentCaptor.forClass(AiContracts.ServiceTurnRequest.class);
+        verify(aiService).createTurn(first.capture(), any());
+        assertThat(captor.getValue().productContext()).isNotNull().isSameAs(first.getValue().productContext());
         assertThat(captor.getValue().modules()).isEmpty();
         assertThat(captor.getValue().queryResults()).isEqualTo(results);
         assertThat(response.kind()).isEqualTo("QUESTION");
         assertThat(response.queryResults()).isEqualTo(results);
         verifyNoInteractions(actions, plans);
+    }
+
+    @Test
+    void returnsUnexecutedQueryDerivedWriteWhenAiPlansAreDisabled() {
+        when(systemFeatures.aiPlansEnabled()).thenReturn(false);
+        when(aiService.createTurn(any(), any())).thenReturn(queryDecision());
+        var results = List.of(okQueryResult());
+        when(queries.executeAiQueries(anyList())).thenReturn(results);
+        var write = new AiContracts.Action("module_fs", "fs.mkdir", Map.of("path", "日程归档"));
+        when(aiService.continueWithQueryResults(any(), any())).thenReturn(new AiContracts.ServiceDecision(
+                "ACTIONS", "conversation-query", "请确认日程归档目录", List.of(write), null, null
+        ));
+        when(actions.preview(anyList())).thenReturn(preview(RiskLevel.WRITE, "fs.mkdir"));
+
+        var response = service.interpret(new AiContracts.TurnRequest(
+                "根据查询创建归档目录", null, "query-write-without-plan"
+        ));
+
+        assertThat(response.kind()).isEqualTo("ACTIONS");
+        assertThat(response.actions()).containsExactly(write);
+        assertThat(response.queryResults()).isEqualTo(results);
+        assertThat(response.execution()).isNull();
+        verify(actions, never()).executeAiDirect(anyList());
+        verifyNoInteractions(plans);
     }
 
     @Test

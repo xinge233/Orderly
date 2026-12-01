@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orderly.local/contracts/ai-memory-proposal-request.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "message",
+    "mode",
+    "scope"
+  ],
+  "properties": {
+    "message": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "previousMessage": {
+      "type": "string",
+      "maxLength": 4000
+    },
+    "mode": {
+      "enum": [
+        "chat",
+        "task"
+      ]
+    },
+    "scope": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{8,100}$"
+    }
+  }
+}

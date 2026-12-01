@@ -17,6 +17,11 @@
         { "type": "null" }
       ]
     },
+    "memoryContextId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{8,100}$" },
+    "requireConfirmation": {
+      "type": "boolean",
+      "description": "要求写入或删除先预览确认，用于从聊天提交任务。"
+    },
     "clientRequestId": {
       "type": "string",
       "minLength": 1,

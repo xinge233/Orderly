@@ -16,7 +16,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import Depends, FastAPI, Header, Request
+from fastapi import Depends, FastAPI, Header, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -24,6 +24,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from .errors import ServiceError
 from .model_stream import ModelStreamMetrics
 from .models import (
+    ChatRequest,
+    ChatResetRequest,
+    ChatView,
     ConnectionTestView,
     Decision,
     ErrorView,
@@ -194,6 +197,20 @@ def create_app(
     async def test_settings() -> ConnectionTestView:
         """使用当前内存 Key 发起最小 Provider 连通性测试。"""
         return await ai_service.test_connection()
+
+    @app.post(
+        "/v1/chat",
+        response_model=ChatView,
+        response_model_exclude_none=True,
+        dependencies=protected,
+    )
+    async def chat(request: ChatRequest) -> ChatView:
+        return await ai_service.chat.complete(request)
+
+    @app.post("/v1/chat/reset", status_code=204, dependencies=protected)
+    async def reset_chat(request: ChatResetRequest) -> Response:
+        ai_service.chat.reset(request.conversation_id)
+        return Response(status_code=204)
 
     @app.post(
         "/v1/model/complete",
