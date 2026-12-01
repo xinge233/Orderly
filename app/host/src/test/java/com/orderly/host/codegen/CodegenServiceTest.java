@@ -104,6 +104,44 @@ class CodegenServiceTest {
     }
 
     @Test
+    void noCandidateHasNoSessionAndUsesAnAllowlistedReason() throws Exception {
+        var context = contextWithTheme();
+        var runner = mock(CodegenProposalRunner.class);
+        when(runner.propose(any(), any(), any(), any())).thenReturn(context.mapper().readTree(
+                "{\"kind\":\"NO_CANDIDATE\",\"reason\":\"TARGET_UNCLEAR\"}"));
+        var service = service(context, runner, mock(CodegenPreviewService.class));
+        var request = request("motion", "framework", "paper");
+        try {
+            UUID id = UUID.randomUUID();
+            service.startGeneration(id, request);
+            var task = awaitGeneration(service, id);
+            assertThat(task.status()).isEqualTo(CodegenService.GenerationStatus.NO_CANDIDATE);
+            assertThat(task.sessionId()).isEmpty();
+            assertThat(task.message()).contains("无法确定修改目标");
+            assertThat(service.startGeneration(id, request)).isEqualTo(task);
+            assertThat(service.sessions()).isEmpty();
+            assertThatThrownBy(() -> service.generate(request)).isInstanceOfSatisfying(ApiException.class,
+                    error -> assertThat(error.code()).isEqualTo("CODEGEN_NO_CANDIDATE"));
+            var raw = new ApiException(HttpStatus.BAD_GATEWAY, "CODEGEN_INVALID_PROPOSAL",
+                    "模块生成路径不在允许范围：private-input-sentinel");
+            assertThat(CodegenService.publicProposalFailure(raw).getMessage())
+                    .contains("路径").doesNotContain("private-input-sentinel");
+            when(runner.propose(any(), any(), any(), any())).thenReturn(context.mapper().readTree("""
+                    {"kind":"CANDIDATE","moduleId":"","summary":"合法摘要",
+                     "steps":[{"path":"motion.css","content":".candidate {}"}]}
+                    """));
+            assertThatThrownBy(() -> service.generate(request)).isInstanceOfSatisfying(ApiException.class,
+                    error -> {
+                        assertThat(error.code()).isEqualTo("CODEGEN_INVALID_PROPOSAL");
+                        assertThat(error.getMessage()).contains("契约不符");
+                    });
+            assertThat(service.sessions()).isEmpty();
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
     void generationTaskReportsTimeoutAndRejectedProposalAtTheirStages() throws Exception {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);

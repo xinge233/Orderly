@@ -57,6 +57,7 @@
                 <targetPath>contracts</targetPath>
                 <includes>
                     <include>module.schema.json</include>
+                    <include>codegen-proposal-result.schema.json</include>
                 </includes>
             </resource>
             <resource>

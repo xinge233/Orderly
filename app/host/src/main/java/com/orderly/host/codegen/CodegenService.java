@@ -74,6 +74,7 @@ public class CodegenService {
     private static final int SCHEMA_VERSION = 1;
     private static final int MAX_GENERATION_TASKS = 32;
     private static final int MAX_REFERENCE_BYTES = 64 * 1024;
+    private static final String PROPOSAL_SCHEMA = "contracts/codegen-proposal-result.schema.json";
     private static final String MODULE_SCHEMA = "contracts/module.schema.json";
     private static final String FRAMEWORK_TOKENS = "static/styles/tokens.css";
     private static final List<String> THEME_STYLE_FILES = List.of("tokens.css", "motion.css");
@@ -285,34 +286,50 @@ public class CodegenService {
             updateGenerationTask(taskId, GenerationStatus.GENERATED, null, session.sessionId(), "");
             LOGGER.info("codegen_task diagnosticId={} outcome=candidate_created sessionId={}",
                     diagnosticId, session.sessionId());
-        } catch (RuntimeException exception) {
-            GenerationStage stage;
-            synchronized (generationTasks) {
-                GenerationTask task = generationTasks.get(taskId);
-                if (task == null || task.view().status() != GenerationStatus.RUNNING) {
-                    return;
-                }
-                stage = task.view().stage();
+        } catch (ApiException exception) {
+            if ("CODEGEN_NO_CANDIDATE".equals(exception.code())) {
+                updateGenerationTask(taskId, GenerationStatus.NO_CANDIDATE, GenerationStage.VALIDATING,
+                        "", exception.getMessage());
+                return;
             }
-            String message = switch (stage) {
-                case PREPARING -> "无法准备生成上下文，请检查目标后重试。诊断 ID " + diagnosticId;
-                case WAITING_FOR_MODEL, MODEL_OUTPUT -> {
-                    if (exception instanceof ApiException api) {
-                        if (api.details().containsKey("diagnosticId")) {
-                            yield api.getMessage();
-                        }
-                        if ("CODEGEN_AGENT_TIMEOUT".equals(api.code())) {
-                            yield "等待模型返回超时，请重试。";
-                        }
-                    }
-                    yield "模型提案生成失败，请检查模型设置或连接后重试。";
-                }
-                case VALIDATING -> "候选提案校验或保存失败，请调整需求后重试。诊断 ID " + diagnosticId;
-            };
-            updateGenerationTask(taskId, GenerationStatus.FAILED, stage, "", message);
-            String code = exception instanceof ApiException api ? api.code() : "UNEXPECTED";
-            LOGGER.warn("codegen_task diagnosticId={} outcome=failure stage={} code={}", diagnosticId, stage, code);
+            failGeneration(taskId, diagnosticId, exception);
+        } catch (RuntimeException exception) {
+            failGeneration(taskId, diagnosticId, exception);
         }
+    }
+
+    private void failGeneration(String taskId, String diagnosticId, RuntimeException exception) {
+        GenerationStage stage;
+        synchronized (generationTasks) {
+            GenerationTask task = generationTasks.get(taskId);
+            if (task == null || task.view().status() != GenerationStatus.RUNNING) {
+                return;
+            }
+            stage = task.view().stage();
+        }
+        String message = switch (stage) {
+            case PREPARING -> "无法准备生成上下文，请检查目标后重试。诊断 ID " + diagnosticId;
+            case WAITING_FOR_MODEL, MODEL_OUTPUT -> {
+                if (exception instanceof ApiException api) {
+                    if (api.details().containsKey("diagnosticId")) {
+                        yield api.getMessage();
+                    }
+                    if ("CODEGEN_AGENT_TIMEOUT".equals(api.code())) {
+                        yield "等待模型返回超时，请重试。";
+                    }
+                }
+                yield "模型提案生成失败，请检查模型设置或连接后重试。";
+            }
+            case VALIDATING -> {
+                if (exception instanceof ApiException api && "CODEGEN_INVALID_PROPOSAL".equals(api.code())) {
+                    yield publicProposalFailure(api).getMessage() + "。诊断 ID " + diagnosticId;
+                }
+                yield "候选提案校验或保存失败，请调整需求后重试。诊断 ID " + diagnosticId;
+            }
+        };
+        updateGenerationTask(taskId, GenerationStatus.FAILED, stage, "", message);
+        String code = exception instanceof ApiException api ? api.code() : "UNEXPECTED";
+        LOGGER.warn("codegen_task diagnosticId={} outcome=failure stage={} code={}", diagnosticId, stage, code);
     }
 
     private void advanceGeneration(String taskId, GenerationStage stage) {
@@ -360,7 +377,7 @@ public class CodegenService {
 
     public record ProgressEvent(int sequence, GenerationStage stage, GenerationStatus status, String at) {}
 
-    public enum GenerationStatus { RUNNING, GENERATED, FAILED, CANCELLED }
+    public enum GenerationStatus { RUNNING, GENERATED, NO_CANDIDATE, FAILED, CANCELLED }
 
     public enum GenerationStage { PREPARING, WAITING_FOR_MODEL, MODEL_OUTPUT, VALIDATING }
 
@@ -380,15 +397,19 @@ public class CodegenService {
         String themeId = trim(request.themeId());
         String motionTarget = trim(request.motionTarget());
         Target resolved = resolveTarget(mode, target, motionTarget, themeId);
-        Map<String, String> currentFiles = snapshotTextFiles(resolved.sourceRoot());
+        ReferenceSnapshot snapshot = snapshotTextFiles(resolved.sourceRoot());
+        Map<String, String> currentFiles = snapshot.files();
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("mode", mode);
         payload.put("prompt", request.prompt().trim());
+        JsonNode proposalSchema = readSchema(PROPOSAL_SCHEMA);
+        payload.put("proposalSchema", proposalSchema);
         payload.put("targetModuleId", resolved.moduleId());
         payload.put("motionTarget", resolved.motionTarget());
         String referenceTheme = resolved.themeId().isBlank() ? themeId : resolved.themeId();
         payload.put("themeId", referenceTheme);
         payload.put("files", currentFiles);
+        payload.put("omittedReferenceFiles", snapshot.omitted());
         payload.put("catalog", request.moduleCatalog() == null ? List.of() : request.moduleCatalog());
         payload.put("motionScopes", request.motionScopes() == null ? List.of() : request.motionScopes());
         payload.put("motionNodes", request.motionNodes() == null ? List.of() : request.motionNodes());
@@ -406,7 +427,7 @@ public class CodegenService {
         }
         payload.put("motionVariables", CodegenCssVariables.motionNames(promptVariables));
         if ("module".equals(mode)) {
-            payload.put("moduleSchema", readModuleSchema());
+            payload.put("moduleSchema", readSchema(MODULE_SCHEMA));
             if (request.modelSettingsVersion() != null) payload.put("modelSettingsVersion", request.modelSettingsVersion());
             if (request.model() != null) payload.put("model", request.model());
             if (request.reasoningEffort() != null) payload.put("reasoningEffort", request.reasoningEffort());
@@ -418,6 +439,28 @@ public class CodegenService {
         JsonNode proposal = proposalRunner.propose(
                 payload, () -> progress.accept(GenerationStage.MODEL_OUTPUT), diagnosticId, usage);
         progress.accept(GenerationStage.VALIDATING);
+        String kind = proposal.path("kind").asText("CANDIDATE");
+        if (proposal.has("kind")) {
+            boolean valid = false;
+            for (JsonNode variant : proposalSchema.path("oneOf")) {
+                if (matchesProposalSchema(proposal, variant)) {
+                    valid = true;
+                    break;
+                }
+            }
+            if (!valid) throw invalidProposal("提案结果与契约不符");
+        }
+        if ("NO_CANDIDATE".equals(kind)) {
+            String reason = proposal.path("reason").asText();
+            String message = switch (reason) {
+                case "TARGET_UNCLEAR" -> "无法确定修改目标，请补充目标后重试。";
+                case "OUT_OF_SCOPE" -> "需求超出生成器允许修改的范围，请调整后重试。";
+                case "INSUFFICIENT_CONTEXT" -> "缺少必要上下文，请补充需求后重试。";
+                default -> throw invalidProposal("无候选结果的原因无效");
+            };
+            throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "CODEGEN_NO_CANDIDATE", message,
+                    Map.of("reason", reason));
+        }
         String moduleId = proposal.path("moduleId").asText("");
         moduleId = "framework".equals(resolved.motionTarget()) ? ""
                 : moduleId.isBlank() ? resolved.moduleId() : moduleId.trim();
@@ -1395,11 +1438,61 @@ public class CodegenService {
         throw referenceUnavailable(path);
     }
 
-    private JsonNode readModuleSchema() {
+    /** Validates the object, array and text constraints used by the packaged proposal contract. */
+    private static boolean matchesProposalSchema(JsonNode value, JsonNode schema) {
+        if (schema.has("const") && !schema.get("const").equals(value)) return false;
+        if (schema.has("enum")) {
+            for (JsonNode option : schema.get("enum")) {
+                if (option.equals(value)) return true;
+            }
+            return false;
+        }
+        return switch (schema.path("type").asText()) {
+            case "object" -> {
+                if (!value.isObject()) yield false;
+                JsonNode properties = schema.path("properties");
+                boolean valid = true;
+                for (JsonNode required : schema.path("required")) {
+                    if (!value.has(required.asText())) valid = false;
+                }
+                var fields = value.fields();
+                while (valid && fields.hasNext()) {
+                    var field = fields.next();
+                    JsonNode property = properties.get(field.getKey());
+                    valid = property == null ? schema.path("additionalProperties").asBoolean(true)
+                            : matchesProposalSchema(field.getValue(), property);
+                }
+                yield valid;
+            }
+            case "array" -> {
+                if (!value.isArray() || value.size() < schema.path("minItems").asInt()
+                        || value.size() > schema.path("maxItems").asInt(Integer.MAX_VALUE)) yield false;
+                boolean valid = true;
+                for (JsonNode item : value) {
+                    if (!matchesProposalSchema(item, schema.path("items"))) {
+                        valid = false;
+                        break;
+                    }
+                }
+                yield valid;
+            }
+            case "string" -> {
+                if (!value.isTextual()) yield false;
+                String text = value.textValue();
+                int length = text.codePointCount(0, text.length());
+                yield length >= schema.path("minLength").asInt()
+                        && length <= schema.path("maxLength").asInt(Integer.MAX_VALUE)
+                        && (!schema.has("pattern") || text.matches(schema.get("pattern").asText()));
+            }
+            default -> schema.has("const");
+        };
+    }
+
+    private JsonNode readSchema(String path) {
         try {
-            return objectMapper.readTree(readReference(MODULE_SCHEMA));
+            return objectMapper.readTree(readReference(path));
         } catch (IOException exception) {
-            throw referenceUnavailable(MODULE_SCHEMA);
+            throw referenceUnavailable(path);
         }
     }
 
@@ -1519,11 +1612,20 @@ public class CodegenService {
                 .toList();
     }
 
-    private Map<String, String> snapshotTextFiles(Path sourceRoot) {
+    private record ReferenceSnapshot(Map<String, String> files, List<String> omitted) {}
+
+    private boolean isPrimaryReference(String path) {
+        return path.equals("pom.xml") || path.equals(MODULE_SPI_PATH) || MODULE_UI_PATHS.contains(path)
+                || THEME_STYLE_FILES.contains(path) || path.startsWith(MODULE_RESOURCE_ROOT + "orderly-modules/")
+                || path.startsWith("src/main/java/");
+    }
+
+    private ReferenceSnapshot snapshotTextFiles(Path sourceRoot) {
         if (sourceRoot == null || !Files.isDirectory(sourceRoot, LinkOption.NOFOLLOW_LINKS)) {
-            return Map.of();
+            return new ReferenceSnapshot(Map.of(), List.of());
         }
         Map<String, String> result = new LinkedHashMap<>();
+        List<String> omitted = new ArrayList<>();
         long total = 0;
         try (Stream<Path> files = Files.walk(sourceRoot)) {
             List<Path> ordered = files
@@ -1533,24 +1635,26 @@ public class CodegenService {
                     ))
                     .filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
                     .filter(path -> !Files.isSymbolicLink(path))
-                    .filter(this::isTextFile)
-                    .sorted(Comparator.comparing(path ->
-                            sourceRoot.relativize(path).toString()
-                    ))
-                    .limit(MAX_TEXT_FILES)
+                    .filter(path -> isTextFile(path)
+                            || sourceRoot.relativize(path).toString().replace('\\', '/').equals(MODULE_SPI_PATH))
+                    .sorted(Comparator.<Path, Boolean>comparing(path -> !isPrimaryReference(
+                            sourceRoot.relativize(path).toString().replace('\\', '/')))
+                            .thenComparing(path -> sourceRoot.relativize(path).toString()))
+                    .limit(MAX_TEXT_FILES * 2L)
                     .toList();
             for (Path file : ordered) {
                 long size = Files.size(file);
-                if (size > 120_000 || total + size > MAX_INPUT_BYTES) {
-                    continue;
-                }
                 String relative = sourceRoot.relativize(file)
                         .toString()
                         .replace('\\', '/');
+                if (result.size() >= MAX_TEXT_FILES || size > MAX_INPUT_BYTES || total + size > MAX_INPUT_BYTES) {
+                    omitted.add(relative);
+                    continue;
+                }
                 result.put(relative, Files.readString(file, StandardCharsets.UTF_8));
                 total += size;
             }
-            return Map.copyOf(result);
+            return new ReferenceSnapshot(Map.copyOf(result), List.copyOf(omitted));
         } catch (IOException exception) {
             throw new IllegalStateException("读取目标模块文本快照失败", exception);
         }
@@ -1705,7 +1809,7 @@ public class CodegenService {
 
         JsonNode rawCard = root.path("card");
         Map<String, Object> card = new LinkedHashMap<>();
-        if (rawCard.isObject() || !fallbackQueryId.isBlank()) {
+        if (rawCard.isObject() || (!root.has("version") && !fallbackQueryId.isBlank())) {
             card.put("title", firstText(
                     textValue(rawCard.path("title")),
                     caption
@@ -1723,6 +1827,8 @@ public class CodegenService {
                     textValue(rawCard.path("icon")),
                     icon
             ));
+            card.put("countKey", firstText(textValue(rawCard.path("countKey")), "count"));
+            card.put("unit", firstText(textValue(rawCard.path("unit")), "项"));
             card.put(
                     "queryId",
                     firstText(
@@ -1731,7 +1837,7 @@ public class CodegenService {
                     )
             );
         }
-        normalized.put("card", card.isEmpty() ? null : Map.copyOf(card));
+        if (!card.isEmpty()) normalized.put("card", Map.copyOf(card));
         normalized.put(
                 "examples",
                 root.path("examples").isArray()
@@ -2447,6 +2553,35 @@ public class CodegenService {
 
     private ApiException invalidRequest(String message) {
         return new ApiException(HttpStatus.BAD_REQUEST, "CODEGEN_INVALID_REQUEST", message);
+    }
+
+    static ApiException publicProposalFailure(ApiException exception) {
+        if (!"CODEGEN_INVALID_PROPOSAL".equals(exception.code())) return exception;
+        String detail = exception.getMessage();
+        String message;
+        if (detail.contains("重复文件路径")) {
+            message = "提案包含重复文件路径";
+        } else if (detail.contains("模块 ID")) {
+            message = "候选模块 ID 无效、冲突或与所选目标不一致";
+        } else if (detail.contains("非法文件路径") || detail.contains("未规范化的文件路径")
+                || detail.contains("路径不在允许范围") || detail.contains("只允许修改")) {
+            message = "提案包含非法路径或超出允许的修改范围";
+        } else if (detail.contains("400 KiB") || detail.contains("900 KiB") || detail.contains("大小限制")) {
+            message = "候选文件内容超过大小限制";
+        } else if (detail.contains("必需文件") || detail.contains("执行器源码") || detail.contains("缺少契约")) {
+            message = "候选缺少模块契约、入口或其他必需文件";
+        } else if (detail.startsWith("候选模块契约")) {
+            message = "候选模块契约未通过格式或内容校验";
+        } else if (detail.startsWith("候选模块 UI")) {
+            message = "候选模块 UI 清单或脚本未通过校验";
+        } else if (detail.contains("宿主侧栏") || detail.contains("CSS 变量")) {
+            message = "候选样式使用了禁止的宿主布局或未定义的变量";
+        } else if (detail.contains("文件类型")) {
+            message = "提案包含不支持的文件类型";
+        } else {
+            message = "候选提案的结构或内容未通过校验";
+        }
+        return new ApiException(exception.status(), exception.code(), message);
     }
 
     private ApiException invalidProposal(String message) {

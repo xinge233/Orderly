@@ -44,6 +44,10 @@ public class CodegenProposalRunner {
     private static final String OUTPUT_SIGNAL = "ORDERLY_CODEGEN_OUTPUT";
     private static final String HEARTBEAT_SIGNAL = "ORDERLY_CODEGEN_HEARTBEAT";
     private static final Map<String, String> STAGE_MESSAGES = Map.ofEntries(
+            Map.entry("context_budget", "必要上下文和附件超过模型输入上限，请缩小目标或减少附件"),
+            Map.entry("proposal_kind_invalid", "模型返回了无效的提案结果类型或原因"),
+            Map.entry("proposal_step_size", "单个候选文件超过 400 KiB"),
+            Map.entry("proposal_total_size", "候选文件正文总量超过 900000 字节"),
             Map.entry("attachments", "附件与目标模块上下文超过模型输入限制"),
             Map.entry("ipc_connect", "无法连接本机 AI 服务"),
             Map.entry("ipc_timeout", "等待本机 AI 服务超时"),

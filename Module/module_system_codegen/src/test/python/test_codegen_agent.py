@@ -226,3 +226,32 @@ def test_passes_host_references_to_model(monkeypatch):
         "moduleSpi": spi,
         "motionVariables": variables,
     })["moduleId"] == "module_demo"
+
+
+def test_no_candidate_requires_a_fixed_reason_and_no_file_steps():
+    agent = load_agent()
+    proposal = {"kind": "NO_CANDIDATE", "reason": "TARGET_UNCLEAR"}
+    assert agent._normalize_proposal(proposal, mode="module", target_module="") == proposal
+    for invalid in ({**proposal, "steps": []}, {**proposal, "reason": "private input"}):
+        with pytest.raises(agent.ProposalFailure):
+            agent._normalize_proposal(invalid, mode="module", target_module="")
+
+
+def test_model_budget_counts_serialized_text_and_preserves_attachments(monkeypatch):
+    agent = load_agent()
+    monkeypatch.setattr(agent, "MAX_MODEL_MESSAGE_CHARS", 240)
+    attachment = {"name": "需求.md", "content": '中文"\\内容'}
+    context = {"existingFiles": {}, "referenceAttachments": [attachment]}
+    files = {"pom.xml": "<project/>", "notes.txt": '"' * 200}
+    message = agent._fit_user_message(context, files, "module", "", ["older.md"])
+    assert len(message) <= 240
+    payload = json.loads(message)
+    assert payload["existingFiles"] == {"pom.xml": "<project/>"}
+    assert payload["referenceAttachments"] == [attachment]
+    assert payload["omittedReferenceFiles"] == ["notes.txt", "older.md"]
+    for attachments in ([], [attachment]):
+        with pytest.raises(agent.ProposalFailure, match="context_budget"):
+            agent._fit_user_message(
+                {"existingFiles": {}, "referenceAttachments": attachments},
+                {"pom.xml": "中文" * 200}, "module", "", [],
+            )

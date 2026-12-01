@@ -16,10 +16,11 @@ from urllib import error, request
 
 
 MAX_INPUT_FILES = 80
-MAX_INPUT_BYTES = 700_000
 MAX_MODEL_MESSAGE_CHARS = 200_000
 MAX_OUTPUT_STEPS = 48
 MAX_OUTPUT_BYTES = 900_000
+MAX_STEP_BYTES = 400 * 1024
+NO_CANDIDATE_REASONS = {"TARGET_UNCLEAR", "OUT_OF_SCOPE", "INSUFFICIENT_CONTEXT"}
 MODEL_STAGES = {
     "transport", "tcp_connect", "proxy_tunnel", "tls", "request_headers",
     "request_body", "response_headers", "response_body", "response_validation",
@@ -70,7 +71,7 @@ def build_proposal(payload: dict[str, Any]) -> dict[str, Any]:
     target_module = _text(payload.get("targetModuleId"))
     motion_target = _text(payload.get("motionTarget"))
     theme_id = _text(payload.get("themeId"))
-    files = _bounded_files(payload.get("files"))
+    files = _reference_files(payload.get("files"))
     catalog = payload.get("catalog")
     module_schema = payload.get("moduleSchema")
     module_spi = payload.get("moduleSpi")
@@ -93,13 +94,16 @@ def build_proposal(payload: dict[str, Any]) -> dict[str, Any]:
             "motionTarget": motion_target,
             "themeId": theme_id,
         },
-        "existingFiles": files,
+        "existingFiles": {},
         "motionVariables": motion_variables if isinstance(motion_variables, list) else [],
         "moduleCatalog": catalog if isinstance(catalog, list) else [],
         "motionScopes": motion_scopes if isinstance(motion_scopes, list) else [],
         "motionNodes": motion_nodes,
         "motionAnnotations": motion_annotations,
     }
+    proposal_schema = payload.get("proposalSchema")
+    if isinstance(proposal_schema, dict):
+        user_prompt["proposalSchema"] = proposal_schema
     if mode == "module":
         if isinstance(module_schema, dict):
             user_prompt["moduleSchema"] = module_schema
@@ -108,9 +112,9 @@ def build_proposal(payload: dict[str, Any]) -> dict[str, Any]:
     attachments = _reference_attachments(payload.get("attachments"))
     if attachments:
         user_prompt["referenceAttachments"] = attachments
-    user_content = json.dumps(user_prompt, ensure_ascii=False, separators=(",", ":"))
-    if attachments and len(user_content) > MAX_MODEL_MESSAGE_CHARS:
-        raise ProposalFailure("attachments")
+    omitted = payload.get("omittedReferenceFiles")
+    user_content = _fit_user_message(user_prompt, files, mode, target_module,
+                                    omitted if isinstance(omitted, list) else [])
     model = _text(payload.get("model"))
     reasoning_effort = _text(payload.get("reasoningEffort"))
     settings_version = payload.get("modelSettingsVersion")
@@ -293,6 +297,14 @@ def _normalize_proposal(
     mode: str,
     target_module: str,
 ) -> dict[str, Any]:
+    kind = proposal.get("kind", "CANDIDATE")
+    if kind == "NO_CANDIDATE":
+        reason = proposal.get("reason")
+        if set(proposal) != {"kind", "reason"} or not isinstance(reason, str) or reason not in NO_CANDIDATE_REASONS:
+            raise ProposalFailure("proposal_kind_invalid")
+        return {"kind": kind, "reason": reason}
+    if kind != "CANDIDATE":
+        raise ProposalFailure("proposal_kind_invalid")
     summary = _text(proposal.get("summary"))
     if not summary:
         raise ProposalFailure("proposal_summary_missing")
@@ -322,7 +334,10 @@ def _normalize_proposal(
         if path in seen:
             raise ValueError(f"文件路径重复：{path}")
         seen.add(path)
-        total += len(content.encode("utf-8"))
+        size = len(content.encode("utf-8"))
+        if size > MAX_STEP_BYTES:
+            raise ProposalFailure("proposal_step_size")
+        total += size
         normalized.append(
             {
                 "title": title[:200],
@@ -331,8 +346,9 @@ def _normalize_proposal(
             }
         )
     if total > MAX_OUTPUT_BYTES:
-        raise ValueError("提案输出过大")
+        raise ProposalFailure("proposal_total_size")
     return {
+        "kind": "CANDIDATE",
         "moduleId": module_id,
         "summary": summary[:2000],
         "steps": normalized,
@@ -359,21 +375,60 @@ def _reference_attachments(raw: Any) -> list[dict[str, str]]:
     return attachments
 
 
-def _bounded_files(raw: Any) -> dict[str, str]:
+def _reference_files(raw: Any) -> dict[str, str]:
     if not isinstance(raw, dict):
         return {}
-    files: dict[str, str] = {}
-    total = 0
-    for path, content in list(raw.items())[:MAX_INPUT_FILES]:
-        if not isinstance(path, str) or not isinstance(content, str):
-            continue
-        safe_path = _safe_relative_path(path)
-        value = content[:120_000]
-        total += len(value.encode("utf-8"))
-        if total > MAX_INPUT_BYTES:
-            break
-        files[safe_path] = value
+    files = {}
+    for path, content in raw.items():
+        if isinstance(path, str) and isinstance(content, str):
+            files[_safe_relative_path(path)] = content
     return files
+
+
+def _fit_user_message(
+    context: dict[str, Any], files: dict[str, str],
+    mode: str, target_module: str, omitted: list[str],
+) -> str:
+    """Apply the limit to the exact JSON text sent to the model."""
+    def encode() -> str:
+        return json.dumps(context, ensure_ascii=False, separators=(",", ":"))
+
+    resources = "src/main/resources/"
+    spi = resources + "META-INF/services/com.orderly.kernel.OrderlyModule"
+    essential = {"pom.xml", spi, "motion.css", "tokens.css"}
+    essential.update(resources + "orderly-ui/" + name for name in ("module.json", "module.js", "module.css"))
+    if mode == "module" and target_module:
+        essential.add(resources + f"orderly-modules/{target_module}.json")
+        for implementation in files.get(spi, "").splitlines():
+            implementation = implementation.split("#", 1)[0].strip()
+            if implementation:
+                essential.add("src/main/java/" + implementation.replace(".", "/") + ".java")
+
+    selected = context["existingFiles"]
+    host_omitted = {path for path in omitted if isinstance(path, str)}
+    if essential & host_omitted:
+        raise ProposalFailure("context_budget")
+    skipped = sorted(set(files) | host_omitted)
+    context["omittedReferenceFiles"] = skipped
+    for path in sorted(essential & files.keys()):
+        selected[path] = files[path]
+        skipped.remove(path)
+    message = encode()
+    if len(message) > MAX_MODEL_MESSAGE_CHARS:
+        raise ProposalFailure("context_budget")
+    for path in sorted(files.keys() - essential):
+        if len(selected) >= MAX_INPUT_FILES:
+            break
+        selected[path] = files[path]
+        skipped.remove(path)
+        candidate = encode()
+        if len(candidate) <= MAX_MODEL_MESSAGE_CHARS:
+            message = candidate
+        else:
+            selected.pop(path)
+            skipped.append(path)
+            skipped.sort()
+    return message
 
 
 def _motion_nodes(raw: Any) -> list[dict[str, Any]]:

@@ -151,17 +151,17 @@ export function generationProgress(task, session) {
     const producing = task?.stage === "MODEL_OUTPUT" && !session;
     const current = Math.max(0, GENERATION_STAGES.findIndex(([stage]) =>
         stage === (session ? "BUILDING" : producing ? "WAITING_FOR_MODEL" : task?.stage)));
-    const stopped = Boolean(task?.cancelled);
+    const stopped = Boolean(task?.cancelled || task?.noCandidate);
     const failed = build === "FAILED" || Boolean(task?.error);
     const ready = build === "READY";
-    const stage = stopped ? "已停止" : build === "FAILED" ? "候选构建失败" : failed ? "生成失败" : ready ? "候选就绪"
+    const stage = task?.noCandidate ? "未生成候选" : stopped ? "已停止" : build === "FAILED" ? "候选构建失败" : failed ? "生成失败" : ready ? "候选就绪"
         : build === "QUEUED" || build === "PENDING" ? "排队构建"
         : build === "BUILDING" ? "正在构建"
         : producing ? "模型正在生成" : GENERATION_STAGES[current][1];
     return {
         stage,
         message: task?.reconnecting ? "连接暂时中断，正在重连"
-            : task?.error || session?.buildMessage || "",
+            : task?.message || task?.error || session?.buildMessage || "",
         active: !failed && !ready && !stopped && Boolean(task || session),
         steps: GENERATION_STAGES.map(([, label], index) => [
             producing && index === current ? "模型正在生成" : label,
@@ -815,6 +815,10 @@ export default async function mount(root, context) {
                     if (current.status === "FAILED") {
                         task.error = current.message;
                         finishGeneration(task, task.error);
+                    } else if (current.status === "NO_CANDIDATE") {
+                        task.noCandidate = true;
+                        task.message = current.message;
+                        finishGeneration(task, current.message);
                     } else if (current.status === "CANCELLED") {
                         markGenerationCancelled(task);
                     }
@@ -1737,7 +1741,7 @@ export default async function mount(root, context) {
         const labels = {
             PREPARING: "准备生成上下文", WAITING_FOR_MODEL: "等待模型输出",
             MODEL_OUTPUT: "收到模型首段输出", VALIDATING: "校验模型提案",
-            GENERATED: "候选已创建", FAILED: "生成失败", CANCELLED: "已停止生成"
+            GENERATED: "候选已创建", NO_CANDIDATE: "未生成候选", FAILED: "生成失败", CANCELLED: "已停止生成"
         };
         const events = listOf(task?.events).map((event) => [
             labels[event.status === "RUNNING" ? event.stage : event.status], event.at

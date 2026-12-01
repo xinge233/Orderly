@@ -46,7 +46,11 @@ public class CodegenController {
             @RequestBody CodegenService.GenerateRequest request
     ) {
         requireAction(action, "generate-codegen");
-        return service.generate(request);
+        try {
+            return service.generate(request);
+        } catch (ApiException exception) {
+            throw CodegenService.publicProposalFailure(exception);
+        }
     }
 
     @PostMapping("/tasks")

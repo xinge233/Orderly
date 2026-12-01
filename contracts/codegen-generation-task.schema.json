@@ -17,7 +17,7 @@
         "properties": {
           "sequence": { "type": "integer", "minimum": 1, "maximum": 5 },
           "stage": { "enum": ["PREPARING", "WAITING_FOR_MODEL", "MODEL_OUTPUT", "VALIDATING"] },
-          "status": { "enum": ["RUNNING", "GENERATED", "FAILED", "CANCELLED"] },
+          "status": { "enum": ["RUNNING", "GENERATED", "NO_CANDIDATE", "FAILED", "CANCELLED"] },
           "at": { "type": "string", "format": "date-time" }
         }
       }
@@ -33,7 +33,7 @@
     },
     "taskId": { "type": "string", "format": "uuid" },
     "mode": { "enum": ["module", "motion"] },
-    "status": { "enum": ["RUNNING", "GENERATED", "FAILED", "CANCELLED"] },
+    "status": { "enum": ["RUNNING", "GENERATED", "NO_CANDIDATE", "FAILED", "CANCELLED"] },
     "stage": { "enum": ["PREPARING", "WAITING_FOR_MODEL", "MODEL_OUTPUT", "VALIDATING"] },
     "startedAt": { "type": "string", "format": "date-time" },
     "sessionId": { "type": "string" },
@@ -51,9 +51,13 @@
       "else": { "properties": { "sessionId": { "const": "" } } }
     },
     {
-      "if": { "properties": { "status": { "const": "FAILED" } } },
+      "if": { "properties": { "status": { "enum": ["FAILED", "NO_CANDIDATE"] } } },
       "then": { "properties": { "message": { "minLength": 1 } } },
       "else": { "properties": { "message": { "const": "" } } }
+    },
+    {
+      "if": { "properties": { "status": { "const": "NO_CANDIDATE" } } },
+      "then": { "properties": { "stage": { "const": "VALIDATING" } } }
     },
     {
       "if": { "properties": { "status": { "const": "CANCELLED" } } },

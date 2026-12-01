@@ -1,0 +1,24 @@
+{
+  "taskId": "f41a87e4-6045-48be-8057-6f90ec8c8b76",
+  "mode": "module",
+  "status": "NO_CANDIDATE",
+  "stage": "VALIDATING",
+  "startedAt": "2026-11-30T01:00:00Z",
+  "sessionId": "",
+  "message": "无法确定修改目标，请补充目标后重试。",
+  "events": [
+    {
+      "sequence": 1,
+      "stage": "PREPARING",
+      "status": "RUNNING",
+      "at": "2026-11-30T01:00:00Z"
+    },
+    {
+      "sequence": 2,
+      "stage": "VALIDATING",
+      "status": "NO_CANDIDATE",
+      "at": "2026-11-30T01:00:30Z"
+    }
+  ],
+  "modelUsage": null
+}
