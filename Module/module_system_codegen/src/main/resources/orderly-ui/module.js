@@ -13,6 +13,7 @@ function listOf(value) {
     return Array.isArray(value) ? value : [];
 }
 
+const MODULE_MIRROR_CHANNEL = "orderly-module-mirror";
 const MOTION_PREVIEW_CHANNEL = "orderly-motion-preview";
 const GENERATION_RESUME_KEY = "orderly.codegen.generation";
 let latestGeneration = null;
@@ -473,6 +474,10 @@ export default async function mount(root, context) {
         motionRollbackVersionId: ""
     };
 
+    const mirror = {
+        enabled: false, skippedSessionId: "", requested: null, loading: null, current: null, failed: null
+    };
+
     function icon(name, size = 17) {
         const holder = make("span", "module-codegen-ui-icon");
         holder.innerHTML = context.icon(name, size);
@@ -505,7 +510,7 @@ export default async function mount(root, context) {
         render();
     }
 
-    async function request(path, { method = "GET", body, action, taskId, signal } = {}) {
+    async function request(path, { method = "GET", body, action, taskId, signal, previewOwner, keepalive } = {}) {
         const response = await fetch(path, {
             method,
             cache: "no-store",
@@ -513,9 +518,11 @@ export default async function mount(root, context) {
                 Accept: "application/json",
                 ...(body === undefined ? {} : { "Content-Type": "application/json" }),
                 ...(action ? { "X-Orderly-Action": action } : {}),
-                ...(taskId ? { "X-Orderly-Task-Id": taskId } : {})
+                ...(taskId ? { "X-Orderly-Task-Id": taskId } : {}),
+                ...(previewOwner ? { "X-Orderly-Preview-Owner": previewOwner } : {})
             },
             signal,
+            keepalive,
             ...(body === undefined ? {} : { body: JSON.stringify(body) })
         });
         const bodyText = await response.text();
@@ -652,8 +659,13 @@ export default async function mount(root, context) {
         input.focus();
     }
 
-    function applySession(payload) {
+    function applySession(payload, { previewChanged = false } = {}) {
         state.session = normalizeCodegenSession(payload);
+        if (state.session?.previewStatus === "STOPPED"
+                && (previewChanged || mirror.current?.sessionId === state.session.sessionId)) {
+            invalidateModuleMirror(state.session.sessionId);
+            if (state.session.status === "APPLIED") mirror.skippedSessionId = state.session.sessionId;
+        }
         if (state.session) {
             if (state.generation?.sessionId === state.session.sessionId) {
                 state.generation.session = state.session;
@@ -801,7 +813,8 @@ export default async function mount(root, context) {
                 render();
                 return;
             }
-            const previous = [task.stage, task.session?.buildStatus, task.reconnecting, task.events?.length, task.modelUsage];
+            const previous = [task.stage, task.session?.buildStatus, task.reconnecting, task.events?.length,
+                task.modelUsage, task.previewFrame?.stage];
             try {
                 const options = { signal: AbortSignal.timeout(8000) };
                 if (!task.sessionId) {
@@ -810,6 +823,7 @@ export default async function mount(root, context) {
                     task.stage = current.stage;
                     task.events = listOf(current.events);
                     task.modelUsage = current.modelUsage;
+                    acceptModulePreviewFrames(task, current.previewFrames);
                     task.modelFinished = current.status !== "RUNNING";
                     task.startedAt = Date.parse(current.startedAt);
                     if (current.status === "FAILED") {
@@ -853,7 +867,8 @@ export default async function mount(root, context) {
             }
             if (task.finishedAt || previous[0] !== task.stage
                     || previous[1] !== task.session?.buildStatus || previous[2] !== task.reconnecting
-                    || previous[3] !== task.events?.length || previous[4]?.durationMs !== task.modelUsage?.durationMs) {
+                    || previous[3] !== task.events?.length || previous[4]?.durationMs !== task.modelUsage?.durationMs
+                    || previous[5] !== task.previewFrame?.stage) {
                 if (task.finishedAt || state.mode === task.mode) render();
             }
             const elapsed = root.querySelector("[data-generation-elapsed]");
@@ -904,6 +919,7 @@ export default async function mount(root, context) {
                     mode: kind,
                     prompt,
                     ...(kind === "module" ? {
+                        ...(mirror.enabled ? { interactivePreview: true } : {}),
                         ...(model ? { model } : {}),
                         ...(reasoningEffort ? { reasoningEffort } : {}),
                         ...(attachments.length ? { attachments, attachmentsConfirmed: true } : {}),
@@ -1009,6 +1025,12 @@ export default async function mount(root, context) {
     }
 
     async function startPreview({ restart = false } = {}) {
+        if (state.mode === "module") {
+            if (restart) closeModuleMirror();
+            showModuleMirror();
+            render();
+            return;
+        }
         if (!state.session?.sessionId || state.busy) return;
         const action = codegenPreviewAction(state.session);
         if (!restart && action.kind !== "start") return;
@@ -1046,7 +1068,7 @@ export default async function mount(root, context) {
             applySession(await request(
                 `/api/codegen/sessions/${encodeURIComponent(state.session.sessionId)}/rebuild`,
                 { method: "POST", action: "rebuild-codegen" }
-            ));
+            ), { previewChanged: true });
             pollSession(state.session.sessionId);
         } catch (error) {
             state.busy = false;
@@ -1068,7 +1090,7 @@ export default async function mount(root, context) {
             applySession(await request(
                 `/api/codegen/sessions/${encodeURIComponent(state.session.sessionId)}/apply`,
                 { method: "POST", action: "apply-codegen-version" }
-            ));
+            ), { previewChanged: true });
             state.status = "版本已应用；当前程序继续运行旧版本，下次启动使用新版本。";
         } catch (error) {
             notify(error.message, { error: true });
@@ -1092,7 +1114,7 @@ export default async function mount(root, context) {
                 `/api/codegen/sessions/${encodeURIComponent(state.session.sessionId)}`
                     + `/steps/${encodeURIComponent(step.stepId)}/rollback`,
                 { method: "POST", action: "rollback-codegen-step" }
-            ));
+            ), { previewChanged: true });
             state.status = "步骤已连带回滚。";
             if (["QUEUED", "BUILDING"].includes(state.session?.buildStatus)) {
                 pollSession(state.session.sessionId);
@@ -1205,6 +1227,7 @@ export default async function mount(root, context) {
             tab.disabled = state.busy && (!state.generation || Boolean(state.generation.finishedAt));
             tab.addEventListener("click", () => {
                 if (state.mode === mode) return;
+                if (state.mode === "module") closeModuleMirror();
                 state.mode = mode;
                 ++state.sessionRequestId;
                 state.sessionLoading = false;
@@ -1260,6 +1283,10 @@ export default async function mount(root, context) {
             );
             item.append(iconNode, copy);
             item.addEventListener("click", () => {
+                if (mirror.enabled) {
+                    closeModuleMirror();
+                    showModuleMirror();
+                }
                 if (state.generation?.mode === "module") latestGeneration = state.generation = null;
                 state.moduleTarget = id;
                 state.interfaceSearch = "";
@@ -1393,43 +1420,197 @@ export default async function mount(root, context) {
         return panel;
     }
 
-    function buildModulePreview() {
-        const module = selectedModule();
-        const action = codegenPreviewAction(state.session);
-        const preview = make(
-            action.kind === "open" ? "a" : "button",
-            "module-codegen-ui-thumb"
-        );
-        if (action.kind === "open") {
-            preview.href = action.url;
-            preview.target = "_blank";
-            preview.rel = "noopener noreferrer";
-        } else {
-            preview.type = "button";
-            preview.disabled = state.busy || action.kind !== "start";
-            preview.addEventListener("click", () => startPreview());
-        }
-        preview.setAttribute("aria-label", "打开独立模块候选预览");
-        const mock = make("span", "module-codegen-ui-thumb-app");
-        const rail = make("span", "module-codegen-ui-thumb-rail");
-        rail.append(make("span"), make("span"), make("span"), make("span"));
-        const main = make("span", "module-codegen-ui-thumb-main");
-        main.append(
-            make("span", "module-codegen-ui-thumb-title"),
-            make("span", "module-codegen-ui-thumb-grid")
-        );
-        mock.append(rail, main);
-        preview.append(
-            mock,
-            make("span", "module-codegen-ui-thumb-caption",
-                action.kind === "open"
-                    ? `${state.session.moduleId} · 点击打开镜像预览`
-                    : action.kind === "start"
-                        ? `${state.session.moduleId} · 点击启动镜像预览`
-                        : module ? `${module.title} · 生成后可预览` : "新建模块预览")
-        );
-        return preview;
+    function mirrorEndpoint(entry, close = false) {
+        return `/api/codegen/sessions/${encodeURIComponent(entry.sessionId)}/preview/inline${close ? "/close" : ""}`;
     }
+
+    function releaseMirror(entry) {
+        if (!entry) return;
+        clearTimeout(entry.timer);
+        void request(mirrorEndpoint(entry, true), {
+            method: "POST", action: "close-inline-codegen-preview",
+            previewOwner: entry.owner, keepalive: true
+        }).catch(() => {});
+    }
+
+    function invalidateModuleMirror(sessionId) {
+        for (const key of ["requested", "loading", "current"]) {
+            if (mirror[key]?.sessionId !== sessionId) continue;
+            releaseMirror(mirror[key]);
+            mirror[key] = null;
+        }
+    }
+
+    function showModuleMirror() {
+        if (mirror.enabled) return;
+        mirror.enabled = true;
+    }
+
+    function closeModuleMirror() {
+        if (mirror.current?.sessionId === state.session?.sessionId && state.session) {
+            state.session = { ...state.session, previewStatus: "STOPPED", previewUrl: "" };
+            if (state.generation?.sessionId === state.session.sessionId) state.generation.session = state.session;
+        }
+        for (const entry of [mirror.requested, mirror.loading, mirror.current]) releaseMirror(entry);
+        Object.assign(mirror, {
+            enabled: false, skippedSessionId: "", requested: null, loading: null, current: null, failed: null
+        });
+    }
+
+    function mirrorUrl(payload) {
+        if (!/^module_[a-z0-9_]+$/.test(payload.moduleId) || !payload.previewUrl) {
+            throw new Error("宿主未返回可用镜像地址。");
+        }
+        const url = new URL(payload.previewUrl);
+        if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port
+                || url.username || url.password || url.origin === globalThis.location.origin) {
+            throw new Error("宿主未返回独立的本地镜像地址。");
+        }
+        url.searchParams.set("moduleMirror", "1");
+        url.searchParams.set("motionPreviewModule", payload.moduleId);
+        url.searchParams.set("motionPreviewSession", payload.sessionId);
+        return url;
+    }
+
+    function ensureModuleMirror() {
+        const session = state.session;
+        if (!mirror.enabled || state.mode !== "module" || session?.mode !== "module"
+                || session.buildStatus !== "READY" || session.status === "ROLLED_BACK"
+                || mirror.skippedSessionId === session.sessionId
+                || mirror.requested || mirror.loading || mirror.current?.sessionId === session.sessionId
+                || mirror.failed?.sessionId === session.sessionId) return;
+        const entry = { sessionId: session.sessionId, owner: globalThis.crypto.randomUUID() };
+        mirror.requested = entry;
+        mirror.failed = null;
+        // Start on a separate microtask after the panel has been rendered.
+        queueMicrotask(async () => {
+            if (mirror.requested !== entry || !root.isConnected) return;
+            render();
+            try {
+                const payload = await request(mirrorEndpoint(entry), {
+                    method: "POST", action: "open-inline-codegen-preview", previewOwner: entry.owner
+                });
+                if (mirror.requested !== entry || !root.isConnected) {
+                    releaseMirror(entry);
+                    return;
+                }
+                entry.url = mirrorUrl(payload);
+                entry.moduleId = payload.moduleId;
+                entry.session = normalizeCodegenSession(payload);
+                mirror.loading = entry;
+                entry.timer = setTimeout(() => failModuleMirror(entry, "镜像页面未在时限内就绪。"), 12000);
+            } catch (error) {
+                if (mirror.requested === entry) failModuleMirror(entry, error.message);
+            } finally {
+                if (mirror.requested === entry) {
+                    mirror.requested = null;
+                    if (root.isConnected) render();
+                }
+            }
+        });
+    }
+
+    function failModuleMirror(entry, message) {
+        if (mirror.loading === entry) mirror.loading = null;
+        mirror.failed = { sessionId: entry.sessionId, message };
+        releaseMirror(entry);
+        if (root.isConnected) render();
+    }
+
+    function onModuleMirrorMessage(event) {
+        const entry = mirror.loading;
+        const payload = event.data;
+        if (!entry || event.source !== entry.frame?.contentWindow || event.origin !== entry.url.origin
+                || payload?.channel !== MODULE_MIRROR_CHANNEL || payload.sessionId !== entry.sessionId
+                || payload.moduleId !== entry.moduleId) return;
+        if (payload.type === "unavailable") {
+            failModuleMirror(entry, "候选镜像没有可显示的模块页面。");
+        } else if (payload.type === "ready") {
+            clearTimeout(entry.timer);
+            releaseMirror(mirror.current);
+            mirror.current = entry;
+            mirror.loading = null;
+            if (state.session?.sessionId === entry.sessionId) {
+                state.session = { ...state.session, previewStatus: entry.session.previewStatus,
+                    previewUrl: entry.session.previewUrl };
+                if (state.generation?.sessionId === entry.sessionId) state.generation.session = state.session;
+            }
+            if (root.isConnected) render();
+        }
+    }
+
+    function acceptModulePreviewFrames(task, input) {
+        if (task.mode !== "module") return;
+        const [layout, style] = listOf(input);
+        if (!layout || task.previewFrame?.stage === "STYLE") return;
+        if (!task.previewFrame) {
+            task.previewFrame = layout;
+            task.previewLayoutAt = Date.now();
+        }
+        if (!style || task.previewStyleTimer) return;
+        const delay = Math.max(0, 500 - (Date.now() - task.previewLayoutAt));
+        if (!delay) {
+            task.previewFrame = style;
+            return;
+        }
+        task.previewStyleTimer = setTimeout(() => {
+            task.previewStyleTimer = null;
+            task.previewFrame = style;
+            if (root.isConnected && state.generation === task && state.mode === "module") render();
+        }, delay);
+    }
+
+    function modulePreviewDraft() {
+        const task = state.generation?.mode === "module" ? state.generation : null;
+        const frame = task?.previewFrame;
+        return frame && (!task.sessionId || mirror.current?.sessionId !== task.sessionId) ? frame : null;
+    }
+
+    function buildModuleStagePreview(frame) {
+        const layout = frame.layout;
+        const stage = make("article", "module-codegen-ui-stage-preview");
+        stage.dataset.palette = frame.style?.palette ?? "neutral";
+        stage.dataset.density = frame.style?.density ?? "comfortable";
+        stage.dataset.layout = layout.layout;
+        stage.append(make("h3", "", layout.title));
+        const sections = make("div", "module-codegen-ui-stage-sections");
+        for (const section of layout.sections) {
+            const card = make("section", "module-codegen-ui-stage-card");
+            card.dataset.kind = section.kind;
+            card.append(make("h4", "", section.title));
+            const items = make("ul", "");
+            for (const item of section.items) items.append(make("li", "", item));
+            card.append(items);
+            sections.append(card);
+        }
+        stage.append(sections);
+        return stage;
+    }
+
+    function syncModuleMirrorFrames() {
+        const frames = root.querySelector(".module-codegen-ui-mirror-frames");
+        if (!frames) return;
+        const showingDraft = Boolean(modulePreviewDraft());
+        for (const frame of [...frames.children]) {
+            if (frame !== mirror.current?.frame && frame !== mirror.loading?.frame) frame.remove();
+        }
+        for (const entry of [mirror.current, mirror.loading]) {
+            if (!entry) continue;
+            if (!entry.frame) {
+                const frame = make("iframe", "module-codegen-ui-module-mirror");
+                frame.title = "模块候选镜像";
+                frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
+                frame.referrerPolicy = "no-referrer";
+                frame.src = entry.url.href;
+                entry.frame = frame;
+                frames.append(frame);
+            }
+            entry.frame.hidden = entry !== mirror.current || showingDraft;
+        }
+        frames.hidden = !mirror.current || showingDraft;
+        // Loading frames remain connected in a hidden container so the candidate can signal readiness.
+    }
+
 
     function buildRevisionPanel() {
         const panel = make("section", "module-codegen-ui-revision-panel");
@@ -1556,25 +1737,56 @@ export default async function mount(root, context) {
     }
 
     function buildModulePreviewPanel() {
-        const module = selectedModule();
-        const action = codegenPreviewAction(state.session);
         const panel = make("section", "module-codegen-ui-preview-panel");
         const head = make("header", "module-codegen-ui-panel-head");
-        head.append(
-            make("strong", "", "预览"),
-            make(
-                "span",
-                "",
-                action.kind === "open"
-                    ? `${state.session.moduleId} · 镜像已就绪`
-                    : action.kind === "start"
-                        ? `${state.session.moduleId} · 候选已构建`
-                        : module ? "生成后可打开候选镜像" : "新建模块预览"
-            )
-        );
+        const toggle = make("button", "module-codegen-ui-button is-small",
+            mirror.enabled ? "关闭镜像" : "开启镜像");
+        toggle.type = "button";
+        toggle.setAttribute("aria-pressed", String(mirror.enabled));
+        toggle.addEventListener("click", () => {
+            if (mirror.enabled) closeModuleMirror();
+            else showModuleMirror();
+            render();
+        });
+        head.append(make("strong", "", "预览"), toggle);
         const body = make("div", "module-codegen-ui-preview-panel-body");
-        body.append(buildModulePreview());
-        panel.append(head, body);
+        const draft = make("div", "module-codegen-ui-mirror-draft");
+        const frames = make("div", "module-codegen-ui-mirror-frames");
+        const status = make("div", "module-codegen-ui-mirror-status");
+        const message = make("p", "module-codegen-ui-empty");
+        message.setAttribute("role", "status");
+        const frame = mirror.enabled ? modulePreviewDraft() : null;
+        const task = state.generation?.mode === "module" ? state.generation : null;
+        if (frame) draft.append(buildModuleStagePreview(frame));
+        draft.hidden = !frame;
+        message.textContent = !mirror.enabled ? "开启后将在这里显示模块预览。"
+            : mirror.failed ? mirror.failed.message
+                : mirror.requested || mirror.loading ? "正在加载候选镜像…"
+                    : task?.session && ["PENDING", "QUEUED", "BUILDING"].includes(task.session.buildStatus)
+                        ? "候选构建中"
+                        : frame ? (frame.stage === "STYLE" ? "样式预览" : "布局预览")
+                            : task && !task.finishedAt ? "正在生成，等待阶段预览"
+                                : mirror.current ? "候选镜像" : "预览已开启，等待生成";
+        if (mirror.enabled && (task?.error || task?.session?.buildStatus === "FAILED" || task?.noCandidate)) {
+            message.textContent = task.error || task.session?.buildMessage || task.message || "未生成新候选。";
+            if (frame) message.textContent += " · 最后可用的阶段预览";
+        }
+        if (mirror.enabled && mirror.current && !frame
+                && mirror.current.sessionId !== state.session?.sessionId) {
+            message.textContent += " · 上一版镜像";
+        }
+        status.append(message);
+        if (mirror.failed) {
+            const retry = make("button", "module-codegen-ui-button is-small", "重试镜像");
+            retry.type = "button";
+            retry.addEventListener("click", () => {
+                mirror.failed = null;
+                render();
+            });
+            status.append(retry);
+        }
+        body.append(draft, frames);
+        panel.append(head, body, status);
         return panel;
     }
 
@@ -3245,7 +3457,30 @@ export default async function mount(root, context) {
             status.setAttribute("role", "status");
             shell.append(status);
         }
-        root.replaceChildren(shell);
+        const previous = root.querySelector(".is-module-workspace-shell");
+        if (state.mode === "module" && previous) {
+            const [previousHeader, previousWorkspace, previousStatus] = previous.children;
+            const [nextHeader, nextWorkspace, nextStatus] = shell.children;
+            previousHeader.replaceWith(nextHeader);
+            // Keep the iframe container connected across re-renders.
+            for (const [index, next] of [...nextWorkspace.children].entries()) {
+                const old = previousWorkspace.children[index];
+                if (next.classList.contains("module-codegen-ui-preview-panel")) {
+                    const [head, body, status] = next.children;
+                    old.children[0].replaceWith(head);
+                    old.children[1].children[0].replaceWith(body.children[0]);
+                    old.children[2].replaceWith(status);
+                } else {
+                    old.replaceWith(next);
+                }
+            }
+            previousStatus?.remove();
+            if (nextStatus) previous.append(nextStatus);
+        } else {
+            root.replaceChildren(shell);
+        }
+        syncModuleMirrorFrames();
+        ensureModuleMirror();
     }
 
     root.addEventListener("pointerdown", (event) => {
@@ -3273,6 +3508,16 @@ export default async function mount(root, context) {
             render();
         }
     });
+    globalThis.addEventListener("message", onModuleMirrorMessage);
+    globalThis.addEventListener("pagehide", closeModuleMirror);
+    const mirrorLifecycle = new MutationObserver(() => {
+        if (root.isConnected) return;
+        mirrorLifecycle.disconnect();
+        globalThis.removeEventListener("message", onModuleMirrorMessage);
+        globalThis.removeEventListener("pagehide", closeModuleMirror);
+        closeModuleMirror();
+    });
+    mirrorLifecycle.observe(document, { childList: true, subtree: true });
     if (state.generation?.session) applySession(state.generation.session);
     render();
     refreshModelState();

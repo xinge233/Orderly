@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sys
@@ -28,6 +29,140 @@ MODEL_STAGES = {
 }
 MAX_IPC_EVENT_BYTES = 12 * 1024 * 1024
 PROMPTS_ROOT = Path(__file__).resolve().parent / "prompts"
+
+
+PREVIEW_PREFIX = "ORDERLY_CODEGEN_PREVIEW="
+MAX_PREVIEW_LINE_BYTES = 16_384
+MAX_PREVIEW_FIELD_CHARS = 65_536
+JSON_WHITESPACE = " \t\r\n"
+
+
+def _preview_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate preview key")
+    return result
+
+
+def _preview_text(value: Any, limit: int) -> bool:
+    return isinstance(value, str) and len(value) <= limit
+
+
+def _valid_preview_layout(value: dict[str, Any]) -> bool:
+    if (set(value) != {"title", "layout", "sections"}
+            or not _preview_text(value["title"], 80)
+            or value["layout"] not in ("dashboard", "list", "form")):
+        return False
+    sections = value["sections"]
+    if not isinstance(sections, list) or len(sections) > 6:
+        return False
+    for section in sections:
+        if (not isinstance(section, dict) or set(section) != {"title", "kind", "items"}
+                or not _preview_text(section["title"], 80)
+                or section["kind"] not in ("metric", "list", "form", "text")):
+            return False
+        items = section["items"]
+        if not isinstance(items, list) or len(items) > 6 or not all(_preview_text(item, 100) for item in items):
+            return False
+    return True
+
+
+def _signal_preview(frame: dict[str, Any]) -> bool:
+    try:
+        payload = json.dumps(frame, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    line = PREVIEW_PREFIX + base64.b64encode(payload).decode("ascii")
+    if len(line) + 2 > MAX_PREVIEW_LINE_BYTES:  # Includes the possible CRLF on Windows.
+        return False
+    print(line, file=sys.stderr, flush=True)
+    return True
+
+
+class _PreviewStream:
+    """Read only the ordered leading fields of a bare JSON object."""
+
+    def __init__(self) -> None:
+        self._separator = "{"
+        self._key: list[str] = []
+        self._value: list[str] = []
+        self._reading_value = False
+        self._depth = 0
+        self._quoted = False
+        self._escaped = False
+        self._layout: dict[str, Any] | None = None
+        self._done = False
+
+    def feed(self, content: str) -> None:
+        for char in content:
+            if self._done:
+                break
+            try:
+                self._consume(char)
+            except (ValueError, RecursionError):
+                self._done = True
+
+    def _consume(self, char: str) -> None:
+        if self._separator:
+            if char in JSON_WHITESPACE:
+                return
+            if char != self._separator:
+                raise ValueError("unexpected preview separator")
+            self._separator = ""
+        elif not self._reading_value:
+            if not self._key and char in JSON_WHITESPACE:
+                return
+            if char != ":":
+                if len(self._key) >= 128:
+                    raise ValueError("preview key too long")
+                self._key.append(char)
+                return
+            expected = "previewStyle" if self._layout is not None else "previewLayout"
+            if json.loads("".join(self._key)) != expected:
+                raise ValueError("unexpected preview key")
+            self._key.clear()
+            self._reading_value = True
+        else:
+            if not self._value:
+                if char in JSON_WHITESPACE:
+                    return
+                if char != "{":
+                    raise ValueError("preview value must be an object")
+            self._value.append(char)
+            if len(self._value) > MAX_PREVIEW_FIELD_CHARS:
+                raise ValueError("preview field too long")
+            if self._quoted:
+                if self._escaped:
+                    self._escaped = False
+                elif char == "\\":
+                    self._escaped = True
+                elif char == '"':
+                    self._quoted = False
+            elif char == '"':
+                self._quoted = True
+            elif char == "{":
+                self._depth += 1
+            elif char == "}":
+                self._depth -= 1
+                if self._depth == 0:
+                    self._finish_field()
+
+    def _finish_field(self) -> None:
+        value = json.loads("".join(self._value), object_pairs_hook=_preview_object)
+        self._value.clear()
+        if self._layout is None:
+            if not _valid_preview_layout(value) or not _signal_preview({"stage": "LAYOUT", "layout": value}):
+                self._done = True
+                return
+            self._layout = value
+            self._reading_value = False
+            self._separator = ","
+        else:
+            if (set(value) == {"palette", "density"}
+                    and value["palette"] in ("neutral", "blue", "green", "amber")
+                    and value["density"] in ("compact", "comfortable")):
+                _signal_preview({"stage": "STYLE", "layout": self._layout, "style": value})
+            self._done = True
 
 
 class ModelRequestFailure(RuntimeError):
@@ -68,6 +203,7 @@ def build_proposal(payload: dict[str, Any]) -> dict[str, Any]:
     if len(prompt) > 8_000:
         raise ValueError("prompt 过大")
 
+    interactive_preview = mode == "module" and payload.get("interactivePreview") is True
     target_module = _text(payload.get("targetModuleId"))
     motion_target = _text(payload.get("motionTarget"))
     theme_id = _text(payload.get("themeId"))
@@ -89,6 +225,7 @@ def build_proposal(payload: dict[str, Any]) -> dict[str, Any]:
     user_prompt = {
         "request": {
             "mode": mode,
+            **({"interactivePreview": True} if interactive_preview else {}),
             "prompt": prompt,
             "targetModuleId": target_module,
             "motionTarget": motion_target,
@@ -121,6 +258,7 @@ def build_proposal(payload: dict[str, Any]) -> dict[str, Any]:
     completion = _complete(
         system_prompt=system_prompt,
         user_content=user_content,
+        **({"interactive_preview": True} if interactive_preview else {}),
         **({"model": model} if model else {}),
         **({"settings_version": settings_version} if type(settings_version) is int else {}),
         **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
@@ -174,7 +312,7 @@ def _prompt(name: str) -> str:
 
 def _complete(
     *, system_prompt: str, user_content: str, model: str = "", reasoning_effort: str = "",
-    settings_version: int | None = None,
+    settings_version: int | None = None, interactive_preview: bool = False,
 ) -> str:
     base_url = _text(os.environ.get("ORDERLY_AI_SERVICE_URL"))
     token = _text(os.environ.get("ORDERLY_AI_IPC_TOKEN"))
@@ -188,6 +326,7 @@ def _complete(
             "messages": [{"role": "user", "content": user_content}],
             "timeoutSeconds": 90,
             "includeUsage": True,
+            **({"includeContentDeltas": True} if interactive_preview else {}),
             **({"model": model} if model else {}),
             **({"reasoningEffort": reasoning_effort} if reasoning_effort else {}),
             **({"settingsVersion": settings_version} if settings_version is not None else {}),
@@ -208,7 +347,7 @@ def _complete(
     )
     try:
         with request.urlopen(req, timeout=15) as response:
-            return _read_completion(response)
+            return _read_completion(response, preview=_PreviewStream() if interactive_preview else None)
     except error.HTTPError as exc:
         stage = {
             400: "ipc_validation",
@@ -232,7 +371,7 @@ def _complete(
         raise ModelRequestFailure(stage) from exc
 
 
-def _read_completion(response) -> str:
+def _read_completion(response, *, preview: _PreviewStream | None = None) -> str:
     while line := response.readline(MAX_IPC_EVENT_BYTES + 1):
         if len(line) > MAX_IPC_EVENT_BYTES or not line.endswith(b"\n"):
             break
@@ -247,6 +386,11 @@ def _read_completion(response) -> str:
             print("ORDERLY_CODEGEN_OUTPUT", file=sys.stderr, flush=True)
         elif event_type == "heartbeat":
             print("ORDERLY_CODEGEN_HEARTBEAT", file=sys.stderr, flush=True)
+        elif event_type == "content_delta" and preview is not None:
+            content = event.get("content")
+            if not isinstance(content, str):
+                break
+            preview.feed(content)
         elif event_type == "result":
             content = event.get("content")
             if isinstance(content, str) and content.strip():

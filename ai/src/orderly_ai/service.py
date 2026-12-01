@@ -13,7 +13,7 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Protocol, Sequence
@@ -76,6 +76,7 @@ class Provider(Protocol):
         self, config: ProviderConfig, system_prompt: str, messages: Sequence[dict[str, str]],
         idle_seconds: float, on_output: Callable[[], None], diagnostics: ModelDiagnostics | None,
         *, reasoning_effort: str | None = None, metrics: ModelStreamMetrics | None = None,
+        on_content_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> str: ...
 
 
@@ -192,6 +193,7 @@ class AIService:
     async def complete_model_stream(
         self, request: ModelStreamRequest, diagnostic_id: str | None, on_output: Callable[[], None],
         *, metrics: ModelStreamMetrics | None = None,
+        on_content_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> str:
         config = self.settings.require_configured()
         diagnostics = self._model_diagnostics(diagnostic_id)
@@ -206,6 +208,8 @@ class AIService:
                 options["reasoning_effort"] = effort
         if metrics is not None:
             options["metrics"] = metrics
+        if request.include_content_deltas and on_content_delta is not None:
+            options["on_content_delta"] = on_content_delta
         try:
             content = await self.provider.complete_stream(
                 config, request.system_prompt,

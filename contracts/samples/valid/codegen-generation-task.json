@@ -20,5 +20,43 @@
       "at": "2026-11-30T01:00:30Z"
     }
   ],
-  "modelUsage": null
+  "modelUsage": null,
+  "previewFrames": [
+    {
+      "stage": "LAYOUT",
+      "layout": {
+        "title": "专注计时",
+        "layout": "dashboard",
+        "sections": [
+          {
+            "title": "今日专注",
+            "kind": "metric",
+            "items": [
+              "25 分钟"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "stage": "STYLE",
+      "layout": {
+        "title": "专注计时",
+        "layout": "dashboard",
+        "sections": [
+          {
+            "title": "今日专注",
+            "kind": "metric",
+            "items": [
+              "25 分钟"
+            ]
+          }
+        ]
+      },
+      "style": {
+        "palette": "blue",
+        "density": "compact"
+      }
+    }
+  ]
 }

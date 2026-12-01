@@ -427,10 +427,12 @@ const MOTION_PREVIEW_CHANNEL = "orderly-motion-preview";
 
 function motionPreviewRequest() {
     const parameters = new URLSearchParams(globalThis.location?.search ?? "");
-    if (parameters.get("motionEditor") !== "1") return null;
+    const inline = parameters.get("moduleMirror") === "1";
+    if (!inline && parameters.get("motionEditor") !== "1") return null;
     return {
         moduleId: parameters.get("motionPreviewModule") ?? "",
-        sessionId: parameters.get("motionPreviewSession") ?? ""
+        sessionId: parameters.get("motionPreviewSession") ?? "",
+        inline
     };
 }
 
@@ -757,12 +759,23 @@ async function bootstrap() {
         const previewModule = state.modules.find(
             (module) => module.moduleId === previewRequest.moduleId
         );
-        if (previewModule && state.moduleUi[previewModule.moduleId]) {
+        const hasModule = Boolean(previewModule && state.moduleUi[previewModule.moduleId]);
+        if (hasModule) {
             await navigate(moduleNavigationItem(previewModule).id);
         } else {
             await navigate("overview");
         }
-        startMotionPreviewBridge(previewRequest);
+        if (previewRequest.inline) {
+            const mounted = hasModule && document.querySelector(
+                `[data-module-view="${CSS.escape(previewRequest.moduleId)}"] > [data-module-mounted]`
+            );
+            globalThis.parent?.postMessage({
+                channel: "orderly-module-mirror", type: mounted ? "ready" : "unavailable",
+                sessionId: previewRequest.sessionId, moduleId: previewRequest.moduleId
+            }, "*");
+        } else {
+            startMotionPreviewBridge(previewRequest);
+        }
     } else {
         void navigate("overview");
     }
@@ -2990,6 +3003,7 @@ async function mountModule(module, isCurrent = () => true) {
             settings: moduleSettings(module.moduleId),
             systemAdmin: systemAdminApi
         }));
+        root.dataset.moduleMounted = "";
     } catch (error) {
         renderModuleFailure(module, root, error);
         if (isCurrent()) {

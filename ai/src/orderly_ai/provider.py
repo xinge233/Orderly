@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any, Sequence
 
 import httpx
@@ -96,6 +96,7 @@ class OpenAICompatibleProvider:
         self, config: ProviderConfig, system_prompt: str, messages: Sequence[dict[str, str]],
         idle_seconds: float, on_output: Callable[[], None], diagnostics: ModelDiagnostics | None,
         *, reasoning_effort: str | None = None, metrics: ModelStreamMetrics | None = None,
+        on_content_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> str:
         """Read until completion while enforcing first-output and output-idle deadlines."""
         payload, headers = self._completion_request(config, system_prompt, messages, stream=True)
@@ -133,6 +134,8 @@ class OpenAICompatibleProvider:
                                 httpx.Response(200, content=bytes(parts)), diagnostics, metrics,
                             )
                             on_output()
+                            if on_content_delta is not None:
+                                await on_content_delta(finished)
                         else:
                             output = bytearray()
                             finished_reason = None
@@ -148,6 +151,8 @@ class OpenAICompatibleProvider:
                                 output.extend(content.encode("utf-8"))
                                 if len(output) > MAX_COMPLETION_BYTES:
                                     raise ProviderError("模型输出超过大小限制。")
+                                if content and on_content_delta is not None:
+                                    await on_content_delta(content)
                                 if reason is not None and finished_reason is None:
                                     finished_reason = reason
                             if finished_reason is not None and finished_reason != "stop":

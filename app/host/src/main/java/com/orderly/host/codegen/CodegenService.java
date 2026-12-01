@@ -74,6 +74,7 @@ public class CodegenService {
     private static final int SCHEMA_VERSION = 1;
     private static final int MAX_GENERATION_TASKS = 32;
     private static final int MAX_REFERENCE_BYTES = 64 * 1024;
+    private static final String PREVIEW_FRAME_SCHEMA = "contracts/codegen-generation-task.schema.json";
     private static final String PROPOSAL_SCHEMA = "contracts/codegen-proposal-result.schema.json";
     private static final String MODULE_SCHEMA = "contracts/module.schema.json";
     private static final String FRAMEWORK_TOKENS = "static/styles/tokens.css";
@@ -132,6 +133,8 @@ public class CodegenService {
     private final Path ledgerFile;
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private final Map<String, Object> sessionLocks = new ConcurrentHashMap<>();
+    private final Map<String, Set<UUID>> inlinePreviewOwners = new ConcurrentHashMap<>();
+    private final Set<String> standalonePreviews = ConcurrentHashMap.newKeySet();
     private final Map<String, GenerationTask> generationTasks = new LinkedHashMap<>();
 
     public CodegenService(
@@ -201,7 +204,7 @@ public class CodegenService {
     /** Start one generation request and automatically build runnable candidates. */
     public SessionView generate(GenerateRequest request) {
         validateRequest(request);
-        return generate(request, stage -> {}, usage -> {}, UUID.randomUUID().toString());
+        return generate(request, stage -> {}, usage -> {}, frame -> {}, UUID.randomUUID().toString());
     }
 
     public GenerationTaskView startGeneration(UUID id, GenerateRequest request) {
@@ -223,7 +226,7 @@ public class CodegenService {
             String started = Instant.now().toString();
             var first = new ProgressEvent(1, GenerationStage.PREPARING, GenerationStatus.RUNNING, started);
             var task = new GenerationTaskView(taskId, request.mode().trim(), GenerationStatus.RUNNING,
-                    GenerationStage.PREPARING, started, "", "", List.of(first), null);
+                    GenerationStage.PREPARING, started, "", "", List.of(first), null, List.of());
             String diagnosticId = UUID.randomUUID().toString();
             var worker = new FutureTask<Void>(() -> runGeneration(taskId, request, diagnosticId), null);
             generationTasks.put(taskId, new GenerationTask(requestHash, task, worker, diagnosticId));
@@ -282,7 +285,8 @@ public class CodegenService {
     private void runGeneration(String taskId, GenerateRequest request, String diagnosticId) {
         try {
             SessionView session = generate(request, stage -> advanceGeneration(taskId, stage),
-                    usage -> recordModelUsage(taskId, usage), diagnosticId);
+                    usage -> recordModelUsage(taskId, usage),
+                    frame -> recordPreviewFrame(taskId, frame), diagnosticId);
             updateGenerationTask(taskId, GenerationStatus.GENERATED, null, session.sessionId(), "");
             LOGGER.info("codegen_task diagnosticId={} outcome=candidate_created sessionId={}",
                     diagnosticId, session.sessionId());
@@ -359,7 +363,8 @@ public class CodegenService {
             var events = new ArrayList<>(previous.events());
             events.add(new ProgressEvent(events.size() + 1, current, status, Instant.now().toString()));
             var view = new GenerationTaskView(taskId, previous.mode(), status,
-                    current, previous.startedAt(), sessionId, message, List.copyOf(events), previous.modelUsage());
+                    current, previous.startedAt(), sessionId, message, List.copyOf(events), previous.modelUsage(),
+                    previous.previewFrames());
             generationTasks.put(taskId, new GenerationTask(task.requestHash(), view, task.worker(), task.diagnosticId()));
         }
     }
@@ -370,7 +375,24 @@ public class CodegenService {
             if (task == null || task.view().status() != GenerationStatus.RUNNING) return;
             GenerationTaskView old = task.view();
             var view = new GenerationTaskView(old.taskId(), old.mode(), old.status(), old.stage(),
-                    old.startedAt(), old.sessionId(), old.message(), old.events(), usage);
+                    old.startedAt(), old.sessionId(), old.message(), old.events(), usage, old.previewFrames());
+            generationTasks.put(taskId, new GenerationTask(task.requestHash(), view, task.worker(), task.diagnosticId()));
+        }
+    }
+
+    private void recordPreviewFrame(String taskId, JsonNode frame) {
+        synchronized (generationTasks) {
+            GenerationTask task = generationTasks.get(taskId);
+            if (task == null || task.view().status() != GenerationStatus.RUNNING) return;
+            GenerationTaskView old = task.view();
+            JsonNode previous = old.previewFrames().isEmpty() ? null : old.previewFrames().getLast();
+            String stage = frame.path("stage").asText();
+            if (previous == null ? !"LAYOUT".equals(stage)
+                    : !"LAYOUT".equals(previous.path("stage").asText()) || !"STYLE".equals(stage)
+                    || !previous.path("layout").equals(frame.path("layout"))) return;
+            List<JsonNode> frames = previous == null ? List.of(frame) : List.of(previous, frame);
+            var view = new GenerationTaskView(old.taskId(), old.mode(), old.status(), old.stage(),
+                    old.startedAt(), old.sessionId(), old.message(), old.events(), old.modelUsage(), frames);
             generationTasks.put(taskId, new GenerationTask(task.requestHash(), view, task.worker(), task.diagnosticId()));
         }
     }
@@ -384,14 +406,15 @@ public class CodegenService {
     public record GenerationTaskView(
             String taskId, String mode, GenerationStatus status, GenerationStage stage,
             String startedAt, String sessionId, String message,
-            List<ProgressEvent> events, CodegenProposalRunner.ModelUsage modelUsage
+            List<ProgressEvent> events, CodegenProposalRunner.ModelUsage modelUsage, List<JsonNode> previewFrames
     ) {}
 
     private record GenerationTask(String requestHash, GenerationTaskView view,
                                   FutureTask<Void> worker, String diagnosticId) {}
 
     private SessionView generate(GenerateRequest request, Consumer<GenerationStage> progress,
-                                 Consumer<CodegenProposalRunner.ModelUsage> usage, String diagnosticId) {
+                                 Consumer<CodegenProposalRunner.ModelUsage> usage,
+                                 Consumer<JsonNode> preview, String diagnosticId) {
         String mode = request.mode().trim();
         String target = trim(request.targetModuleId());
         String themeId = trim(request.themeId());
@@ -435,15 +458,28 @@ public class CodegenService {
             payload.put("moduleSpi", moduleSpiSignatures());
         }
 
+        Consumer<JsonNode> previewSink = ignored -> {};
+        if (request.interactivePreview()) {
+            JsonNode previewSchema = readSchema(PREVIEW_FRAME_SCHEMA);
+            payload.put("interactivePreview", true);
+            previewSink = frame -> {
+                for (JsonNode variant : previewSchema.path("$defs").path("previewFrame").path("oneOf")) {
+                    if (matchesProposalSchema(frame, variant, previewSchema)) {
+                        preview.accept(frame);
+                        return;
+                    }
+                }
+            };
+        }
         progress.accept(GenerationStage.WAITING_FOR_MODEL);
         JsonNode proposal = proposalRunner.propose(
-                payload, () -> progress.accept(GenerationStage.MODEL_OUTPUT), diagnosticId, usage);
+                payload, () -> progress.accept(GenerationStage.MODEL_OUTPUT), diagnosticId, usage, previewSink);
         progress.accept(GenerationStage.VALIDATING);
         String kind = proposal.path("kind").asText("CANDIDATE");
         if (proposal.has("kind")) {
             boolean valid = false;
             for (JsonNode variant : proposalSchema.path("oneOf")) {
-                if (matchesProposalSchema(proposal, variant)) {
+                if (matchesProposalSchema(proposal, variant, proposalSchema)) {
                     valid = true;
                     break;
                 }
@@ -602,6 +638,41 @@ public class CodegenService {
 
     /** Start an isolated mirror host for the built candidate. */
     public SessionView preview(String sessionId) {
+        synchronized (lockFor(sessionId)) {
+            SessionView started = startPreview(sessionId);
+            standalonePreviews.add(sessionId);
+            return started;
+        }
+    }
+
+    public SessionView openInlinePreview(String sessionId, UUID owner) {
+        synchronized (lockFor(sessionId)) {
+            CodegenSession session = requireSession(sessionId);
+            if (!"module".equals(session.mode()) || !session.moduleId().matches("module_[a-z0-9_]+")) {
+                throw invalidRequest("内嵌镜像仅用于业务模块");
+            }
+            boolean reusable = "READY".equals(session.build().status()) && "READY".equals(session.preview().status())
+                    && previewService.isRunning(sessionId);
+            if (!reusable) standalonePreviews.remove(sessionId);
+            SessionView result = reusable ? view(session) : startPreview(sessionId);
+            inlinePreviewOwners.computeIfAbsent(sessionId, ignored -> new LinkedHashSet<>()).add(owner);
+            return result;
+        }
+    }
+
+    public void closeInlinePreview(String sessionId, UUID owner) {
+        synchronized (lockFor(sessionId)) {
+            Set<UUID> owners = inlinePreviewOwners.get(sessionId);
+            if (owners == null || !owners.remove(owner) || !owners.isEmpty()) return;
+            inlinePreviewOwners.remove(sessionId);
+            if (standalonePreviews.contains(sessionId)) return;
+            previewService.stop(sessionId);
+            CodegenSession session = requireSession(sessionId);
+            saveSession(session.withPreview(new PreviewState("STOPPED", "", "")));
+        }
+    }
+
+    private SessionView startPreview(String sessionId) {
         CodegenSession session = requireSession(sessionId);
         if (!"READY".equals(session.build().status())) {
             throw new ApiException(
@@ -669,7 +740,7 @@ public class CodegenService {
                 moveToTrash(targetRoot, versionId, targetRoot.getFileName().toString());
             }
             try {
-                copyDirectory(workspace, targetRoot);
+                copyDirectory(workspace, targetRoot, true);
             } catch (RuntimeException exception) {
                 if (!Files.exists(targetRoot, LinkOption.NOFOLLOW_LINKS)
                         && Files.isDirectory(versionSource, LinkOption.NOFOLLOW_LINKS)) {
@@ -703,6 +774,8 @@ public class CodegenService {
                     Instant.now().toString()
             );
             saveSession(applied);
+            inlinePreviewOwners.remove(sessionId);
+            standalonePreviews.remove(sessionId);
             previewService.stop(sessionId);
             journal.append(
                     "CODEGEN",
@@ -775,6 +848,8 @@ public class CodegenService {
             String status = allRolledBack
                     ? "ROLLED_BACK"
                     : applied ? "PARTIALLY_ROLLED_BACK" : "GENERATED";
+            inlinePreviewOwners.remove(sessionId);
+            standalonePreviews.remove(sessionId);
             previewService.stop(sessionId);
             CodegenSession updated = session.withRollback(
                     steps,
@@ -838,6 +913,12 @@ public class CodegenService {
     private void buildAsync(String sessionId) {
         synchronized (lockFor(sessionId)) {
             CodegenSession session = requireSession(sessionId);
+            if (!"STOPPED".equals(session.preview().status())) {
+                inlinePreviewOwners.remove(sessionId);
+                standalonePreviews.remove(sessionId);
+                previewService.stop(sessionId);
+                session = session.withPreview(new PreviewState("STOPPED", "", ""));
+            }
             saveSession(session.withBuild(
                     new BuildState("QUEUED", "等待构建", "", "", ""),
                     session.updatedAt()
@@ -880,7 +961,7 @@ public class CodegenService {
                     .resolve("compile-" + UUID.randomUUID())
                     .resolve(session.moduleId())
                     .normalize();
-            copyDirectory(workspace, buildRoot);
+            copyDirectory(workspace, buildRoot, true);
             patchParentRelativePath(buildRoot.resolve("pom.xml"));
             Path jar = runMavenPackage(buildRoot, session.moduleId());
             Path artifactDirectory = artifactsDirectory.resolve(sessionId);
@@ -1065,7 +1146,8 @@ public class CodegenService {
     private void validateModuleInputs(GenerateRequest request, String mode) {
         List<Attachment> attachments = request.attachments();
         if (!"module".equals(mode) && (request.model() != null || request.reasoningEffort() != null
-                || !attachments.isEmpty() || request.attachmentsConfirmed() || request.modelSettingsVersion() != null)) {
+                || !attachments.isEmpty() || request.attachmentsConfirmed() || request.modelSettingsVersion() != null
+                || request.interactivePreview())) {
             throw invalidRequest("模型参数与附件仅用于模块生成");
         }
         if ((request.model() != null || request.reasoningEffort() != null || !attachments.isEmpty())
@@ -1439,7 +1521,12 @@ public class CodegenService {
     }
 
     /** Validates the object, array and text constraints used by the packaged proposal contract. */
-    private static boolean matchesProposalSchema(JsonNode value, JsonNode schema) {
+    private static boolean matchesProposalSchema(JsonNode value, JsonNode schema, JsonNode contract) {
+        if (schema.has("$ref")) {
+            String reference = schema.path("$ref").asText();
+            return reference.startsWith("#/$defs/")
+                    && matchesProposalSchema(value, contract.at(reference.substring(1)), contract);
+        }
         if (schema.has("const") && !schema.get("const").equals(value)) return false;
         if (schema.has("enum")) {
             for (JsonNode option : schema.get("enum")) {
@@ -1460,7 +1547,7 @@ public class CodegenService {
                     var field = fields.next();
                     JsonNode property = properties.get(field.getKey());
                     valid = property == null ? schema.path("additionalProperties").asBoolean(true)
-                            : matchesProposalSchema(field.getValue(), property);
+                            : matchesProposalSchema(field.getValue(), property, contract);
                 }
                 yield valid;
             }
@@ -1469,7 +1556,7 @@ public class CodegenService {
                         || value.size() > schema.path("maxItems").asInt(Integer.MAX_VALUE)) yield false;
                 boolean valid = true;
                 for (JsonNode item : value) {
-                    if (!matchesProposalSchema(item, schema.path("items"))) {
+                    if (!matchesProposalSchema(item, schema.path("items"), contract)) {
                         valid = false;
                         break;
                     }
@@ -2172,18 +2259,24 @@ public class CodegenService {
             }
             return;
         }
-        copyDirectory(source, destination);
+        copyDirectory(source, destination, true);
     }
 
     private void copyDirectory(Path source, Path destination) {
+        copyDirectory(source, destination, false);
+    }
+
+    private void copyDirectory(Path source, Path destination, boolean omitBuildOutput) {
         if (!Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)
                 || Files.isSymbolicLink(source)) {
             throw new IllegalStateException("复制源必须是普通目录");
         }
         try {
             Files.createDirectories(destination);
+            Path buildOutput = source.resolve("target");
             try (Stream<Path> paths = Files.walk(source)) {
-                for (Path path : paths.sorted().toList()) {
+                for (Path path : paths.filter(path -> !omitBuildOutput || !path.startsWith(buildOutput))
+                        .sorted().toList()) {
                     if (path.equals(source)) {
                         continue;
                     }
@@ -2629,14 +2722,25 @@ public class CodegenService {
             String reasoningEffort,
             List<Attachment> attachments,
             boolean attachmentsConfirmed,
-            Long modelSettingsVersion
+            Long modelSettingsVersion,
+            boolean interactivePreview
     ) {
         public GenerateRequest(String mode, String prompt, String targetModuleId, String motionTarget,
                                String themeId, List<Map<String, Object>> moduleCatalog,
                                List<Map<String, Object>> motionScopes, List<Map<String, Object>> motionNodes,
                                List<Map<String, Object>> motionAnnotations) {
             this(mode, prompt, targetModuleId, motionTarget, themeId, moduleCatalog, motionScopes,
-                    motionNodes, motionAnnotations, null, null, List.of(), false, null);
+                    motionNodes, motionAnnotations, null, null, List.of(), false, null, false);
+        }
+
+        public GenerateRequest(String mode, String prompt, String targetModuleId, String motionTarget,
+                               String themeId, List<Map<String, Object>> moduleCatalog,
+                               List<Map<String, Object>> motionScopes, List<Map<String, Object>> motionNodes,
+                               List<Map<String, Object>> motionAnnotations, String model, String reasoningEffort,
+                               List<Attachment> attachments, boolean attachmentsConfirmed, Long modelSettingsVersion) {
+            this(mode, prompt, targetModuleId, motionTarget, themeId, moduleCatalog, motionScopes,
+                    motionNodes, motionAnnotations, model, reasoningEffort, attachments, attachmentsConfirmed,
+                    modelSettingsVersion, false);
         }
 
         public GenerateRequest {

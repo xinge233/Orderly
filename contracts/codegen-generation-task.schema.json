@@ -22,6 +22,7 @@
         }
       }
     },
+    "previewFrames": { "type": "array", "maxItems": 2, "items": { "$ref": "#/$defs/previewFrame" } },
     "modelUsage": {
       "type": ["object", "null"],
       "additionalProperties": false,
@@ -38,6 +39,48 @@
     "startedAt": { "type": "string", "format": "date-time" },
     "sessionId": { "type": "string" },
     "message": { "type": "string" }
+  },
+  "$defs": {
+    "previewSection": {
+      "type": "object", "additionalProperties": false, "required": ["title", "kind", "items"],
+      "properties": {
+        "title": { "type": "string", "maxLength": 80 },
+        "kind": { "enum": ["metric", "list", "form", "text"] },
+        "items": { "type": "array", "maxItems": 6, "items": { "type": "string", "maxLength": 100 } }
+      }
+    },
+    "previewLayout": {
+      "type": "object", "additionalProperties": false, "required": ["title", "layout", "sections"],
+      "properties": {
+        "title": { "type": "string", "maxLength": 80 },
+        "layout": { "enum": ["dashboard", "list", "form"] },
+        "sections": { "type": "array", "maxItems": 6, "items": { "$ref": "#/$defs/previewSection" } }
+      }
+    },
+    "previewStyle": {
+      "type": "object", "additionalProperties": false, "required": ["palette", "density"],
+      "properties": {
+        "palette": { "enum": ["neutral", "blue", "green", "amber"] },
+        "density": { "enum": ["compact", "comfortable"] }
+      }
+    },
+    "previewFrame": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["stage", "layout"],
+          "properties": {
+            "stage": { "const": "LAYOUT" }, "layout": { "$ref": "#/$defs/previewLayout" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["stage", "layout", "style"],
+          "properties": {
+            "stage": { "const": "STYLE" }, "layout": { "$ref": "#/$defs/previewLayout" },
+            "style": { "$ref": "#/$defs/previewStyle" }
+          }
+        }
+      ]
+    }
   },
   "allOf": [
     {

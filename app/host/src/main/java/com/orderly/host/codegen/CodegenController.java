@@ -106,6 +106,27 @@ public class CodegenController {
         return service.preview(sessionId);
     }
 
+    @PostMapping("/sessions/{sessionId}/preview/inline")
+    public CodegenService.SessionView openInlinePreview(
+            @PathVariable String sessionId,
+            @RequestHeader("X-Orderly-Preview-Owner") UUID owner,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action
+    ) {
+        requireAction(action, "open-inline-codegen-preview");
+        return service.openInlinePreview(sessionId, owner);
+    }
+
+    @PostMapping("/sessions/{sessionId}/preview/inline/close")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void closeInlinePreview(
+            @PathVariable String sessionId,
+            @RequestHeader("X-Orderly-Preview-Owner") UUID owner,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action
+    ) {
+        requireAction(action, "close-inline-codegen-preview");
+        service.closeInlinePreview(sessionId, owner);
+    }
+
     @PostMapping("/sessions/{sessionId}/apply")
     public CodegenService.SessionView apply(
             @PathVariable String sessionId,

@@ -125,6 +125,7 @@ class ModelStreamRequest(ModelCompletionRequest):
     model: str | None = Field(default=None, max_length=512)
     reasoning_effort: str | None = None
     include_usage: bool = False
+    include_content_deltas: bool = Field(default=False, strict=True)
     settings_version: int | None = Field(default=None, ge=0)
 
 

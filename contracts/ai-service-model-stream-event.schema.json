@@ -2,12 +2,20 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://orderly.local/contracts/ai-service-model-stream-event.schema.json",
   "title": "AI service model completion stream event",
-  "description": "One newline-terminated JSON event from the authenticated POST /v1/model/complete/stream. Heartbeats and the optional first-output event carry no model text. One result or error ends the stream unless the peer disconnects.",
+  "description": "One newline-terminated JSON event from the authenticated POST /v1/model/complete/stream. Heartbeats and the optional first-output event carry no model text. Opted-in internal callers may receive content_delta fragments. One result or error ends the stream unless the peer disconnects.",
   "type": "object",
   "oneOf": [
     {
       "properties": { "type": { "enum": ["heartbeat", "output"] } },
       "required": ["type"],
+      "additionalProperties": false
+    },
+    {
+      "properties": {
+        "type": { "const": "content_delta" },
+        "content": { "type": "string", "minLength": 1, "maxLength": 16384 }
+      },
+      "required": ["type", "content"],
       "additionalProperties": false
     },
     {

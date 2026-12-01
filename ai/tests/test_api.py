@@ -447,3 +447,38 @@ def test_response_decision_has_no_internal_null_fields():
     assert dumped["kind"] == "QUESTION"
     assert "actions" not in dumped
     assert "queries" not in dumped
+
+
+
+@pytest.mark.parametrize("upstream_json", [False, True])
+def test_model_stream_content_deltas_require_internal_opt_in(upstream_json):
+    parts = ['{"data": "', *list("0123456789"), '"}']
+    content = "".join(parts)
+
+    def completion(request):
+        assert "includeContentDeltas" not in json.loads(request.content)
+        if upstream_json:
+            return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+        frames = [{"choices": [{"delta": {"reasoning_content": "private reasoning"}}]}]
+        frames.extend({"choices": [{"delta": {"content": part}}]} for part in parts)
+        frames.append({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+        data = "".join(f"data: {json.dumps(frame)}\n\n" for frame in frames)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=data)
+
+    provider = OpenAICompatibleProvider(transport=httpx.MockTransport(completion))
+    with TestClient(create_app(ipc_token=IPC_TOKEN, provider=provider)) as client:
+        client.put("/v1/settings", headers=AUTH_HEADERS, json={
+            "mode": "CUSTOM", "apiKey": "test-secret", "baseUrl": "https://example.com/v1", "model": "model",
+        }).raise_for_status()
+        body = {
+            "systemPrompt": "Return JSON",
+            "messages": [{"role": "user", "content": "demo"}],
+            "includeContentDeltas": True,
+        }
+        response = client.post("/v1/model/complete/stream", headers=AUTH_HEADERS, json=body)
+        assert response.status_code == 200
+    events = [json.loads(line) for line in response.iter_lines()]
+    assert events[:2] == [{"type": "heartbeat"}, {"type": "output"}]
+    assert events[2:-1] == [{"type": "content_delta", "content": part}
+                           for part in ([content] if upstream_json else parts)]
+    assert events[-1] == {"type": "result", "content": content}

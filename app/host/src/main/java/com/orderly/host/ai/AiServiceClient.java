@@ -50,6 +50,8 @@ public class AiServiceClient {
     private final Duration requestTimeout;
     private final Duration turnTimeout;
     private final String ipcToken;
+    @Value("${orderly.ai-service.disabled:false}")
+    private boolean disabled;
 
     /**
      * 创建仅访问本机 AI 服务的 HTTP 客户端。
@@ -366,7 +368,7 @@ public class AiServiceClient {
             Duration timeout,
             HttpResponse.BodyHandler<T> bodyHandler
     ) {
-        if (timeout == null || timeout.isZero() || timeout.isNegative()) {
+        if (disabled || timeout == null || timeout.isZero() || timeout.isNegative()) {
             throw unavailable();
         }
         HttpRequest.BodyPublisher publisher = HttpRequest.BodyPublishers.noBody();

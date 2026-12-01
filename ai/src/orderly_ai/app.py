@@ -232,16 +232,25 @@ def create_app(
         async def events():
             changed = asyncio.Event()
             output_started = False
+            deltas: asyncio.Queue[str] = asyncio.Queue(maxsize=8)
 
             def on_output():
                 nonlocal output_started
                 output_started = True
                 changed.set()
 
+            async def on_content_delta(content: str) -> None:
+                chunk_size = 16_384
+                for start in range(0, len(content), chunk_size):
+                    await deltas.put(content[start:start + chunk_size])
+                    changed.set()
+
             async def complete():
                 metrics = ModelStreamMetrics() if request.include_usage else None
                 started_at = time.monotonic_ns()
                 options = {"metrics": metrics} if metrics is not None else {}
+                if request.include_content_deltas:
+                    options["on_content_delta"] = on_content_delta
                 content = await ai_service.complete_model_stream(request, diagnostic_id, on_output, **options)
                 result = {"type": "result", "content": content}
                 if metrics is not None:
@@ -255,18 +264,20 @@ def create_app(
             output_sent = False
             try:
                 yield b'{"type":"heartbeat"}\n'
-                while not task.done():
+                while True:
+                    changed.clear()
+                    if output_started and not output_sent:
+                        output_sent = True
+                        yield b'{"type":"output"}\n'
+                    while not deltas.empty():
+                        delta = {"type": "content_delta", "content": deltas.get_nowait()}
+                        yield json.dumps(delta, separators=(",", ":")).encode("utf-8") + b"\n"
+                    if task.done():
+                        break
                     try:
                         await asyncio.wait_for(changed.wait(), timeout=2)
                     except TimeoutError:
                         yield b'{"type":"heartbeat"}\n'
-                    else:
-                        changed.clear()
-                        if output_started and not output_sent:
-                            output_sent = True
-                            yield b'{"type":"output"}\n'
-                if output_started and not output_sent:
-                    yield b'{"type":"output"}\n'
                 event = await task
             except ServiceError as exc:
                 event = {"type": "error", "stage": exc.details.get("modelStage", "ipc_response")}

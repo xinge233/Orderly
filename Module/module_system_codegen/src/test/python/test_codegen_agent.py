@@ -255,3 +255,91 @@ def test_model_budget_counts_serialized_text_and_preserves_attachments(monkeypat
                 {"existingFiles": {}, "referenceAttachments": attachments},
                 {"pom.xml": "中文" * 200}, "module", "", [],
             )
+
+
+
+def test_interactive_preview_emits_ordered_frames_before_the_final_proposal(monkeypatch, capsys):
+    import base64
+
+    agent = load_agent()
+    layout = {"title": '任务 "previewStyle": {待办}', "layout": "dashboard", "sections": [
+        {"title": "今日", "kind": "list", "items": ["备份\\文件", "检查"]},
+    ]}
+    style = {"palette": "green", "density": "compact"}
+    proposal = {"kind": "CANDIDATE", "moduleId": "module_demo", "summary": "candidate", "steps": [
+        {"title": "script", "path": "src/main/resources/orderly-ui/module.js", "content": "private source"},
+    ]}
+    completion = json.dumps({"previewLayout": layout, "previewStyle": style, **proposal})
+
+    def ndjson(event):
+        return (json.dumps(event) + "\n").encode()
+
+    def frames():
+        lines = capsys.readouterr().err.splitlines()
+        assert all(line.startswith("ORDERLY_CODEGEN_PREVIEW=") and len(line) + 2 <= 16384 for line in lines)
+        return [json.loads(base64.b64decode(line.partition("=")[2], validate=True)) for line in lines]
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def readline(self, _limit):
+            return next(stream, b"")
+
+    def events():
+        for char in '{"previewLayout":' + json.dumps(layout):
+            yield ndjson({"type": "content_delta", "content": char})
+        assert frames() == [{"stage": "LAYOUT", "layout": layout}]
+        yield ndjson({"type": "content_delta", "content": ',"previewStyle":' + json.dumps(style)})
+        assert frames() == [{"stage": "STYLE", "layout": layout, "style": style}]
+        yield ndjson({"type": "result", "content": completion})
+
+    stream = events()
+
+    def urlopen(req, timeout):
+        body = json.loads(req.data)
+        assert body["includeContentDeltas"] is True
+        assert json.loads(body["messages"][0]["content"])["request"]["interactivePreview"] is True
+        return Response()
+
+    monkeypatch.setenv("ORDERLY_AI_SERVICE_URL", "http://127.0.0.1:12345")
+    monkeypatch.setenv("ORDERLY_AI_IPC_TOKEN", "ipc-token")
+    monkeypatch.setattr(agent.request, "urlopen", urlopen)
+    assert agent.build_proposal({"mode": "module", "prompt": "任务", "interactivePreview": True}) == proposal
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("case", ["nested", "invalid", "duplicate", "oversized", "no_candidate"])
+def test_preview_ignores_unusable_leading_fields(case, capsys):
+    agent = load_agent()
+    layout = {"title": "Demo", "layout": "list", "sections": []}
+    if case == "nested":
+        content = json.dumps({"summary": json.dumps({"previewLayout": layout}), "previewLayout": layout})
+    elif case == "invalid":
+        content = json.dumps({"previewLayout": {**layout, "title": "x" * 81}})
+    elif case == "duplicate":
+        content = '{"previewLayout":{"title":"a","title":"b","layout":"list","sections":[]}}'
+    elif case == "oversized":
+        section = {"title": "🧪" * 80, "kind": "list", "items": ["🧪" * 100] * 6}
+        content = json.dumps({"previewLayout": {**layout, "sections": [section] * 6}})
+    else:
+        content = json.dumps({"kind": "NO_CANDIDATE", "reason": "TARGET_UNCLEAR"})
+    preview = agent._PreviewStream()
+    preview.feed(content)
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("mode, enabled", [("module", False), ("module", "true"), ("motion", True)])
+def test_preview_opts_in_only_for_interactive_module_requests(monkeypatch, mode, enabled):
+    agent = load_agent()
+    proposal = {"kind": "NO_CANDIDATE", "reason": "TARGET_UNCLEAR"}
+
+    def complete(*, system_prompt, user_content):
+        assert "interactivePreview" not in json.loads(user_content)["request"]
+        return json.dumps(proposal)
+
+    monkeypatch.setattr(agent, "_complete", complete)
+    assert agent.build_proposal({"mode": mode, "prompt": "demo", "interactivePreview": enabled}) == proposal
