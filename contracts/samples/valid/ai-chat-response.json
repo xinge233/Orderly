@@ -1,5 +1,12 @@
 {
   "conversationId": "chat-1",
   "reply": "可以先生成一份日程笔记。",
-  "taskGoal": "将明天未取消的日程导出为 Markdown 笔记。"
+  "taskGoal": "将明天未取消的日程导出为 Markdown 笔记。",
+  "quickLinks": [
+    {
+      "id": "settings:ai-memory",
+      "label": "打开 AI 记忆",
+      "kind": "SETTINGS"
+    }
+  ]
 }

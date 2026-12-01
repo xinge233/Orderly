@@ -134,6 +134,87 @@
           "const": "禁止覆盖"
         }
       }
+    },
+    "memoryContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "use",
+        "valuesIncluded",
+        "truncated",
+        "temporary",
+        "shortTerm",
+        "longTerm",
+        "permanent",
+        "candidates",
+        "proposalCount",
+        "permanentProposalCount",
+        "permanentLimit"
+      ],
+      "properties": {
+        "use": { "type": "boolean" },
+        "valuesIncluded": { "type": "boolean" },
+        "truncated": { "type": "boolean" },
+        "temporaryCount": { "type": "integer", "minimum": 0 },
+        "shortTermCount": { "type": "integer", "minimum": 0 },
+        "longTermCount": { "type": "integer", "minimum": 0 },
+        "permanentCount": { "type": "integer", "minimum": 0 },
+        "candidateCount": { "type": "integer", "minimum": 0 },
+        "temporary": { "$ref": "#/$defs/stringMap" },
+        "shortTerm": { "$ref": "#/$defs/entryMap" },
+        "longTerm": { "$ref": "#/$defs/stringMap" },
+        "permanent": { "$ref": "#/$defs/stringMap" },
+        "candidates": { "$ref": "#/$defs/entryMap" },
+        "proposalCount": { "type": "integer", "minimum": 0 },
+        "permanentProposalCount": { "type": "integer", "minimum": 0 },
+        "permanentLimit": { "type": "integer", "minimum": 1, "maximum": 15 }
+      }
+    },
+    "quickLinks": {
+      "type": "array",
+      "maxItems": 40,
+      "items": { "$ref": "#/$defs/quickLink" }
+    }
+  },
+  "$defs": {
+    "stringMap": {
+      "type": "object",
+      "maxProperties": 64,
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 501
+      }
+    },
+    "entryMap": {
+      "type": "object",
+      "maxProperties": 64,
+      "additionalProperties": { "$ref": "#/$defs/memoryEntry" }
+    },
+    "memoryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "value", "evidenceCount"],
+      "properties": {
+        "key": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "value": { "type": "string", "maxLength": 501 },
+        "expiresAt": {
+          "anyOf": [
+            { "type": "string", "format": "date-time" },
+            { "type": "null" }
+          ]
+        },
+        "evidenceCount": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "quickLink": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "kind"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^[A-Za-z0-9:_-]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "kind": { "type": "string", "minLength": 1, "maxLength": 20 }
+      }
     }
   }
 }

@@ -1,0 +1,23 @@
+{
+  "message": "查看记忆",
+  "clientRequestId": "chat-memory",
+  "memoryContext": {
+    "use": true,
+    "valuesIncluded": true,
+    "truncated": false,
+    "temporaryCount": 0,
+    "shortTermCount": 0,
+    "longTermCount": 0,
+    "permanentCount": 0,
+    "candidateCount": 0,
+    "temporary": {},
+    "shortTerm": {},
+    "longTerm": {},
+    "permanent": {},
+    "candidates": {},
+    "proposalCount": 0,
+    "permanentProposalCount": 0,
+    "permanentLimit": 15,
+    "filePath": "C:/private/memory.md"
+  }
+}

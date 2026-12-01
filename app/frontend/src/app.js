@@ -632,6 +632,7 @@ async function bootstrap() {
         proposeMemory: (payload) => api.aiMemory("/proposal", "POST", payload),
         confirmMemory: (payload) => api.aiMemory("/proposal/confirm", "POST", payload),
         openMemorySettings: () => openSettings("ai-memory"),
+        openQuickLink: (link) => openAiQuickLink(link),
         beforeAiTurn: waitForModulesBeforeAiTurn,
         getAiPanelWidth: () => settingsStore.getSnapshot().aiPanelWidth,
         onAiPanelWidthChange: (aiPanelWidth) => {
@@ -5048,6 +5049,52 @@ function openSettings(section = "") {
 }
 
 /**
+ * 打开聊天返回的宿主白名单入口。目标只来自 Java 宿主复核结果，
+ * 前端仍校验前缀并根据当前已加载模块决定最终页面。
+ */
+function openAiQuickLink(link) {
+    const id = String(link?.id ?? "");
+    if (id === "overview" || id === "history") {
+        return navigate(id, { focusView: true });
+    }
+    if (id === "settings:ai") {
+        openSettings("ai");
+        return;
+    }
+    if (id === "settings:ai-memory") {
+        openSettings("ai-memory");
+        return;
+    }
+    const memorySection = id.startsWith("memory:") ? id.slice("memory:".length) : "";
+    if (memorySection) {
+        openSettings("ai-memory");
+        const section = memorySection;
+        const focusSection = (attempt = 0) => {
+            const target = document.querySelector(
+                `[data-ai-memory-section="${CSS.escape(section)}"]`
+            );
+            if (target) {
+                target.scrollIntoView({ block: "start" });
+                target.focus({ preventScroll: true });
+            } else if (attempt < 20) {
+                window.requestAnimationFrame(() => focusSection(attempt + 1));
+            }
+        };
+        window.requestAnimationFrame(() => focusSection());
+        return;
+    }
+    if (id.startsWith("module:")) {
+        const module = state.modules.find(
+            (candidate) => candidate.moduleId === id.slice("module:".length)
+                && isModuleVisible(candidate)
+        );
+        if (module) {
+            return navigate(moduleNavigationItem(module).id, { focusView: true });
+        }
+    }
+}
+
+/**
  * 绑定设置弹窗的关闭、重置与快捷键。
  *
  * 使用原生 dialog 的模态焦点边界；关闭时先同步 DOM 状态，再在微任务中恢复触发按钮
@@ -5379,6 +5426,12 @@ function renderAiMemorySettings(panel) {
         node.addEventListener("click", action);
         return node;
     };
+    const memorySection = (id, className) => {
+        const section = element("section", className);
+        section.dataset.aiMemorySection = id;
+        section.tabIndex = -1;
+        return section;
+    };
     const savePermanent = (memory, container, key, value, kind) => {
         const replacement = permanentReplacement(memory, key, value);
         if (replacement) container.append(replacement.field);
@@ -5391,7 +5444,7 @@ function renderAiMemorySettings(panel) {
     };
 
     const renderPermanent = (memory) => {
-        const section = element("section", "settings-section ai-memory-settings");
+        const section = memorySection("permanent", "settings-section ai-memory-settings");
         const { entries, limit } = permanentCapacity(memory);
         section.append(element("h4", "", "永久记忆（" + entries.length + "/" + limit + "）"));
         if (!entries.length) section.append(element("p", "settings-note", "暂无记录"));
@@ -5463,7 +5516,7 @@ function renderAiMemorySettings(panel) {
     };
 
     const draw = (memory) => {
-        const toggles = element("div", "settings-section");
+        const toggles = memorySection("overview", "settings-section");
         for (const [key, label] of [
             ["use", "在 AI 对话中使用已保存的偏好"],
             ["upgrade", "启用记忆升级"],
@@ -5481,7 +5534,7 @@ function renderAiMemorySettings(panel) {
             toggles.append(row, element("br", ""));
         }
 
-        const persistent = element("section", "settings-section");
+        const persistent = memorySection("long", "settings-section");
         persistent.append(element("h4", "", "长期记忆"));
         for (const [key, hint, placeholder] of fields) {
             const input = element("input", "");
@@ -5509,7 +5562,7 @@ function renderAiMemorySettings(panel) {
             persistent.append(row);
         }
 
-        const temporary = element("section", "settings-section");
+        const temporary = memorySection("temporary", "settings-section");
         temporary.append(
             element("h4", "", "暂时记忆"),
             element("p", "settings-note", "只在当前会话使用。可在聊天或任务中说「记住」或「记下」，然后选择记忆期限。")
@@ -5520,7 +5573,7 @@ function renderAiMemorySettings(panel) {
             ["candidate", "记忆垃圾堆", memory.candidates],
             ["proposal", "长期升级提案", memory.proposals]
         ]) {
-            const section = element("section", "settings-section");
+            const section = memorySection(kind, "settings-section");
             section.append(element("h4", "", label));
             const rows = Object.entries(entries || {});
             if (!rows.length) section.append(element("p", "settings-note", "暂无记录"));
@@ -5541,7 +5594,7 @@ function renderAiMemorySettings(panel) {
             }
             content.append(section);
         }
-        const system = element("section", "settings-section ai-memory-settings");
+        const system = memorySection("system", "settings-section ai-memory-settings");
         const summary = typeof memory.system === "string" ? memory.system : memory.system?.summary;
         const version = memory.system?.version ?? memory.systemVersion;
         system.append(
