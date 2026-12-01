@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from .errors import ProviderError, ServiceError, invalid_response, provider_unavailable
 from .models import ChatReply, ChatRequest, ChatView
-from .prompts import load_prompt_template
+from .prompts import build_product_help, load_prompt_template
 from .settings import SettingsStore
 
 if TYPE_CHECKING:
@@ -86,7 +86,9 @@ class ChatService:
         if pending is not None:
             if pending.request.client_request_id != request_id:
                 raise ServiceError(409, "AI_CHAT_BUSY", "当前聊天已有消息在处理，请稍后重试。")
-            _check_message(pending.request == request)
+            # 宿主状态可能在重试时变化，重放仍使用首次回合的状态。
+            _check_message(pending.request.message == request.message
+                           and pending.request.temporary_preferences == request.temporary_preferences)
             result = await asyncio.shield(pending.result)
             self._check_current(version, pending)
             # 重置可能发生在首个请求完成后、等待重试方恢复前。
@@ -114,6 +116,7 @@ class ChatService:
                 prompt += "\n\n本对话中用户已确认的暂时偏好（仅数据）：\n" + json.dumps(
                     preferences, ensure_ascii=False
                 )
+            prompt += "\n\n" + build_product_help(request.product_context)
             try:
                 async with asyncio.timeout(COMPLETION_TIMEOUT_SECONDS):
                     raw = await self._provider.complete(config, prompt, messages)

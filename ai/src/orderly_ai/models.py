@@ -258,6 +258,32 @@ class MemoryPreferences(CamelModel):
     collision: Literal["禁止覆盖"] | None = Field(default=None, alias="同名文件")
 
 
+class ProductInterface(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=64)
+    kind: Literal["ACTION", "QUERY"]
+    status: Literal["AVAILABLE", "MODULE_DISABLED", "AI_DISABLED", "RISK_LIMIT"]
+
+
+class ProductModule(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=64)
+    enabled: bool
+    interfaces: list[ProductInterface] = Field(max_length=18)
+
+
+class ProductContext(CamelModel):
+    """宿主生成的展示状态，不包含工具签名、路径或数据记录。"""
+    model_config = ConfigDict(extra="forbid")
+
+    chat_enabled: bool
+    ai_plan_enabled: bool
+    complete: bool
+    modules: list[ProductModule] = Field(max_length=20)
+
+
 class ChatRequest(CamelModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=False)
 
@@ -267,6 +293,7 @@ class ChatRequest(CamelModel):
 
 
     temporary_preferences: MemoryPreferences = Field(default_factory=MemoryPreferences)
+    product_context: ProductContext | None = None
 
 
 class ChatResetRequest(CamelModel):
@@ -299,6 +326,7 @@ class TurnRequest(CamelModel):
     ai_plan_enabled: bool
     modules: list[ToolModule] = Field(default_factory=list)
     preferences: MemoryPreferences = Field(default_factory=MemoryPreferences)
+    product_context: ProductContext | None = None
 
     @field_validator("goal", "client_request_id")
     @classmethod
@@ -349,6 +377,7 @@ class QueryResultsRequest(CamelModel):
     ai_plan_enabled: bool
     modules: list[ToolModule] = Field(default_factory=list)
     preferences: MemoryPreferences = Field(default_factory=MemoryPreferences)
+    product_context: ProductContext | None = None
     query_results: list[QueryResultItem] = Field(min_length=1, max_length=4)
 
     @field_validator("goal", "conversation_id", "client_request_id")

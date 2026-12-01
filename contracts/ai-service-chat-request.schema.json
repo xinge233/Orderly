@@ -9,6 +9,84 @@
     "clientRequestId"
   ],
   "properties": {
+    "productContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "chatEnabled",
+        "aiPlanEnabled",
+        "complete",
+        "modules"
+      ],
+      "properties": {
+        "chatEnabled": {
+          "type": "boolean"
+        },
+        "aiPlanEnabled": {
+          "type": "boolean"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "modules": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "title",
+              "enabled",
+              "interfaces"
+            ],
+            "properties": {
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "interfaces": {
+                "type": "array",
+                "maxItems": 18,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "title",
+                    "kind",
+                    "status"
+                  ],
+                  "properties": {
+                    "title": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
+                    "kind": {
+                      "enum": [
+                        "ACTION",
+                        "QUERY"
+                      ]
+                    },
+                    "status": {
+                      "enum": [
+                        "AVAILABLE",
+                        "MODULE_DISABLED",
+                        "AI_DISABLED",
+                        "RISK_LIMIT"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "message": {
       "type": "string",
       "minLength": 1,

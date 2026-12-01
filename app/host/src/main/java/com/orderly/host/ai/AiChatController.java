@@ -18,11 +18,14 @@ public class AiChatController {
     private final SystemFeatureService features;
 
     private final AiMemoryService memory;
+    private final AiProductContext productContext;
 
-    public AiChatController(AiServiceClient aiService, SystemFeatureService features, AiMemoryService memory) {
+    public AiChatController(AiServiceClient aiService, SystemFeatureService features, AiMemoryService memory,
+                            AiProductContext productContext) {
         this.aiService = aiService;
         this.features = features;
         this.memory = memory;
+        this.productContext = productContext;
     }
 
     @PostMapping
@@ -45,7 +48,8 @@ public class AiChatController {
                 message,
                 conversation == null || conversation.isNull() ? null : conversation.asText(),
                 request.get("clientRequestId").asText(),
-                memory.chatPreferences(scope == null ? null : scope.asText())
+                memory.chatPreferences(scope == null ? null : scope.asText()),
+                productContext.capture(message)
         ));
         memory.observe(message, "chat:" + response.conversationId());
         return response;

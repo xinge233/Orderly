@@ -8,6 +8,7 @@ import com.orderly.host.contract.ParameterContract;
 import com.orderly.host.contract.QueryContract;
 import com.orderly.host.execution.AiActionService;
 import com.orderly.host.execution.ExecutionRecord;
+import com.orderly.host.modulecontrol.ModuleControlCoordinator;
 import com.orderly.host.modulecontrol.ModuleControlService;
 import com.orderly.host.modulecontrol.ModuleControlInterfaces;
 import com.orderly.host.system.SystemFeatureService;
@@ -54,6 +55,7 @@ public class AiInterpretService {
     private final SystemFeatureService systemFeatures;
     private final AiQueryService queries;
     private final AiMemoryService memory;
+    private final AiProductContext productContext;
     private final Map<String, PendingMemoryUse> pendingMemoryUses = new ConcurrentHashMap<>();
     /** 仅在当前进程内保存已完成回合及同一请求 ID 的并发锁。 */
     private final Map<ReplayKey, ReplayedTurn> replayedTurns = new ConcurrentHashMap<>();
@@ -63,7 +65,8 @@ public class AiInterpretService {
             AiServiceClient aiService, ContractCatalog catalog, ModuleControlService moduleControl,
             AiActionService actions, AiPlanService plans, SystemFeatureService systemFeatures, AiQueryService queries
     ) {
-        this(aiService, catalog, moduleControl, actions, plans, systemFeatures, queries, null);
+        this(aiService, catalog, moduleControl, actions, plans, systemFeatures, queries, null,
+                new AiProductContext(catalog, moduleControl, systemFeatures, new ModuleControlCoordinator()));
     }
 
     @Autowired
@@ -75,7 +78,8 @@ public class AiInterpretService {
             AiPlanService plans,
             SystemFeatureService systemFeatures,
             AiQueryService queries,
-            AiMemoryService memory
+            AiMemoryService memory,
+            AiProductContext productContext
     ) {
         this.aiService = aiService;
         this.catalog = catalog;
@@ -85,6 +89,7 @@ public class AiInterpretService {
         this.systemFeatures = systemFeatures;
         this.queries = queries;
         this.memory = memory;
+        this.productContext = productContext;
     }
 
     /**
@@ -211,16 +216,18 @@ public class AiInterpretService {
             boolean requireConfirmation,
             String memoryContextId
     ) {
-        List<AiContracts.ToolModule> modules = enabledToolModules();
         AiMemoryService.Snapshot memorySnapshot = memory == null
                 ? AiMemoryService.Snapshot.EMPTY : memory.snapshot(goal, memoryContextId);
-        AiContracts.ServiceTurnRequest serviceRequest = new AiContracts.ServiceTurnRequest(
-                goal,
-                requestedConversationId,
-                clientRequestId,
-                aiPlanEnabled,
-                modules,
-                memorySnapshot.effective()
+        AiContracts.ServiceTurnRequest serviceRequest = productContext.readCurrent(
+                () -> new AiContracts.ServiceTurnRequest(
+                        goal,
+                        requestedConversationId,
+                        clientRequestId,
+                        aiPlanEnabled,
+                        enabledToolModules(),
+                        memorySnapshot.effective(),
+                        productContext.capture(goal)
+                )
         );
         AiContracts.ServiceDecision decision = aiService.createTurn(
                 serviceRequest,
@@ -237,12 +244,13 @@ public class AiInterpretService {
                 decision,
                 settings,
                 aiPlanEnabled,
-                modules,
+                serviceRequest.modules(),
                 List.of(),
                 true,
                 budget,
                 memorySnapshot,
-                requireConfirmation
+                requireConfirmation,
+                serviceRequest.productContext()
         );
         if (memory != null) memory.observe(goal, conversationId);
         return response;
@@ -266,7 +274,8 @@ public class AiInterpretService {
             boolean queryAllowed,
             AiServiceClient.TurnBudget budget,
             AiMemoryService.Snapshot memorySnapshot,
-            boolean requireConfirmation
+            boolean requireConfirmation,
+            AiContracts.ProductContext capabilities
     ) {
         String kind = decision.kind() == null
                 ? ""
@@ -308,7 +317,8 @@ public class AiInterpretService {
                                     aiPlanEnabled,
                                     modules,
                                     queryResults,
-                                    memorySnapshot.effective()
+                                    memorySnapshot.effective(),
+                                    capabilities
                             ),
                             budget.remaining()
                     );
@@ -337,7 +347,8 @@ public class AiInterpretService {
                             false,
                             budget,
                             memorySnapshot,
-                            requireConfirmation
+                            requireConfirmation,
+                            capabilities
                     );
                     trackMemoryUse(goal, memorySnapshot, decision.queries(), response);
                     yield response;

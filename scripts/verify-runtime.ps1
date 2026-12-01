@@ -189,6 +189,7 @@ try {
         "ai/scripts/ensure-env.ps1",
         "ai/src/orderly_ai",
         "ai/src/orderly_ai/prompts/主决策提示词.md",
+        "ai/src/orderly_ai/prompts/归序功能说明.md",
         "ai/src/orderly_ai/prompts/查询结果续聊提示词.md",
         "ai/src/orderly_ai/prompts/格式修复提示词.md",
         "ai/src/orderly_ai/prompts/模型连通测试提示词.md",

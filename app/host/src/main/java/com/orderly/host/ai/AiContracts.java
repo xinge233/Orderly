@@ -108,10 +108,24 @@ public final class AiContracts {
     }
 
     public record ChatRequest(String message, String conversationId, String clientRequestId,
-                              @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> temporaryPreferences) {
+                              @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> temporaryPreferences,
+                              @JsonInclude(JsonInclude.Include.NON_NULL) ProductContext productContext) {
         public ChatRequest(String message, String conversationId, String clientRequestId) {
-            this(message, conversationId, clientRequestId, Map.of());
+            this(message, conversationId, clientRequestId, Map.of(), null);
         }
+    }
+
+    public enum ProductInterfaceStatus { AVAILABLE, MODULE_DISABLED, AI_DISABLED, RISK_LIMIT }
+
+    public record ProductInterface(String title, String kind, ProductInterfaceStatus status) {}
+
+    public record ProductModule(String title, boolean enabled, List<ProductInterface> interfaces) {
+        public ProductModule { interfaces = copy(interfaces); }
+    }
+
+    public record ProductContext(boolean chatEnabled, boolean aiPlanEnabled, boolean complete,
+                                 List<ProductModule> modules) {
+        public ProductContext { modules = copy(modules); }
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -398,7 +412,8 @@ public final class AiContracts {
             String clientRequestId,
             boolean aiPlanEnabled,
             List<ToolModule> modules,
-            Map<String, String> preferences
+            Map<String, String> preferences,
+            @JsonInclude(JsonInclude.Include.NON_NULL) ProductContext productContext
     ) {
         public ServiceTurnRequest {
             modules = copy(modules);
@@ -407,7 +422,7 @@ public final class AiContracts {
 
         public ServiceTurnRequest(String goal, String conversationId, String clientRequestId,
                                   boolean aiPlanEnabled, List<ToolModule> modules) {
-            this(goal, conversationId, clientRequestId, aiPlanEnabled, modules, Map.of());
+            this(goal, conversationId, clientRequestId, aiPlanEnabled, modules, Map.of(), null);
         }
     }
 
@@ -419,7 +434,8 @@ public final class AiContracts {
             boolean aiPlanEnabled,
             List<ToolModule> modules,
             List<QueryResult> queryResults,
-            Map<String, String> preferences
+            Map<String, String> preferences,
+            @JsonInclude(JsonInclude.Include.NON_NULL) ProductContext productContext
     ) {
         public ServiceQueryContinuationRequest {
             modules = copy(modules);
@@ -430,7 +446,7 @@ public final class AiContracts {
         public ServiceQueryContinuationRequest(String goal, String conversationId, String clientRequestId,
                                                boolean aiPlanEnabled, List<ToolModule> modules,
                                                List<QueryResult> queryResults) {
-            this(goal, conversationId, clientRequestId, aiPlanEnabled, modules, queryResults, Map.of());
+            this(goal, conversationId, clientRequestId, aiPlanEnabled, modules, queryResults, Map.of(), null);
         }
     }
 

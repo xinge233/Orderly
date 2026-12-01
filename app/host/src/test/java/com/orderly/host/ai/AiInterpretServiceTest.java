@@ -190,7 +190,7 @@ class AiInterpretServiceTest {
         );
 
         AiContracts.TurnResponse response = service.interpret(new AiContracts.TurnRequest(
-                "看看待办",
+                "归序里看看待办",
                 null,
                 "query-shared-request"
         ));
@@ -200,7 +200,10 @@ class AiInterpretServiceTest {
                         AiContracts.ServiceQueryContinuationRequest.class
                 );
         verify(aiService).continueWithQueryResults(captor.capture(), any());
-        assertThat(captor.getValue().goal()).isEqualTo("看看待办");
+        assertThat(captor.getValue().goal()).isEqualTo("归序里看看待办");
+        var first = ArgumentCaptor.forClass(AiContracts.ServiceTurnRequest.class);
+        verify(aiService).createTurn(first.capture(), any());
+        assertThat(captor.getValue().productContext()).isNotNull().isSameAs(first.getValue().productContext());
         assertThat(captor.getValue().modules()).isEmpty();
         assertThat(captor.getValue().queryResults()).isEqualTo(results);
         assertThat(response.kind()).isEqualTo("QUESTION");

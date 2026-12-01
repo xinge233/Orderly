@@ -17,6 +17,33 @@ def post_chat(client, message, request_id, conversation_id=None):
     return client.post("/v1/chat", headers=AUTH_HEADERS, json=body)
 
 
+def test_product_help_accepts_only_display_metadata_and_replays_the_first_turn(make_client, provider):
+    client = make_client()
+    configure_settings(client)
+    provider.responses.append("请检查模组设置。")
+    interface = {"title": "写入文本文件", "kind": "ACTION", "status": "RISK_LIMIT"}
+    status = {"chatEnabled": True, "aiPlanEnabled": True, "complete": True,
+              "modules": [{"title": "文件管理器", "enabled": True, "interfaces": [interface]}]}
+    body = {"message": "归序现在能写入吗？", "clientRequestId": "help-status", "productContext": status}
+
+    first = client.post("/v1/chat", headers=AUTH_HEADERS, json=body)
+    assert first.status_code == 200
+    prompt = provider.calls[0].system_prompt
+    assert "设置 → AI 记忆" in prompt
+    assert '"title":"写入文本文件","kind":"ACTION","status":"RISK_LIMIT"' in prompt
+    assert "parameters" not in prompt
+
+    interface["status"] = "AVAILABLE"
+    replay = client.post("/v1/chat", headers=AUTH_HEADERS, json=body)
+    assert replay.json() == first.json()
+    assert len(provider.calls) == 1
+
+    interface["parameters"] = ["PRIVATE_SENTINEL"]
+    rejected = client.post("/v1/chat", headers=AUTH_HEADERS, json=body)
+    assert rejected.status_code == 400
+    assert len(provider.calls) == 1
+
+
 def reset_chat(client, conversation_id):
     return client.post(
         "/v1/chat/reset", headers=AUTH_HEADERS, json={"conversationId": conversation_id},

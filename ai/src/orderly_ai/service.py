@@ -38,8 +38,10 @@ from .models import (
     SettingsPutRequest,
     SettingsView,
     TurnRequest,
+    ProductContext,
 )
 from .prompts import (
+    build_product_help,
     build_query_results_message,
     build_repair_message,
     build_system_prompt,
@@ -230,6 +232,7 @@ class AIService:
             ai_plan_enabled=request.ai_plan_enabled,
             modules=request.modules,
             preferences=request.preferences.model_dump(by_alias=True, exclude_none=True),
+            product_context=request.product_context,
             config=config,
             allow_query=True,
             allow_view=False,
@@ -262,6 +265,7 @@ class AIService:
             ai_plan_enabled=request.ai_plan_enabled,
             modules=request.modules,
             preferences=request.preferences.model_dump(by_alias=True, exclude_none=True),
+            product_context=request.product_context,
             config=config,
             allow_query=False,
             allow_view=True,
@@ -288,6 +292,7 @@ class AIService:
         ai_plan_enabled: bool,
         modules: list,
         preferences: dict[str, str],
+        product_context: ProductContext | None,
         config: ProviderConfig,
         allow_query: bool,
         allow_view: bool,
@@ -355,6 +360,7 @@ class AIService:
                     "总笔记目录仅用于匹配当前授权名称，仍需查询并校验写入能力。\n"
                     + _stable_json(preferences)
                 )
+            system_prompt += "\n\n" + build_product_help(product_context)
             decision, raw = await self._complete_with_one_repair(
                 config=config,
                 system_prompt=system_prompt,

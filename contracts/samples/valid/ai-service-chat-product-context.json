@@ -1,0 +1,22 @@
+{
+  "message": "归序可以创建笔记吗？",
+  "clientRequestId": "help-1",
+  "productContext": {
+    "chatEnabled": true,
+    "aiPlanEnabled": true,
+    "complete": true,
+    "modules": [
+      {
+        "title": "文件管理器",
+        "enabled": true,
+        "interfaces": [
+          {
+            "title": "写入文本文件",
+            "kind": "ACTION",
+            "status": "RISK_LIMIT"
+          }
+        ]
+      }
+    ]
+  }
+}
