@@ -7,6 +7,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -272,8 +273,53 @@ class WorkspaceRuntimeAuthorizedFilesTest {
                 .hasMessageContaining("已经持久授权");
     }
 
+    @Test
+    void openFileDelegatesOnlyAfterAuthorizedPathValidation() throws Exception {
+        Path data = temporaryDirectory.resolve("data");
+        Path root = Files.createDirectories(temporaryDirectory.resolve("authorized-open"));
+        Path file = root.resolve("note.txt");
+        Files.writeString(file, "打开测试");
+        List<Path> opened = new ArrayList<>();
+        WorkspaceRuntime runtime = runtime(data, opened::add);
+        var authorized = runtime.authorizeFileRoot(root.toString(), "测试根", false, false);
+
+        runtime.openFile(runtime.resolveAuthorizedPath(authorized.id(), "note.txt"));
+
+        assertThat(opened).containsExactly(file.toAbsolutePath().normalize());
+    }
+
+    @Test
+    void openFileRejectsUnauthorizedAndDirectoryBeforeNativeOpen() throws Exception {
+        Path data = temporaryDirectory.resolve("data");
+        Path root = Files.createDirectories(temporaryDirectory.resolve("authorized-open"));
+        Path directory = Files.createDirectories(root.resolve("folder"));
+        Path outside = temporaryDirectory.resolve("outside.txt");
+        Files.writeString(outside, "越界");
+        List<Path> opened = new ArrayList<>();
+        WorkspaceRuntime runtime = runtime(data, opened::add);
+        var authorized = runtime.authorizeFileRoot(root.toString(), "测试根", false, false);
+
+        assertThatThrownBy(() -> runtime.openFile(outside))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> runtime.openFile(
+                runtime.resolveAuthorizedPath(authorized.id(), "folder")
+        )).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("普通文件");
+        assertThat(opened).isEmpty();
+    }
+
     private WorkspaceRuntime runtime(Path data) {
-        WorkspaceRuntime runtime = new WorkspaceRuntime(data.toString(), new ObjectMapper());
+        return runtime(data, file -> {
+            throw new AssertionError("测试不应启动外部应用：" + file);
+        });
+    }
+
+    private WorkspaceRuntime runtime(Path data, SystemFileOpener fileOpener) {
+        WorkspaceRuntime runtime = new WorkspaceRuntime(
+                data.toString(),
+                new ObjectMapper(),
+                fileOpener
+        );
         runtime.initialize();
         return runtime;
     }
