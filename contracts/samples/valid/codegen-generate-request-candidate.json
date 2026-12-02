@@ -1,0 +1,10 @@
+{
+  "mode": "module",
+  "prompt": "请在秒表和倒计时中加入标记功能",
+  "targetModuleId": "module_timer",
+  "sourceSessionId": "00000000-0000-4000-8000-000000000001",
+  "motionTarget": "",
+  "themeId": "paper",
+  "moduleCatalog": [],
+  "motionScopes": []
+}

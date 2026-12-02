@@ -604,6 +604,7 @@ try {
         @{ Schema = "contracts\ai-query-continuation-request.schema.json"; Sample = "contracts\samples\valid\ai-query-continuation-request.json"; Expected = $true },
         @{ Schema = "contracts\ai-query-continuation-request.schema.json"; Sample = "contracts\samples\invalid\ai-query-continuation-request-failed-payload.json"; Expected = $false },
         @{ Schema = "contracts\codegen-generate-request.schema.json"; Sample = "contracts\samples\valid\codegen-generate-request-module.json"; Expected = $true },
+        @{ Schema = "contracts\codegen-generate-request.schema.json"; Sample = "contracts\samples\valid\codegen-generate-request-candidate.json"; Expected = $true },
         @{ Schema = "contracts\codegen-generate-request.schema.json"; Sample = "contracts\samples\valid\codegen-generate-request-motion.json"; Expected = $true },
         @{ Schema = "contracts\codegen-generate-request.schema.json"; Sample = "contracts\samples\valid\codegen-generate-request-motion-annotations.json"; Expected = $true },
         @{ Schema = "contracts\codegen-generate-request.schema.json"; Sample = "contracts\samples\invalid\codegen-generate-request-system-module.json"; Expected = $false },

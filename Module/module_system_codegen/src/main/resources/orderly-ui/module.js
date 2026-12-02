@@ -39,8 +39,10 @@ function saveGenerationResume(task) {
                 globalThis.sessionStorage.removeItem(GENERATION_RESUME_KEY);
             }
         } else {
-            const { taskId, mode, startedAt } = task;
-            globalThis.sessionStorage.setItem(GENERATION_RESUME_KEY, JSON.stringify({ taskId, mode, startedAt }));
+            const { taskId, mode, startedAt, moduleTarget, sourceSessionId, motionTarget, themeId } = task;
+            globalThis.sessionStorage.setItem(GENERATION_RESUME_KEY, JSON.stringify({
+                taskId, mode, startedAt, moduleTarget, sourceSessionId, motionTarget, themeId
+            }));
         }
     } catch {
         // 普通页签切换仍可从内存恢复。
@@ -428,12 +430,14 @@ export default async function mount(root, context) {
     const state = {
         mode: latestGeneration?.mode ?? "module",
         moduleTarget: latestGeneration?.moduleTarget ?? modules[0]?.moduleId ?? "",
+        sourceSessionId: latestGeneration?.sourceSessionId ?? "",
         motionTarget: latestGeneration?.motionTarget ?? "framework",
         themeId: latestGeneration?.themeId ?? initialThemeId,
         modulePrompt: latestGeneration?.mode === "module" ? latestGeneration.prompt ?? "" : "",
         motionPrompt: latestGeneration?.mode === "motion" ? latestGeneration.prompt ?? "" : "",
         status: "",
         session: null,
+        moduleSessions: [],
         sessionLoading: false,
         sessionRequestId: 0,
         generation: latestGeneration,
@@ -503,6 +507,12 @@ export default async function mount(root, context) {
 
     function selectedModule() {
         return modules.find((module) => module.moduleId === state.moduleTarget) ?? null;
+    }
+
+    function moduleTargetLabel() {
+        const title = selectedModule()?.title || state.moduleTarget;
+        if (!title) return "新建模块";
+        return state.sourceSessionId ? "继续修改候选 · " + title : "修改已应用模块 · " + title;
     }
 
     function setStatus(message) {
@@ -671,10 +681,20 @@ export default async function mount(root, context) {
                 state.generation.session = state.session;
             }
             if (state.session.mode) state.mode = state.session.mode;
-            if (state.session.moduleId) state.moduleTarget = state.session.moduleId;
-            if (state.session.motionTarget === "framework") {
+            if (state.session.mode === "module") {
+                state.moduleSessions = normalizeCodegenSessions([
+                    state.session,
+                    ...state.moduleSessions.filter(({ sessionId }) => sessionId !== state.session.sessionId)
+                ]);
+            }
+            if (state.sourceSessionId === state.session.sessionId && state.session.status !== "GENERATED") {
+                state.sourceSessionId = "";
+                if (state.session.status !== "APPLIED" && !selectedModule()) state.moduleTarget = "";
+            }
+            if (state.session.mode === "motion" && state.session.motionTarget === "framework") {
                 state.motionTarget = "framework";
-            } else if (state.session.motionTarget === "module" && state.session.moduleId) {
+            } else if (state.session.mode === "motion"
+                    && state.session.motionTarget === "module" && state.session.moduleId) {
                 state.motionTarget = state.session.moduleId;
             }
             if (state.session.themeId) state.themeId = state.session.themeId;
@@ -684,6 +704,7 @@ export default async function mount(root, context) {
     async function restoreSession({
         mode = state.mode,
         moduleId = state.moduleTarget,
+        sourceSessionId = "",
         allowFallback = true
     } = {}) {
         const requestId = ++state.sessionRequestId;
@@ -693,11 +714,12 @@ export default async function mount(root, context) {
         try {
             const sessions = await request("/api/codegen/sessions");
             if (requestId !== state.sessionRequestId || state.mode !== mode) return;
-            const selected = selectCodegenSession(sessions, {
-                mode,
-                moduleId,
-                allowFallback
-            });
+            if (mode === "module") {
+                state.moduleSessions = normalizeCodegenSessions(sessions).filter((entry) => entry.mode === "module");
+            }
+            const selected = sourceSessionId
+                ? state.moduleSessions.find((entry) => entry.sessionId === sourceSessionId)
+                : selectCodegenSession(sessions, { mode, moduleId, allowFallback });
             if (!selected) {
                 state.session = null;
                 return;
@@ -880,19 +902,24 @@ export default async function mount(root, context) {
     async function startGeneration(kind) {
         const prompt = text(kind === "module" ? state.modulePrompt : state.motionPrompt);
         if (!prompt || state.busy || (kind === "module" && state.readingAttachments)) return;
+        const moduleTarget = state.moduleTarget;
+        const sourceSessionId = kind === "module" ? state.sourceSessionId : "";
         const attachments = kind === "module" ? state.attachments : [];
         const settings = state.modelSettings;
         const model = state.selectedModel;
         const reasoningEffort = state.reasoningEffort;
         if (attachments.length && !await confirmAttachments(attachments, settings)) return;
         if (!root.isConnected || state.mode !== kind || state.busy) return;
+        if (kind === "module" && (moduleTarget !== state.moduleTarget
+                || sourceSessionId !== state.sourceSessionId)) return;
         state.busy = true;
         if (attachments.length) state.attachments = [];
         const task = {
             taskId: globalThis.crypto.randomUUID(),
             mode: kind,
             prompt,
-            moduleTarget: state.moduleTarget,
+            moduleTarget,
+            sourceSessionId,
             motionTarget: state.motionTarget,
             themeId: state.themeId,
             stage: "PREPARING",
@@ -903,7 +930,7 @@ export default async function mount(root, context) {
         state.generation = task;
         ++state.sessionRequestId;
         state.sessionLoading = false;
-        state.session = null;
+        if (!sourceSessionId) state.session = null;
         if (kind === "motion") {
             state.motionGenerating = true;
             state.motionProgressExpanded = false;
@@ -919,6 +946,7 @@ export default async function mount(root, context) {
                     mode: kind,
                     prompt,
                     ...(kind === "module" ? {
+                        ...(sourceSessionId ? { sourceSessionId } : {}),
                         ...(mirror.enabled ? { interactivePreview: true } : {}),
                         ...(model ? { model } : {}),
                         ...(reasoningEffort ? { reasoningEffort } : {}),
@@ -927,8 +955,8 @@ export default async function mount(root, context) {
                             ? { modelSettingsVersion: settings.settingsVersion } : {})
                     } : {}),
                     targetModuleId: kind === "module"
-                        ? state.moduleTarget
-                        : state.motionTarget !== "framework" ? state.motionTarget : "",
+                        ? task.moduleTarget
+                        : task.motionTarget !== "framework" ? task.motionTarget : "",
                     motionTarget: kind === "motion"
                         ? state.motionTarget === "framework" ? "framework" : "module"
                         : "",
@@ -1091,6 +1119,10 @@ export default async function mount(root, context) {
                 `/api/codegen/sessions/${encodeURIComponent(state.session.sessionId)}/apply`,
                 { method: "POST", action: "apply-codegen-version" }
             ), { previewChanged: true });
+            if (state.session?.mode === "module") {
+                state.moduleTarget = state.session.moduleId;
+                state.sourceSessionId = "";
+            }
             state.status = "版本已应用；当前程序继续运行旧版本，下次启动使用新版本。";
         } catch (error) {
             notify(error.message, { error: true });
@@ -1252,6 +1284,7 @@ export default async function mount(root, context) {
                     restoreSession({
                         mode,
                         moduleId: mode === "module" ? state.moduleTarget : "",
+                        sourceSessionId: mode === "module" ? state.sourceSessionId : "",
                         allowFallback: true
                     });
                 }
@@ -1268,12 +1301,13 @@ export default async function mount(root, context) {
         list.setAttribute("role", "listbox");
         list.setAttribute("aria-label", "模块生成目标");
 
-        const addTarget = (id, title, description, iconName) => {
+        const addTarget = (id, title, description, iconName, sourceSessionId = "") => {
             const item = make("button", "module-codegen-ui-picker-item");
             item.type = "button";
             item.disabled = state.busy;
             item.setAttribute("role", "option");
-            item.setAttribute("aria-selected", String(state.moduleTarget === id));
+            item.setAttribute("aria-selected",
+                String(state.moduleTarget === id && state.sourceSessionId === sourceSessionId));
             const iconNode = make("span", "module-codegen-ui-picker-icon");
             iconNode.innerHTML = context.icon(iconName, 16);
             const copy = make("span", "module-codegen-ui-picker-copy");
@@ -1289,6 +1323,7 @@ export default async function mount(root, context) {
                 }
                 if (state.generation?.mode === "module") latestGeneration = state.generation = null;
                 state.moduleTarget = id;
+                state.sourceSessionId = sourceSessionId;
                 state.interfaceSearch = "";
                 state.interfaceKind = "";
                 state.moduleSideView = "progress";
@@ -1299,6 +1334,7 @@ export default async function mount(root, context) {
                 restoreSession({
                     mode: "module",
                     moduleId: id,
+                    sourceSessionId,
                     allowFallback: false
                 });
             });
@@ -1306,9 +1342,23 @@ export default async function mount(root, context) {
         };
 
         addTarget("", "新建模块", "从空白契约开始创建", "spark");
+        const visibleModules = new Set(modules.map((module) => module.moduleId));
+        state.moduleSessions.forEach((session) => {
+            const { moduleId, sessionId, status, createdAt } = session;
+            if (!moduleId) return;
+            if (status === "GENERATED") {
+                const title = modules.find((module) => module.moduleId === moduleId)?.title ?? moduleId;
+                const time = sessionTimestamp(createdAt) ? new Date(createdAt).toLocaleString() : "";
+                const description = [title, time].filter(Boolean).join(" · ");
+                addTarget(moduleId, "继续修改候选", description, "spark", sessionId);
+            } else if (status === "APPLIED" && !visibleModules.has(moduleId)) {
+                addTarget(moduleId, "修改已应用模块 · " + moduleId, moduleId, "modules");
+                visibleModules.add(moduleId);
+            }
+        });
         modules.forEach((module) => addTarget(
             module.moduleId,
-            module.title,
+            "修改已应用模块 · " + module.title,
             module.moduleId,
             "modules"
         ));
@@ -1319,13 +1369,12 @@ export default async function mount(root, context) {
     function buildModuleTargetPanel() {
         const panel = make("section", "module-codegen-ui-target-panel");
         const head = make("header", "module-codegen-ui-panel-head");
-        const selected = selectedModule();
         const trigger = make("button", "module-codegen-ui-target-trigger");
         trigger.type = "button";
         trigger.setAttribute("aria-expanded", String(state.moduleTargetExpanded));
         trigger.setAttribute("aria-controls", "module-codegen-target-menu");
         trigger.append(
-            make("span", "", selected?.title ?? "新建模块"),
+            make("span", "", moduleTargetLabel()),
             make("span", "module-codegen-ui-target-chevron", state.moduleTargetExpanded ? "⌃" : "⌄")
         );
         trigger.addEventListener("click", () => {
@@ -1985,10 +2034,9 @@ export default async function mount(root, context) {
         const panel = make("section", "module-codegen-ui-module-prompt-panel");
         const head = make("header", "module-codegen-ui-composer-head");
         const title = make("div", "module-codegen-ui-composer-title");
-        const selected = selectedModule();
         title.append(
             make("h2", "", "生成需求"),
-            make("span", "", selected?.title ?? "新建模块")
+            make("span", "", moduleTargetLabel())
         );
         head.append(
             title,
@@ -2114,7 +2162,6 @@ export default async function mount(root, context) {
         if (!exists) return;
         if (state.generation?.mode === "motion") latestGeneration = state.generation = null;
         state.motionTarget = id;
-        if (id !== "framework") state.moduleTarget = id;
         state.motionTargetExpanded = false;
         state.selectedMotionHook = "";
         state.motionPreviewFocus = "overview";
@@ -3524,6 +3571,11 @@ export default async function mount(root, context) {
     if (state.generation) {
         if (!state.generation.finishedAt) pollGeneration(state.generation);
     } else {
-        restoreSession({ mode: state.mode, moduleId: state.moduleTarget, allowFallback: true });
+        restoreSession({
+            mode: state.mode,
+            moduleId: state.moduleTarget,
+            sourceSessionId: state.mode === "module" ? state.sourceSessionId : "",
+            allowFallback: true
+        });
     }
 }

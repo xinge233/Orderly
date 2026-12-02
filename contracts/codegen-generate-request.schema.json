@@ -13,7 +13,18 @@
     "moduleCatalog",
     "motionScopes"
   ],
+  "if": {
+    "required": ["sourceSessionId"],
+    "properties": { "sourceSessionId": { "type": "string" } }
+  },
+  "then": {
+    "properties": {
+      "mode": { "const": "module" },
+      "targetModuleId": { "minLength": 1 }
+    }
+  },
   "properties": {
+    "sourceSessionId": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9_-]{1,100}$" },
     "interactivePreview": { "type": "boolean" },
     "model": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$" },
     "reasoningEffort": { "enum": ["low", "medium", "high"] },

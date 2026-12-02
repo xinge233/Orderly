@@ -120,6 +120,7 @@ public class CodegenService {
     private final CodegenProposalRunner proposalRunner;
     private final CodegenPreviewService previewService;
     private final Path repositoryRoot;
+    private final Object moduleSourceLock = new Object();
     private final Path moduleSourceDirectory;
     private final Path themesDirectory;
     private final Path modulesDirectory;
@@ -296,13 +297,14 @@ public class CodegenService {
                         "", exception.getMessage());
                 return;
             }
-            failGeneration(taskId, diagnosticId, exception);
+            failGeneration(taskId, diagnosticId, request, exception);
         } catch (RuntimeException exception) {
-            failGeneration(taskId, diagnosticId, exception);
+            failGeneration(taskId, diagnosticId, request, exception);
         }
     }
 
-    private void failGeneration(String taskId, String diagnosticId, RuntimeException exception) {
+    private void failGeneration(String taskId, String diagnosticId, GenerateRequest request,
+                                RuntimeException exception) {
         GenerationStage stage;
         synchronized (generationTasks) {
             GenerationTask task = generationTasks.get(taskId);
@@ -312,7 +314,14 @@ public class CodegenService {
             stage = task.view().stage();
         }
         String message = switch (stage) {
-            case PREPARING -> "无法准备生成上下文，请检查目标后重试。诊断 ID " + diagnosticId;
+            case PREPARING -> {
+                if (exception instanceof ApiException api && Set.of("CODEGEN_MODULE_NOT_FOUND",
+                        "CODEGEN_SESSION_NOT_FOUND", "CODEGEN_CANDIDATE_UNAVAILABLE",
+                        "CODEGEN_CANDIDATE_TARGET_MISMATCH", "CODEGEN_SOURCE_CHANGED").contains(api.code())) {
+                    yield api.getMessage() + "。诊断 ID " + diagnosticId;
+                }
+                yield "无法准备生成上下文，请检查目标后重试。诊断 ID " + diagnosticId;
+            }
             case WAITING_FOR_MODEL, MODEL_OUTPUT -> {
                 if (exception instanceof ApiException api) {
                     if (api.details().containsKey("diagnosticId")) {
@@ -333,7 +342,11 @@ public class CodegenService {
         };
         updateGenerationTask(taskId, GenerationStatus.FAILED, stage, "", message);
         String code = exception instanceof ApiException api ? api.code() : "UNEXPECTED";
-        LOGGER.warn("codegen_task diagnosticId={} outcome=failure stage={} code={}", diagnosticId, stage, code);
+        String target = trim(request.targetModuleId());
+        String targetKind = request.sourceSessionId() != null ? "candidate"
+                : "motion".equals(trim(request.mode())) ? "motion" : target.isBlank() ? "new" : "module";
+        LOGGER.warn("codegen_task diagnosticId={} outcome=failure stage={} code={} targetKind={} targetModuleId={}",
+                diagnosticId, stage, code, targetKind, MODULE_ID.matcher(target).matches() ? target : "");
     }
 
     private void advanceGeneration(String taskId, GenerationStage stage) {
@@ -419,8 +432,55 @@ public class CodegenService {
         String target = trim(request.targetModuleId());
         String themeId = trim(request.themeId());
         String motionTarget = trim(request.motionTarget());
-        Target resolved = resolveTarget(mode, target, motionTarget, themeId);
-        ReferenceSnapshot snapshot = snapshotTextFiles(resolved.sourceRoot());
+        String sessionId = UUID.randomUUID().toString();
+        Path workspace = workspaceFor(sessionId);
+        try {
+            Target resolved;
+            String formalSourceHash = null;
+            List<CodegenStep> inheritedSteps = List.of();
+            Path reference;
+            if (request.sourceSessionId() != null) {
+                resolved = new Target(target, "module", "", workspace);
+                CandidateSource source = copyCandidateSource(request.sourceSessionId(), target, workspace);
+                formalSourceHash = source.formalSourceHash();
+                inheritedSteps = source.steps();
+                reference = workspace;
+            } else if ("module".equals(mode)) {
+                synchronized (moduleSourceLock) {
+                    resolved = resolveTarget(mode, target, motionTarget, themeId);
+                    formalSourceHash = resolved.sourceRoot() == null ? "" : hashTree(resolved.sourceRoot());
+                    copyDirectoryIfPresent(resolved.sourceRoot(), workspace);
+                    if (resolved.sourceRoot() != null && !formalSourceHash.equals(hashTree(workspace))) {
+                        throw sourceChanged();
+                    }
+                }
+                reference = workspace;
+            } else {
+                resolved = resolveTarget(mode, target, motionTarget, themeId);
+                reference = resolved.sourceRoot();
+            }
+            return generateCandidate(request, progress, usage, preview, diagnosticId, resolved,
+                    sessionId, workspace, formalSourceHash, inheritedSteps, snapshotTextFiles(reference));
+        } catch (RuntimeException failure) {
+            if (Files.isDirectory(workspace, LinkOption.NOFOLLOW_LINKS)
+                    && !Files.exists(sessionsDirectory.resolve(sessionId + ".json"), LinkOption.NOFOLLOW_LINKS)) {
+                try {
+                    moveToTrash(workspace.getParent(), sessionId, "unfinished-workspace");
+                } catch (RuntimeException cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
+            }
+            throw failure;
+        }
+    }
+
+    private SessionView generateCandidate(GenerateRequest request, Consumer<GenerationStage> progress,
+                                          Consumer<CodegenProposalRunner.ModelUsage> usage,
+                                          Consumer<JsonNode> preview, String diagnosticId, Target resolved,
+                                          String sessionId, Path workspace, String formalSourceHash,
+                                          List<CodegenStep> inheritedSteps, ReferenceSnapshot snapshot) {
+        String mode = request.mode().trim();
+        String themeId = trim(request.themeId());
         Map<String, String> currentFiles = snapshot.files();
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("mode", mode);
@@ -510,9 +570,9 @@ public class CodegenService {
             throw invalidProposal("模型提案必须包含 1 至 48 个文件步骤");
         }
 
-        String sessionId = UUID.randomUUID().toString();
-        Path workspace = workspacesDirectory.resolve(sessionId).resolve("source").normalize();
-        copyDirectoryIfPresent(resolved.sourceRoot(), workspace);
+        if ("motion".equals(mode)) {
+            copyDirectoryIfPresent(resolved.sourceRoot(), workspace);
+        }
         List<CodegenStep> steps = new ArrayList<>();
         long totalBytes = 0;
         Set<String> paths = new LinkedHashSet<>();
@@ -562,6 +622,9 @@ public class CodegenService {
         if ("module".equals(mode)) {
             String queryId = textValue(contract.path("queries").path(0).path("id"));
             normalizeGeneratedModule(workspace, moduleId, steps, queryId);
+            if (!inheritedSteps.isEmpty()) {
+                steps = mergeCandidateSteps(inheritedSteps, steps);
+            }
         }
         validateMotionVariables(steps, workspace, frameworkTarget, sharedVariables);
         Map<String, Object> interfaces = extractInterfaces(workspace, contract);
@@ -579,6 +642,7 @@ public class CodegenService {
                 "GENERATED",
                 List.copyOf(steps),
                 interfaces,
+                formalSourceHash,
                 new BuildState("PENDING", "", "", "", ""),
                 new PreviewState("STOPPED", "", ""),
                 "",
@@ -713,81 +777,121 @@ public class CodegenService {
 
     /** Apply an accepted candidate source version without restarting this process. */
     public SessionView apply(String sessionId) {
-        CodegenSession session = requireSession(sessionId);
+        requireSession(sessionId);
         synchronized (lockFor(sessionId)) {
-            session = requireSession(sessionId);
-            if (!"READY".equals(session.build().status())
-                    || !"READY".equals(session.preview().status())) {
-                throw new ApiException(
-                        HttpStatus.CONFLICT,
-                        "CODEGEN_REVIEW_REQUIRED",
-                        "必须先构建成功并打开候选镜像预览，才能应用版本"
-                );
+            synchronized (moduleSourceLock) {
+                return applyLocked(sessionId);
             }
-            if (!session.applyVersionId().isBlank()) {
-                throw new ApiException(
-                        HttpStatus.CONFLICT,
-                        "CODEGEN_ALREADY_APPLIED",
-                        "该生成会话已经应用"
-                );
+        }
+    }
+
+    private SessionView applyLocked(String sessionId) {
+        CodegenSession session = requireSession(sessionId);
+        if (!"READY".equals(session.build().status())
+                || !"READY".equals(session.preview().status())) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "CODEGEN_REVIEW_REQUIRED",
+                    "必须先构建成功并打开候选镜像预览，才能应用版本"
+            );
+        }
+        if (!session.applyVersionId().isBlank()) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "CODEGEN_ALREADY_APPLIED",
+                    "该生成会话已经应用"
+            );
+        }
+        Path workspace = workspaceFor(sessionId);
+        Path targetRoot = targetRoot(session);
+        String sourceBaseline = session.formalSourceHash();
+        if ("module".equals(session.mode()) && sourceBaseline == null) {
+            sourceBaseline = legacyNewModuleBaseline(session, targetRoot);
+        }
+        if (sourceBaseline != null && !sourceBaseline.equals(formalSourceHash(targetRoot))) {
+            throw sourceChanged();
+        }
+        String versionId = UUID.randomUUID().toString();
+        List<CodegenVersion> previousVersions = loadVersions();
+        List<CodegenVersion> versions = new ArrayList<>(previousVersions);
+        String targetKey = versionTargetKey(session);
+        versions.replaceAll(version -> targetKey.equals(version.targetKey())
+                && Set.of("ACTIVE", "PENDING_RESTART", "READY", "PARTIALLY_ROLLED_BACK")
+                .contains(version.status())
+                ? version.withStatus("DEPRECATED")
+                : version);
+        versions.add(new CodegenVersion(
+                versionId,
+                targetKey,
+                session.moduleId(),
+                session.mode(),
+                "PENDING_RESTART",
+                session.sessionId(),
+                hashTree(workspace),
+                Instant.now().toString(),
+                repositoryRelative(targetRoot)
+        ));
+        CodegenSession applied = session.withApplied(
+                "APPLIED",
+                versionId,
+                Instant.now().toString()
+        );
+        publishReviewedSource(workspace, targetRoot, sourceBaseline, previousVersions, versions, applied);
+        inlinePreviewOwners.remove(sessionId);
+        standalonePreviews.remove(sessionId);
+        previewService.stop(sessionId);
+        journal.append(
+                "CODEGEN",
+                "MODULE_CONTROL",
+                sessionId,
+                null,
+                SystemModulePolicy.CODEGEN_MODULE_ID,
+                "apply",
+                "PENDING_RESTART",
+                "候选源码已应用，当前进程仍运行旧版本"
+        );
+        return view(requireSession(sessionId));
+    }
+
+    private void publishReviewedSource(Path workspace, Path target, String sourceBaseline,
+                                       List<CodegenVersion> previousVersions, List<CodegenVersion> versions,
+                                       CodegenSession applied) {
+        String versionId = applied.applyVersionId();
+        Path staged = target.resolveSibling(".codegen-stage-" + versionId);
+        Path previous = null;
+        boolean published = false;
+        boolean versionsSaved = false;
+        try {
+            copyDirectory(workspace, staged, true);
+            if (sourceBaseline != null && !sourceBaseline.equals(formalSourceHash(target))) {
+                throw sourceChanged();
             }
-            Path workspace = workspaceFor(sessionId);
-            Path targetRoot = targetRoot(session);
-            String versionId = UUID.randomUUID().toString();
-            Path versionSource = versionsDirectory.resolve(versionId).resolve("source");
-            if (Files.exists(targetRoot, LinkOption.NOFOLLOW_LINKS)) {
-                copyDirectory(targetRoot, versionSource);
-                moveToTrash(targetRoot, versionId, targetRoot.getFileName().toString());
+            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                copyDirectory(target, versionsDirectory.resolve(versionId).resolve("source"));
+                previous = moveToTrash(target, versionId, target.getFileName().toString());
             }
-            try {
-                copyDirectory(workspace, targetRoot, true);
-            } catch (RuntimeException exception) {
-                if (!Files.exists(targetRoot, LinkOption.NOFOLLOW_LINKS)
-                        && Files.isDirectory(versionSource, LinkOption.NOFOLLOW_LINKS)) {
-                    copyDirectory(versionSource, targetRoot);
-                }
-                throw exception;
-            }
-            String sourceHash = hashTree(targetRoot);
-            List<CodegenVersion> versions = new ArrayList<>(loadVersions());
-            String targetKey = versionTargetKey(session);
-            versions.replaceAll(version -> targetKey.equals(version.targetKey())
-                    && Set.of("ACTIVE", "PENDING_RESTART", "READY")
-                    .contains(version.status())
-                    ? version.withStatus("DEPRECATED")
-                    : version);
-            versions.add(new CodegenVersion(
-                    versionId,
-                    targetKey,
-                    session.moduleId(),
-                    session.mode(),
-                    "PENDING_RESTART",
-                    session.sessionId(),
-                    sourceHash,
-                    Instant.now().toString(),
-                    repositoryRelative(targetRoot)
-            ));
+            Files.move(staged, target);
+            published = true;
             saveVersions(versions);
-            CodegenSession applied = session.withApplied(
-                    "APPLIED",
-                    versionId,
-                    Instant.now().toString()
-            );
+            versionsSaved = true;
             saveSession(applied);
-            inlinePreviewOwners.remove(sessionId);
-            standalonePreviews.remove(sessionId);
-            previewService.stop(sessionId);
-            journal.append(
-                    "CODEGEN",
-                    "MODULE_CONTROL",
-                    sessionId,
-                    null,
-                    SystemModulePolicy.CODEGEN_MODULE_ID,
-                    "apply",
-                    "PENDING_RESTART",
-                    "候选源码已应用，当前进程仍运行旧版本"
-            );
-            return view(requireSession(sessionId));
+        } catch (IOException | RuntimeException exception) {
+            try {
+                if (published) moveToTrash(target, versionId, "failed-publication");
+                if (previous != null) Files.move(previous, target);
+                if (versionsSaved) saveVersions(previousVersions);
+            } catch (IOException | RuntimeException recoveryFailure) {
+                exception.addSuppressed(recoveryFailure);
+            }
+            if (Files.isDirectory(staged, LinkOption.NOFOLLOW_LINKS)) {
+                try {
+                    moveToTrash(staged, versionId, "failed-staging");
+                } catch (RuntimeException cleanupFailure) {
+                    exception.addSuppressed(cleanupFailure);
+                }
+            }
+            if (exception instanceof RuntimeException runtimeException) throw runtimeException;
+            throw new IllegalStateException("无法发布已审查的候选源码", exception);
         }
     }
 
@@ -795,92 +899,111 @@ public class CodegenService {
      * Roll back one step and automatically roll back all later steps in reverse order.
      */
     public SessionView rollbackStep(String sessionId, String stepId) {
-        CodegenSession current = requireSession(sessionId);
+        requireSession(sessionId);
         synchronized (lockFor(sessionId)) {
-            CodegenSession session = requireSession(sessionId);
-            int targetIndex = -1;
-            for (int index = 0; index < session.steps().size(); index++) {
-                if (session.steps().get(index).stepId().equals(stepId)) {
-                    targetIndex = index;
-                    break;
-                }
+            synchronized (moduleSourceLock) {
+                return rollbackStepLocked(sessionId, stepId);
             }
-            if (targetIndex < 0) {
-                throw new ApiException(
-                        HttpStatus.NOT_FOUND,
-                        "CODEGEN_STEP_NOT_FOUND",
-                        "生成步骤不存在：" + stepId
-                );
+        }
+    }
+
+    private SessionView rollbackStepLocked(String sessionId, String stepId) {
+        CodegenSession session = requireSession(sessionId);
+        int targetIndex = -1;
+        for (int index = 0; index < session.steps().size(); index++) {
+            if (session.steps().get(index).stepId().equals(stepId)) {
+                targetIndex = index;
+                break;
             }
-            boolean applied = !session.applyVersionId().isBlank();
-            Path workspace = workspaceFor(sessionId);
-            Path liveRoot = applied ? targetRoot(session) : null;
-            List<CodegenStep> steps = new ArrayList<>(session.steps());
-            boolean changed = false;
-            for (int index = steps.size() - 1; index >= targetIndex; index--) {
-                CodegenStep step = steps.get(index);
-                if ("ROLLED_BACK".equals(step.status())) {
-                    continue;
-                }
-                if (applied && !liveContentMatches(liveRoot.resolve(step.path()), step.afterContent())) {
-                    throw new ApiException(
-                            HttpStatus.CONFLICT,
-                            "CODEGEN_SOURCE_CONFLICT",
-                            "目标模块源码已在应用后发生变化，拒绝覆盖回滚：" + step.path()
-                    );
-                }
-                restoreFile(workspace, sessionId, step);
-                if (applied) {
-                    restoreFile(liveRoot, sessionId, step);
-                }
-                steps.set(index, step.withStatus("ROLLED_BACK"));
-                changed = true;
-            }
-            if (!changed) {
+        }
+        if (targetIndex < 0) {
+            throw new ApiException(
+                    HttpStatus.NOT_FOUND,
+                    "CODEGEN_STEP_NOT_FOUND",
+                    "生成步骤不存在：" + stepId
+            );
+        }
+        boolean applied = !session.applyVersionId().isBlank();
+        if (applied && loadVersions().stream().noneMatch(version ->
+                session.applyVersionId().equals(version.versionId())
+                        && Set.of("PENDING_RESTART", "ACTIVE", "PARTIALLY_ROLLED_BACK").contains(version.status()))) {
+            throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_SOURCE_CONFLICT",
+                    "此候选已由更新的正式版本替代，无法回滚");
+        }
+        Path workspace = workspaceFor(sessionId);
+        Path liveRoot = applied ? targetRoot(session) : null;
+        List<CodegenStep> steps = new ArrayList<>(session.steps());
+        boolean changed = false;
+        for (CodegenStep step : steps.subList(targetIndex, steps.size())) {
+            if (applied && !"ROLLED_BACK".equals(step.status())
+                    && !liveContentMatches(liveRoot.resolve(step.path()), step.afterContent())) {
                 throw new ApiException(
                         HttpStatus.CONFLICT,
-                        "CODEGEN_STEP_ALREADY_ROLLED_BACK",
-                        "该步骤及其后续步骤均已回滚"
+                        "CODEGEN_SOURCE_CONFLICT",
+                        "目标模块源码已在应用后发生变化，拒绝覆盖回滚：" + step.path()
                 );
             }
-            boolean allRolledBack = steps.stream()
-                    .allMatch(step -> "ROLLED_BACK".equals(step.status()));
-            String status = allRolledBack
-                    ? "ROLLED_BACK"
-                    : applied ? "PARTIALLY_ROLLED_BACK" : "GENERATED";
-            inlinePreviewOwners.remove(sessionId);
-            standalonePreviews.remove(sessionId);
-            previewService.stop(sessionId);
-            CodegenSession updated = session.withRollback(
-                    steps,
-                    status,
-                    allRolledBack
-                            ? "ROLLED_BACK"
-                            : "STALE",
-                    Instant.now().toString()
-            );
-            saveSession(updated);
-            if (applied) {
-                updateVersionStatus(
-                        session.applyVersionId(),
-                        allRolledBack ? "ROLLED_BACK" : "PARTIALLY_ROLLED_BACK"
-                );
-            }
-            journal.append(
-                    "CODEGEN",
-                    "MODULE_CONTROL",
-                    sessionId,
-                    stepId,
-                    SystemModulePolicy.CODEGEN_MODULE_ID,
-                    "rollback",
-                    "ROLLED_BACK",
-                    "已连带回滚后续生成步骤"
-            );
-            if (!allRolledBack && !applied) {
-                buildAsync(sessionId);
-            }
-            return view(requireSession(sessionId));
         }
+        for (int index = steps.size() - 1; index >= targetIndex; index--) {
+            CodegenStep step = steps.get(index);
+            if ("ROLLED_BACK".equals(step.status())) {
+                continue;
+            }
+            restoreFile(workspace, sessionId, step);
+            if (applied) {
+                restoreFile(liveRoot, sessionId, step);
+            }
+            steps.set(index, step.withStatus("ROLLED_BACK"));
+            changed = true;
+        }
+        if (!changed) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "CODEGEN_STEP_ALREADY_ROLLED_BACK",
+                    "该步骤及其后续步骤均已回滚"
+            );
+        }
+        boolean allRolledBack = steps.stream()
+                .allMatch(step -> "ROLLED_BACK".equals(step.status()));
+        if (applied && allRolledBack && "".equals(session.formalSourceHash())
+                && containsNoSourceFiles(liveRoot)) {
+            moveToTrash(liveRoot, sessionId, session.moduleId());
+        }
+        String status = allRolledBack
+                ? "ROLLED_BACK"
+                : applied ? "PARTIALLY_ROLLED_BACK" : "GENERATED";
+        inlinePreviewOwners.remove(sessionId);
+        standalonePreviews.remove(sessionId);
+        previewService.stop(sessionId);
+        CodegenSession updated = session.withRollback(
+                steps,
+                status,
+                allRolledBack
+                        ? "ROLLED_BACK"
+                        : "STALE",
+                Instant.now().toString()
+        );
+        saveSession(updated);
+        if (applied) {
+            updateVersionStatus(
+                    session.applyVersionId(),
+                    allRolledBack ? "ROLLED_BACK" : "PARTIALLY_ROLLED_BACK"
+            );
+        }
+        journal.append(
+                "CODEGEN",
+                "MODULE_CONTROL",
+                sessionId,
+                stepId,
+                SystemModulePolicy.CODEGEN_MODULE_ID,
+                "rollback",
+                "ROLLED_BACK",
+                "已连带回滚后续生成步骤"
+        );
+        if (!allRolledBack && !applied) {
+            buildAsync(sessionId);
+        }
+        return view(requireSession(sessionId));
     }
 
     /** Return before and after content for one explicit diff review. */
@@ -1138,6 +1261,12 @@ public class CodegenService {
         if (prompt.isBlank() || prompt.length() > 8000) {
             throw invalidRequest("prompt 必须包含 1 至 8000 个字符");
         }
+        if (request.sourceSessionId() != null && (!"module".equals(mode)
+                || !request.sourceSessionId().matches("[A-Za-z0-9_-]{1,100}")
+                || !MODULE_ID.matcher(trim(request.targetModuleId())).matches()
+                || SystemModulePolicy.hasReservedPrefix(trim(request.targetModuleId())))) {
+            throw invalidRequest("继续修改候选需要有效的会话 ID 和业务模块 ID");
+        }
         validateModuleInputs(request, mode);
         validateMotionNodes(request.motionNodes());
         validateMotionAnnotations(request.motionAnnotations());
@@ -1315,6 +1444,96 @@ public class CodegenService {
         }
         Path source = requireBusinessModuleSource(targetModule);
         return new Target(targetModule, "module", "", source);
+    }
+
+    private record CandidateSource(String formalSourceHash, List<CodegenStep> steps) {}
+
+    private CandidateSource copyCandidateSource(String sessionId, String moduleId, Path destination) {
+        synchronized (lockFor(sessionId)) {
+            CodegenSession origin = requireSession(sessionId);
+            if (!"module".equals(origin.mode()) || !moduleId.equals(origin.moduleId())
+                    || !sessionId.equals(origin.sessionId())) {
+                throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_CANDIDATE_TARGET_MISMATCH",
+                        "候选会话与所选模块不匹配，请重新选择生成目标");
+            }
+            Path source = workspaceFor(sessionId);
+            if (!"GENERATED".equals(origin.status()) || !origin.applyVersionId().isBlank()
+                    || !isCandidateSourceDirectory(source)) {
+                throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_CANDIDATE_UNAVAILABLE",
+                        "候选已应用、已回滚或源码不可用，请重新选择生成目标");
+            }
+            String baseline = origin.formalSourceHash();
+            Path formalSource = moduleSourceDirectory.resolve(moduleId);
+            if (baseline == null) baseline = legacyNewModuleBaseline(origin, formalSource);
+            copyDirectory(source, destination, true);
+            return new CandidateSource(baseline, origin.steps().stream()
+                    .filter(step -> !"ROLLED_BACK".equals(step.status()))
+                    .toList());
+        }
+    }
+
+    private List<CodegenStep> mergeCandidateSteps(List<CodegenStep> inherited, List<CodegenStep> changes) {
+        Map<String, CodegenStep> byPath = new LinkedHashMap<>();
+        inherited.forEach(step -> byPath.put(step.path(), step));
+        for (CodegenStep change : changes) {
+            CodegenStep previous = byPath.remove(change.path());
+            byPath.put(change.path(), previous == null ? change : new CodegenStep(
+                    change.stepId(), change.index(), change.title(), change.path(), change.status(),
+                    previous.existedBefore(), previous.beforeContent(), change.afterContent()));
+        }
+        List<CodegenStep> merged = new ArrayList<>();
+        for (CodegenStep step : byPath.values()) {
+            int index = merged.size() + 1;
+            merged.add(new CodegenStep("s" + index, index, step.title(), step.path(), step.status(),
+                    step.existedBefore(), step.beforeContent(), step.afterContent()));
+        }
+        return merged;
+    }
+
+    private boolean isCandidateSourceDirectory(Path source) {
+        if (!Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)
+                || Files.isSymbolicLink(source) || Files.isSymbolicLink(source.getParent())) {
+            return false;
+        }
+        try {
+            return source.toRealPath().equals(workspacesDirectory.toRealPath()
+                    .resolve(workspacesDirectory.relativize(source)));
+        } catch (IOException exception) {
+            return false;
+        }
+    }
+
+    private String legacyNewModuleBaseline(CodegenSession session, Path formalSource) {
+        boolean createdPom = session.steps().stream().anyMatch(step -> "pom.xml".equals(step.path())
+                && !step.existedBefore() && !"ROLLED_BACK".equals(step.status()));
+        if (createdPom && Files.notExists(formalSource, LinkOption.NOFOLLOW_LINKS)) return "";
+        throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_CANDIDATE_UNAVAILABLE",
+                "此历史候选缺少可核对的正式源码版本，请选择已应用的模块重新生成");
+    }
+
+    private boolean containsNoSourceFiles(Path source) {
+        Path build = source.resolve("target");
+        try (Stream<Path> paths = Files.walk(source)) {
+            return paths.noneMatch(path -> !path.startsWith(build)
+                    && !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS));
+        } catch (IOException exception) {
+            throw new IllegalStateException("读取回滚后的模块目录失败", exception);
+        }
+    }
+
+    private String formalSourceHash(Path source) {
+        if (Files.notExists(source, LinkOption.NOFOLLOW_LINKS)) {
+            return "";
+        }
+        if (!Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(source)) {
+            throw sourceChanged();
+        }
+        return hashTree(source);
+    }
+
+    private ApiException sourceChanged() {
+        return new ApiException(HttpStatus.CONFLICT, "CODEGEN_SOURCE_CHANGED",
+                "正式模块源码已变更，请从最新版本重新生成候选");
     }
 
     private Path requireBusinessModuleSource(String moduleId) {
@@ -1797,26 +2016,29 @@ public class CodegenService {
     ) {
         Path pom = workspace.resolve("pom.xml");
         if (Files.isRegularFile(pom, LinkOption.NOFOLLOW_LINKS)) {
+            String original = readText(pom);
             String normalizedPom = ensureModuleArtifactId(
-                    normalizeGeneratedPom(readText(pom), "../../pom.xml"),
+                    normalizeGeneratedPom(original, "../../pom.xml"),
                     moduleId
             );
             writeText(pom, normalizedPom);
-            replaceStepContent(steps, "pom.xml", normalizedPom);
+            recordNormalizedContent(steps, "pom.xml", original, normalizedPom);
         }
 
         Path manifest = workspace.resolve(MODULE_RESOURCE_ROOT + "orderly-ui/module.json");
         if (Files.isRegularFile(manifest, LinkOption.NOFOLLOW_LINKS)) {
             try {
+                String original = readText(manifest);
                 String normalizedManifest = normalizeModuleUiManifest(
-                        readText(manifest),
+                        original,
                         moduleId,
                         fallbackQueryId
                 );
                 writeText(manifest, normalizedManifest);
-                replaceStepContent(
+                recordNormalizedContent(
                         steps,
                         MODULE_RESOURCE_ROOT + "orderly-ui/module.json",
+                        original,
                         normalizedManifest
                 );
             } catch (IllegalArgumentException | IOException exception) {
@@ -1836,9 +2058,10 @@ public class CodegenService {
         }
     }
 
-    private void replaceStepContent(
+    private void recordNormalizedContent(
             List<CodegenStep> steps,
             String path,
+            String original,
             String content
     ) {
         for (int index = 0; index < steps.size(); index++) {
@@ -1847,6 +2070,11 @@ public class CodegenService {
                 steps.set(index, step.withAfterContent(content));
                 return;
             }
+        }
+        if (!original.equals(content)) {
+            int index = steps.size() + 1;
+            steps.add(new CodegenStep("s" + index, index, "规范化 " + path, path, "GENERATED",
+                    true, original, content));
         }
     }
 
@@ -2234,7 +2462,7 @@ public class CodegenService {
         }
     }
 
-    private void moveToTrash(Path source, String namespace, String name) {
+    private Path moveToTrash(Path source, String namespace, String name) {
         String safeNamespace = namespace.replaceAll("[^A-Za-z0-9_-]", "_");
         String safeName = name.replaceAll("[^A-Za-z0-9._-]", "_");
         Path target = trashDirectory
@@ -2244,9 +2472,9 @@ public class CodegenService {
         requireInside(trashDirectory, target, "代码生成回收站路径越界");
         try {
             Files.createDirectories(target.getParent());
-            Files.move(source, target);
+            return Files.move(source, target);
         } catch (IOException exception) {
-            throw new IllegalStateException("移动到代码生成回收站失败：" + name);
+            throw new IllegalStateException("移动到代码生成回收站失败：" + name, exception);
         }
     }
 
@@ -2723,8 +2951,20 @@ public class CodegenService {
             List<Attachment> attachments,
             boolean attachmentsConfirmed,
             Long modelSettingsVersion,
-            boolean interactivePreview
+            boolean interactivePreview,
+            String sourceSessionId
     ) {
+        public GenerateRequest(String mode, String prompt, String targetModuleId, String motionTarget,
+                               String themeId, List<Map<String, Object>> moduleCatalog,
+                               List<Map<String, Object>> motionScopes, List<Map<String, Object>> motionNodes,
+                               List<Map<String, Object>> motionAnnotations, String model, String reasoningEffort,
+                               List<Attachment> attachments, boolean attachmentsConfirmed, Long modelSettingsVersion,
+                               boolean interactivePreview) {
+            this(mode, prompt, targetModuleId, motionTarget, themeId, moduleCatalog, motionScopes,
+                    motionNodes, motionAnnotations, model, reasoningEffort, attachments, attachmentsConfirmed,
+                    modelSettingsVersion, interactivePreview, null);
+        }
+
         public GenerateRequest(String mode, String prompt, String targetModuleId, String motionTarget,
                                String themeId, List<Map<String, Object>> moduleCatalog,
                                List<Map<String, Object>> motionScopes, List<Map<String, Object>> motionNodes,
@@ -2770,6 +3010,7 @@ public class CodegenService {
             String status,
             List<CodegenStep> steps,
             Map<String, Object> interfaces,
+            String formalSourceHash,
             BuildState build,
             PreviewState preview,
             String applyVersionId,
@@ -2796,6 +3037,7 @@ public class CodegenService {
                     status,
                     steps,
                     interfaces,
+                    formalSourceHash,
                     nextBuild,
                     preview,
                     applyVersionId,
@@ -2819,6 +3061,7 @@ public class CodegenService {
                     status,
                     steps,
                     interfaces,
+                    formalSourceHash,
                     build,
                     nextPreview,
                     applyVersionId,
@@ -2846,6 +3089,7 @@ public class CodegenService {
                     nextStatus,
                     steps,
                     interfaces,
+                    formalSourceHash,
                     build,
                     new PreviewState("STOPPED", "", ""),
                     versionId,
@@ -2874,6 +3118,7 @@ public class CodegenService {
                     nextStatus,
                     List.copyOf(nextSteps),
                     interfaces,
+                    formalSourceHash,
                     new BuildState(
                             buildStatus,
                             "步骤回滚后需要重新构建",

@@ -608,6 +608,141 @@ class CodegenServiceTest {
     }
 
     @Test
+    void continuesUnappliedTimerAndKeepsFormalModuleSelectionIndependent() throws Exception {
+        TestContext context = contextWithTheme();
+        Files.writeString(tempDir.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>com.orderly</groupId>
+                <artifactId>orderly</artifactId><version>0.1.0</version><packaging>pom</packaging></project>
+                """);
+        String css = "src/main/resources/orderly-ui/module.css";
+        String script = "src/main/resources/orderly-ui/module.js";
+        CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
+        when(runner.propose(any(), any(), any(), any(), any())).thenAnswer(call -> {
+            Map<String, Object> payload = call.getArgument(0);
+            String target = payload.get("targetModuleId").toString();
+            Map<?, ?> files = (Map<?, ?>) payload.get("files");
+            var proposal = context.mapper().createObjectNode();
+            var steps = proposal.put("summary", "timer marks").putArray("steps");
+            if (target.isEmpty()) {
+                proposal.put("moduleId", "module_timer");
+                assertThat(files).isEmpty();
+                Map.of(
+                        "pom.xml", """
+                                <project><modelVersion>4.0.0</modelVersion>
+                                <parent><groupId>com.orderly</groupId><artifactId>orderly</artifactId>
+                                <version>0.1.0</version></parent><artifactId>module_timer</artifactId>
+                                <dependencies><dependency><groupId>com.orderly</groupId>
+                                <artifactId>orderly-kernel</artifactId><version>0.1.0</version></dependency>
+                                </dependencies></project>
+                                """,
+                        "src/main/resources/META-INF/services/com.orderly.kernel.OrderlyModule", "Timer",
+                        "src/main/resources/orderly-modules/module_timer.json", """
+                                {"moduleId":"module_timer","title":"Timer","description":"Timer",
+                                 "order":1,"actions":[],"plannerRules":[],
+                                 "queries":[{"id":"timer.read","title":"Read","description":"Read","parameters":[]}]}
+                                """,
+                        "src/main/resources/orderly-ui/module.json", "{}",
+                        script, "export default function mount() {}",
+                        css, ".original { opacity: 1; }",
+                        "src/main/java/Timer.java", "class Timer {}"
+                ).forEach((path, body) -> steps.addObject().put("path", path).put("content", body));
+            } else if ("module_timer".equals(target)) {
+                assertThat(payload.get("prompt")).isEqualTo("请在秒表和倒计时中加入标记功能");
+                assertThat(payload).doesNotContainKey("sourceSessionId");
+                assertThat(files.get(css)).isEqualTo(".original { opacity: 1; }");
+                assertThat(files.get(script)).isEqualTo("export default function mount() {}");
+                steps.addObject().put("path", css).put("content", ".marks { opacity: 1; }");
+            } else if ("module_calendar".equals(target)) {
+                assertThat(files.get("calendar.txt")).isEqualTo("selected formal module");
+                assertThat(files.get(css)).isNull();
+                return context.mapper().readTree("""
+                        {"kind":"NO_CANDIDATE","reason":"OUT_OF_SCOPE"}
+                        """);
+            } else {
+                throw new AssertionError("Unexpected selected module " + target);
+            }
+            return proposal;
+        });
+        var service = service(context, runner, mock(CodegenPreviewService.class));
+        try {
+            var parent = service.generate(moduleRequest("", null, "生成一个计时器"));
+            Path codegen = tempDir.resolve(".orderly-data/codegen");
+            Path parentSource = codegen.resolve("workspaces").resolve(parent.sessionId()).resolve("source");
+            var child = service.generate(moduleRequest("module_timer", parent.sessionId(),
+                    "请在秒表和倒计时中加入标记功能"));
+            Path childSource = codegen.resolve("workspaces").resolve(child.sessionId()).resolve("source");
+
+            assertThat(child.sessionId()).isNotEqualTo(parent.sessionId());
+            assertThat(child.steps()).hasSize(parent.steps().size());
+            assertThat(child.steps()).filteredOn(step -> css.equals(step.path())).singleElement()
+                    .satisfies(step -> assertThat(step.existedBefore()).isFalse());
+            assertThat(Files.readString(childSource.resolve(css))).contains(".marks");
+            assertThat(Files.readString(parentSource.resolve(css))).contains(".original");
+            assertThat(Files.readString(childSource.resolve(script))).isEqualTo(Files.readString(parentSource.resolve(script)));
+            assertThat(context.moduleSource().resolve("module_timer")).doesNotExist();
+
+            assertThatThrownBy(() -> service.generate(moduleRequest("module_calendar", parent.sessionId(), "edit")))
+                    .isInstanceOfSatisfying(ApiException.class, error ->
+                            assertThat(error.code()).isEqualTo("CODEGEN_CANDIDATE_TARGET_MISMATCH"));
+            var missingTask = UUID.randomUUID();
+            service.startGeneration(missingTask, moduleRequest("module_timer", "missing-session", "edit"));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            var failed = service.generationTask(missingTask.toString());
+            while (failed.status() == CodegenService.GenerationStatus.RUNNING && System.nanoTime() < deadline) {
+                Thread.sleep(25);
+                failed = service.generationTask(missingTask.toString());
+            }
+            assertThat(failed.status()).isEqualTo(CodegenService.GenerationStatus.FAILED);
+            assertThat(failed.stage()).isEqualTo(CodegenService.GenerationStage.PREPARING);
+            assertThat(failed.message()).contains("生成会话不存在", "诊断 ID");
+
+            Path calendar = Files.createDirectories(context.moduleSource().resolve("module_calendar"));
+            Files.writeString(calendar.resolve("calendar.txt"), "selected formal module");
+            assertThatThrownBy(() -> service.generate(moduleRequest("module_calendar", null, "edit")))
+                    .isInstanceOfSatisfying(ApiException.class, error ->
+                            assertThat(error.code()).isEqualTo("CODEGEN_NO_CANDIDATE"));
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void refusesToApplyCandidateAfterAnotherVersionCreatesTheFormalModule() throws Exception {
+        TestContext context = contextWithTheme();
+        var service = service(context, mock(CodegenProposalRunner.class), mock(CodegenPreviewService.class));
+        try {
+            String sessionId = UUID.randomUUID().toString();
+            String moduleId = "module_timer";
+            Path data = tempDir.resolve(".orderly-data/codegen");
+            Path candidate = Files.createDirectories(data.resolve("workspaces").resolve(sessionId).resolve("source"));
+            Files.writeString(candidate.resolve("pom.xml"), "candidate");
+            Path sessionFile = data.resolve("sessions").resolve(sessionId + ".json");
+            context.mapper().writeValue(sessionFile.toFile(), new CodegenService.CodegenSession(
+                    1, sessionId, "module", "module", "", moduleId, moduleId, "edit", "candidate",
+                    "GENERATED", List.of(), Map.of(), "",
+                    new CodegenService.BuildState("READY", "", "", "", ""),
+                    new CodegenService.PreviewState("READY", "", ""), "", "", "", ""));
+            Path live = Files.createDirectories(context.moduleSource().resolve(moduleId));
+            Files.writeString(live.resolve("pom.xml"), "newer formal version");
+
+            assertThatThrownBy(() -> service.apply(sessionId))
+                    .isInstanceOfSatisfying(ApiException.class, error ->
+                            assertThat(error.code()).isEqualTo("CODEGEN_SOURCE_CHANGED"));
+            assertThat(Files.readString(live.resolve("pom.xml"))).isEqualTo("newer formal version");
+            assertThat(service.versions()).isEmpty();
+            assertThat(service.session(sessionId).applyVersionId()).isEmpty();
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    private CodegenService.GenerateRequest moduleRequest(String moduleId, String sourceSessionId, String prompt) {
+        return new CodegenService.GenerateRequest("module", prompt, moduleId, "", "paper",
+                List.of(), List.of(), List.of(), List.of(), null, null, List.of(), false, null,
+                false, sourceSessionId);
+    }
+
+    @Test
     void rejectsIncompleteNewModuleProposalBeforeBuild() throws Exception {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
