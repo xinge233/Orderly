@@ -32,7 +32,7 @@
       "parameters": [
         { "name": "rootId", "type": "string", "required": false, "description": "授权根 ID；缺省使用应用工作区" },
         { "name": "path", "type": "string", "required": true, "description": "根内相对文件路径" },
-        { "name": "content", "type": "string", "required": true, "description": "UTF-8 文本内容" },
+        { "name": "content", "type": "string", "required": false, "description": "UTF-8 文本内容；新建时缺省为空，覆盖时必须明确提供" },
         { "name": "overwrite", "type": "boolean", "required": false, "description": "是否允许覆盖已有普通文件" }
       ],
       "outputSchema": {

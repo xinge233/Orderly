@@ -19,6 +19,7 @@ import com.orderly.kernel.ModuleReminder;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -194,6 +195,138 @@ class OrderlyIntegrationTest {
                         .content(body.replace("\"confirmed\":true", "\"confirmed\":false")))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("INVALID_FILE_ROOT_REQUEST"));
+    }
+
+    @Test
+    void manualCreationConsumesConfirmationAndNumbersDefaultNamesWithoutGrantingWriteAccess(@TempDir Path root) throws Exception {
+        Path parent = Files.createDirectory(root.resolve("current"));
+        Files.writeString(parent.resolve("新建文件.txt"), "已有");
+        String rootId = runtime.authorizeSessionFileRoot(root.toString(), "人工创建测试").id();
+        try {
+            mockMvc.perform(post("/api/file-browser-mutations")
+                            .header("X-Orderly-Action", "file-browser-mutation")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of("moduleId", "module_calendar",
+                                    "rootId", rootId, "path", "current", "operation", "text"))))
+                    .andExpect(status().isNotFound());
+            String token = prepareFileBrowserAction(rootId, "current", "text");
+            mockMvc.perform(post("/api/file-browser-mutations/{token}", token)
+                            .header("X-Orderly-Action", "file-browser-mutation")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"confirmed\":false}"))
+                    .andExpect(status().isBadRequest());
+            assertThat(parent.resolve("新建文件 (2).txt")).doesNotExist();
+
+            MvcResult created = commitFileBrowserAction(token, "")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.origin").value("FILE_BROWSER"))
+                    .andExpect(jsonPath("$.status").value("COMPLETED"))
+                    .andExpect(jsonPath("$.steps[0].output.path").value("current/新建文件 (2).txt"))
+                    .andReturn();
+            assertThat(parent.resolve("新建文件.txt")).hasContent("已有");
+            assertThat(parent.resolve("新建文件 (2).txt")).isEmptyFile();
+            commitFileBrowserAction(token, "").andExpect(status().isBadRequest());
+            assertThat(parent.resolve("新建文件 (3).txt")).doesNotExist();
+
+            Files.writeString(parent.resolve("新建文件 (2).txt"), "创建后内容已变化");
+            String executionId = objectMapper.readTree(created.getResponse().getContentAsString())
+                    .path("executionId").asText();
+            mockMvc.perform(post("/api/executions/{executionId}/rollback", executionId))
+                    .andExpect(status().isBadRequest());
+            mockMvc.perform(post("/api/executions/{executionId}/rollback", executionId)
+                            .header("X-Orderly-Action", "confirm-file-browser-rollback"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.steps[0].status").value("ROLLBACK_FAILED"));
+            assertThat(parent.resolve("新建文件 (2).txt")).hasContent("创建后内容已变化");
+
+            String folder = prepareFileBrowserAction(rootId, "current", "mkdir");
+            commitFileBrowserAction(folder, "../escaped").andExpect(status().isBadRequest());
+            assertThat(root.resolve("escaped")).doesNotExist();
+            commitFileBrowserAction(prepareFileBrowserAction(rootId, "current", "mkdir"), "新目录")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("COMPLETED"));
+            assertThat(parent.resolve("新目录")).isDirectory();
+
+            mockMvc.perform(post("/api/modules/module_fs/actions/fs.mkdir")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of("confirmed", true,
+                                    "arguments", Map.of("rootId", rootId, "path", "current/未经授权")))))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("FAILED_ROLLED_BACK"));
+            assertThat(parent.resolve("未经授权")).doesNotExist();
+        } finally {
+            runtime.revokeFileRoot(rootId);
+        }
+    }
+
+    @Test
+    void manualTrashRejectsChangedSelectionAndRestoresFromReadOnlyRoot(@TempDir Path root) throws Exception {
+        Path selected = Files.writeString(root.resolve("selected.txt"), "原件");
+        String rootId = runtime.authorizeSessionFileRoot(root.toString(), "人工回收测试").id();
+        try {
+            String outdated = prepareFileBrowserAction(rootId, "selected.txt", "trash");
+            Files.writeString(selected, "目标已修改");
+            commitFileBrowserAction(outdated, "").andExpect(status().isBadRequest());
+            assertThat(selected).hasContent("目标已修改");
+
+            String token = prepareFileBrowserAction(rootId, "selected.txt", "trash");
+            MvcResult trashed = commitFileBrowserAction(token, "")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("COMPLETED"))
+                    .andReturn();
+            assertThat(selected).doesNotExist();
+            String trashId = objectMapper.readTree(trashed.getResponse().getContentAsString())
+                    .path("steps").get(0).path("output").path("trashEntry").path("id").asText();
+            mockMvc.perform(post("/api/modules/module_fs/actions/fs.restore")
+                            .header("X-Orderly-Action", "confirm-file-browser-action")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of("confirmed", true,
+                                    "arguments", Map.of("trashId", trashId)))))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("COMPLETED"));
+            assertThat(selected).hasContent("目标已修改");
+
+            MvcResult recycledAgain = commitFileBrowserAction(prepareFileBrowserAction(rootId, "selected.txt", "trash"), "")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("COMPLETED"))
+                    .andReturn();
+            var replacedRecord = objectMapper.readTree(recycledAgain.getResponse().getContentAsString());
+            Path trashRoot = root.getRoot().equals(runtime.dataRoot().getRoot())
+                    ? runtime.dataRoot().resolve("trash") : root.getRoot().resolve(".orderly-trash");
+            Path stored = trashRoot.resolve(replacedRecord.path("executionId").asText()).resolve("a1").resolve("selected.txt");
+            Files.writeString(stored, "回收件已被替换");
+            String replacedId = replacedRecord.path("steps").get(0).path("output").path("trashEntry").path("id").asText();
+            mockMvc.perform(post("/api/modules/module_fs/actions/fs.restore")
+                            .header("X-Orderly-Action", "confirm-file-browser-action")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of("confirmed", true,
+                                    "arguments", Map.of("trashId", replacedId)))))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("FAILED_ROLLED_BACK"));
+            assertThat(selected).doesNotExist();
+            assertThat(stored).hasContent("回收件已被替换");
+        } finally {
+            runtime.revokeFileRoot(rootId);
+        }
+    }
+
+    private String prepareFileBrowserAction(String rootId, String path, String operation) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/file-browser-mutations")
+                        .header("X-Orderly-Action", "file-browser-mutation")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("moduleId", "module_fs", "rootId", rootId, "path", path, "operation", operation))))
+                .andExpect(status().isOk())
+                .andReturn();
+        return objectMapper.readTree(result.getResponse().getContentAsString()).path("token").asText();
+    }
+
+    private org.springframework.test.web.servlet.ResultActions commitFileBrowserAction(String token, String name)
+            throws Exception {
+        return mockMvc.perform(post("/api/file-browser-mutations/{token}", token)
+                .header("X-Orderly-Action", "file-browser-mutation")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("confirmed", true, "name", name))));
     }
 
     @Test

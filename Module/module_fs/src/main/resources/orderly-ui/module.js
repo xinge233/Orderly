@@ -107,6 +107,7 @@ export default async function mount(root, context) {
         path: "",
         entries: [],
         selectedPath: "",
+        draft: null,
         search: "",
         mode: "files",
         trash: [],
@@ -164,12 +165,11 @@ export default async function mount(root, context) {
     headingCopy.append(
         make("p", "fs-ui-eyebrow", "LOCAL FILES"),
         title,
-        make("p", "fs-ui-muted", "本地磁盘、授权目录、项目回收站与本地文件摘要。")
+        make("p", "fs-ui-muted", "本地磁盘、项目回收站与本地文件摘要。")
     );
     heading.append(iconNode("folder", 26, "fs-ui-heading__icon"), headingCopy);
 
     const headerActions = make("div", "fs-ui-header__actions");
-    const authButton = button("授权目录", "shield", "fs-ui-button--primary");
     const refreshButton = iconButton("刷新当前目录", "refresh");
     const aiRiskControl = make("button", "fs-ui-ai-risk");
     aiRiskControl.type = "button";
@@ -185,7 +185,7 @@ export default async function mount(root, context) {
         make("span", "fs-ui-ai-risk__label", "AI 风险"),
         aiRiskTrack
     );
-    headerActions.append(aiRiskControl, refreshButton, authButton);
+    headerActions.append(aiRiskControl, refreshButton);
     header.append(heading, headerActions);
 
     const notice = make("div", "fs-ui-notice");
@@ -195,35 +195,9 @@ export default async function mount(root, context) {
             "span",
             "",
             "默认显示本地磁盘；网络映射盘不显示。点击磁盘即开启本次运行的只读访问，"
-                + "需要跨重启保留时再单独记住授权。每次只读取当前文件夹的直接子项。"
+                + "手动变更仅对本次生效。每次只读取当前文件夹的直接子项。"
         )
     );
-
-    const authForm = make("form", "fs-ui-auth");
-    authForm.hidden = true;
-    const authTitle = make("h2", "", "授权本地目录");
-    const authPath = make("input");
-    authPath.placeholder = "例如 D:\\资料";
-    authPath.setAttribute("aria-label", "本地绝对目录");
-    const authLabel = make("input");
-    authLabel.placeholder = "显示名称，可留空";
-    authLabel.setAttribute("aria-label", "文件根显示名称");
-    const authWrite = make("input");
-    authWrite.type = "checkbox";
-    const authDelete = make("input");
-    authDelete.type = "checkbox";
-    const authLegend = make("div", "fs-ui-auth__capabilities");
-    const writeLabel = make("label", "fs-ui-check");
-    writeLabel.append(authWrite, make("span", "", "允许写入普通文件"));
-    const deleteLabel = make("label", "fs-ui-check");
-    deleteLabel.append(authDelete, make("span", "", "允许移入项目回收站"));
-    authLegend.append(writeLabel, deleteLabel);
-    const authActions = make("div", "fs-ui-auth__actions");
-    const cancelAuth = button("取消", "close", "fs-ui-button--secondary");
-    const submitAuth = button("确认授权", "check", "fs-ui-button--primary");
-    submitAuth.type = "submit";
-    authActions.append(cancelAuth, submitAuth);
-    authForm.append(authTitle, authPath, authLabel, authLegend, authActions);
 
     const riskDialogTitleId = "fs-ui-risk-dialog-title";
     const riskDialogDescriptionId = "fs-ui-risk-dialog-description";
@@ -268,7 +242,7 @@ export default async function mount(root, context) {
     detail.setAttribute("aria-label", "文件详情");
     layout.append(rootRail, browser, detail);
 
-    panel.append(header, notice, authForm, layout, riskDialog);
+    panel.append(header, notice, layout, riskDialog);
     root.replaceChildren(panel);
 
     const uploadInput = make("input");
@@ -303,14 +277,6 @@ export default async function mount(root, context) {
 
     function currentDirectory() {
         return state.mode === "trash" ? "" : state.path;
-    }
-
-    function canWrite() {
-        return Boolean(activeRoot()?.write);
-    }
-
-    function canDelete() {
-        return Boolean(activeRoot()?.delete);
     }
 
     function updateAiRiskControl() {
@@ -593,7 +559,7 @@ export default async function mount(root, context) {
         const customRoots = state.roots.filter((root) => !volumeRootIds().has(root.id));
         if (customRoots.length) {
             const customHeading = make("header", "fs-ui-panel-heading fs-ui-panel-heading--nested");
-            customHeading.append(make("h2", "", "授权目录"));
+            customHeading.append(make("h2", "", "已保存目录"));
             rootRail.append(customHeading);
         }
         if (!state.volumes.length && !customRoots.length) {
@@ -674,13 +640,15 @@ export default async function mount(root, context) {
             loadDirectory();
         });
         const newFolder = button("新建目录", "folder", "fs-ui-button--secondary");
-        newFolder.disabled = !canWrite() || state.mode === "trash";
-        newFolder.addEventListener("click", createDirectory);
+        newFolder.disabled = !activeRoot() || state.mode === "trash";
+        newFolder.title = "在当前文件夹创建目录，点击其他位置时使用默认名称";
+        newFolder.addEventListener("click", () => startCreation("mkdir"));
         const newText = button("新建文本", "file", "fs-ui-button--secondary");
-        newText.disabled = !canWrite() || state.mode === "trash";
-        newText.addEventListener("click", createTextFile);
+        newText.disabled = !activeRoot() || state.mode === "trash";
+        newText.title = "在当前文件夹创建空文本，点击其他位置时使用默认名称";
+        newText.addEventListener("click", () => startCreation("text"));
         const upload = button("上传", "download", "fs-ui-button--secondary");
-        upload.disabled = !canWrite() || state.mode === "trash" || !activeRoot();
+        upload.disabled = state.mode === "trash" || !activeRoot();
         upload.addEventListener("click", () => uploadInput.click());
         const trashButton = button(
             state.mode === "trash" ? "返回文件" : "回收站",
@@ -877,6 +845,7 @@ export default async function mount(root, context) {
     }
 
     function renderFileTable(host) {
+        if (state.draft && !state.draft.pending) removeCreationDraft(state.draft);
         const entries = filteredEntries();
         host.replaceChildren();
         const table = make("table", "fs-ui-table");
@@ -929,8 +898,14 @@ export default async function mount(root, context) {
                 make("td", "", entry.directory ? "—" : formatSize(entry.size)),
                 make("td", "", formatTime(entry.modifiedAt))
             );
+            row.addEventListener("click", (event) => {
+                if (!event.target.closest("button")) selectEntry(entry);
+            });
             row.addEventListener("keydown", (event) => {
-                if (event.key === "Enter") {
+                if (event.key === " " && event.target === row) {
+                    event.preventDefault();
+                    selectEntry(entry);
+                } else if (event.key === "Enter") {
                     event.preventDefault();
                     if (entry.directory) openDirectory(entry.path);
                     else selectEntry(entry);
@@ -1032,10 +1007,10 @@ export default async function mount(root, context) {
             actions.append(open, preview, summary);
         }
         const rename = button("移动或重命名", "route", "fs-ui-button--secondary");
-        rename.disabled = !canWrite();
+        rename.disabled = !activeRoot();
         rename.addEventListener("click", () => moveEntry(entry, rename));
         const remove = button("移入回收站", "trash", "fs-ui-button--danger");
-        remove.disabled = !canDelete();
+        remove.disabled = !activeRoot();
         remove.addEventListener("click", () => trashEntry(entry, remove));
         actions.append(rename, remove);
 
@@ -1064,17 +1039,17 @@ export default async function mount(root, context) {
             await loadPreview(entry, preview.nextOffset, next);
         });
         const save = button("保存覆盖", "check", "fs-ui-button--primary");
-        save.disabled = !canWrite() || !activeRoot() || preview.editable !== true;
+        save.disabled = !activeRoot() || preview.editable !== true;
         save.addEventListener("click", async () => {
             if (!window.confirm("确认覆盖当前文件？旧内容会先进入项目回收站。")) return;
             setBusy(save, true, "保存中…");
             try {
-                await context.executeAction("fs.write", {
+                await executeConfirmedMutation("fs.write", {
                     rootId: state.activeRootId,
                     path: preview.path,
                     content: editor.value,
                     overwrite: true
-                }, true);
+                });
                 notify("文件已保存");
                 state.preview = { ...preview, content: editor.value };
                 await loadDirectory();
@@ -1173,10 +1148,10 @@ export default async function mount(root, context) {
                 const empty = make("div", "fs-ui-empty");
                 empty.append(
                     make("strong", "", "尚未发现可用文件位置"),
-                    make("p", "", "等待本地磁盘读取完成，或通过“授权目录”添加自定义目录。")
+                    make("p", "", "等待本地磁盘读取完成后刷新。")
                 );
                 replaceBrowser([empty]);
-                renderEmptyDetail("选择本地磁盘或授权目录后即可浏览。");
+                renderEmptyDetail("选择本地磁盘或已保存目录后即可浏览。");
             }
         } catch (error) {
             fail(error);
@@ -1246,36 +1221,106 @@ export default async function mount(root, context) {
         loadDirectory();
     }
 
-    async function createDirectory() {
-        const name = window.prompt("请输入新目录名称或根内相对路径");
-        if (!name?.trim()) return;
-        const target = joinPath(state.path, name.trim());
-        try {
-            await context.executeAction("fs.mkdir", {
-                rootId: state.activeRootId,
-                path: target
-            }, true);
-            notify("目录已创建");
-            await loadDirectory();
-        } catch (error) {
-            fail(error);
+    function requireCompleted(record) {
+        if (record?.status !== "COMPLETED") {
+            throw new Error(record?.steps?.find((step) => step.status === "FAILED")?.message || "文件操作失败");
         }
+        return record.steps?.[0]?.output;
     }
 
-    async function createTextFile() {
-        const name = window.prompt("请输入新文本文件路径，例如 笔记.txt");
-        if (!name?.trim()) return;
-        const content = window.prompt("请输入初始文本内容，可留空", "") ?? "";
+    const manualActionOptions = { headers: { "X-Orderly-Action": "confirm-file-browser-action" } };
+
+    async function executeConfirmedMutation(action, argumentsValue) {
+        return requireCompleted(await context.executeAction(action, argumentsValue, true, manualActionOptions));
+    }
+
+    function startCreation(operation) {
+        if (!activeRoot() || state.mode !== "files" || state.draft) return;
+        const table = browser.querySelector(".fs-ui-table tbody");
+        if (!table) return;
+
+        const folder = operation === "mkdir";
+        const defaultName = folder ? "新建文件夹" : "新建文件.txt";
+        const row = make("tr", "fs-ui-create-row");
+        const cell = make("td");
+        cell.colSpan = 4;
+        const editor = make("div", "fs-ui-create");
+        const input = make("input", "fs-ui-create__name");
+        input.type = "text";
+        input.maxLength = 255;
+        input.value = defaultName;
+        input.setAttribute("aria-label", folder ? "新文件夹名称" : "新文本名称");
+        const hint = make("span", "fs-ui-muted", "Enter 创建 · 点击其他位置或按 Tab 使用默认名称 · Esc 取消");
+        hint.setAttribute("role", "status");
+        editor.append(iconNode(folder ? "folder" : "file"), input, hint);
+        cell.append(editor);
+        row.append(cell);
+        table.prepend(row);
+
+        const draft = {
+            request: { rootId: state.activeRootId, path: state.path, operation },
+            row, input, hint, pending: false, grant: null, events: new AbortController()
+        };
+        state.draft = draft;
+        draft.grant = prepareCreation(draft);
+        input.addEventListener("keydown", (event) => {
+            if (event.isComposing || draft.pending) return;
+            if (event.key === "Escape") {
+                event.preventDefault();
+                removeCreationDraft(draft);
+            } else if (event.key === "Enter") {
+                event.preventDefault();
+                const entered = input.value.trim();
+                void commitCreation(draft, entered === defaultName ? "" : entered);
+            } else if (event.key === "Tab") {
+                void commitCreation(draft, "");
+            }
+        });
+        row.ownerDocument.addEventListener("pointerdown", (event) => {
+            if (!row.isConnected) {
+                if (!draft.pending) removeCreationDraft(draft);
+            } else if (event.button === 0 && event.target !== input) {
+                void commitCreation(draft, "");
+            }
+        }, { capture: true, signal: draft.events.signal });
+        input.focus();
+        input.setSelectionRange(0, folder ? defaultName.length : defaultName.length - 4);
+    }
+
+    function removeCreationDraft(draft) {
+        if (state.draft === draft) state.draft = null;
+        draft.events.abort();
+        draft.row.remove();
+    }
+
+    function prepareCreation(draft) {
+        return context.fileBrowser.prepareMutation(draft.request)
+            .then((grant) => ({ token: grant.token }), (error) => ({ error }));
+    }
+
+    async function commitCreation(draft, name) {
+        if (state.draft !== draft || draft.pending) return;
+        draft.pending = true;
+        draft.input.readOnly = true;
         try {
-            await context.executeAction("fs.write", {
-                rootId: state.activeRootId,
-                path: joinPath(state.path, name.trim()),
-                content,
-                overwrite: false
-            }, true);
-            notify("文本文件已创建");
-            await loadDirectory();
+            const { token, error } = await (draft.grant ??= prepareCreation(draft));
+            if (state.draft !== draft) return;
+            if (error) throw error;
+            const output = requireCompleted(await context.fileBrowser.commitMutation(token, name));
+            removeCreationDraft(draft);
+            notify(draft.request.operation === "mkdir" ? "目录已创建" : "文本文件已创建");
+            if (state.mode === "files" && state.activeRootId === draft.request.rootId
+                    && state.path === draft.request.path) {
+                state.selectedPath = output?.path ?? "";
+                await loadDirectory();
+            }
         } catch (error) {
+            draft.grant = null;
+            draft.pending = false;
+            draft.input.readOnly = false;
+            draft.input.setAttribute("aria-invalid", "true");
+            draft.hint.textContent = error.message || "创建失败，请重试";
+            if (!draft.row.isConnected) removeCreationDraft(draft);
             fail(error);
         }
     }
@@ -1396,12 +1441,12 @@ export default async function mount(root, context) {
         if (!window.confirm("确认移动或重命名该对象？目标已存在时会被拒绝。")) return;
         setBusy(trigger, true, "移动中…");
         try {
-            await context.executeAction("fs.move", {
+            await executeConfirmedMutation("fs.move", {
                 sourceRootId: state.activeRootId,
                 source: entry.path,
                 targetRootId: state.activeRootId,
                 target: target.trim()
-            }, true);
+            });
             notify("对象已移动");
             state.selectedPath = "";
             await loadDirectory();
@@ -1413,13 +1458,14 @@ export default async function mount(root, context) {
     }
 
     async function trashEntry(entry, trigger) {
-        if (!window.confirm(`确认把“${entry.name}”移入项目回收站？`)) return;
-        setBusy(trigger, true, "移动中…");
+        const rootId = state.activeRootId;
+        const directory = state.path;
+        setBusy(trigger, true, "准备中…");
         try {
-            await context.executeAction("fs.trash", {
-                rootId: state.activeRootId,
-                path: entry.path
-            }, true);
+            const { token } = await context.fileBrowser.prepareMutation({ rootId, path: entry.path, operation: "trash" });
+            if (state.activeRootId !== rootId || state.path !== directory || state.selectedPath !== entry.path) return;
+            if (!window.confirm(`确认把“${entry.name}”移入项目回收站？`)) return;
+            requireCompleted(await context.fileBrowser.commitMutation(token));
             notify("已移入项目回收站");
             state.selectedPath = "";
             state.preview = null;
@@ -1435,9 +1481,7 @@ export default async function mount(root, context) {
         if (!window.confirm(`确认恢复“${entry.name}”？原位置已存在时会被拒绝。`)) return;
         setBusy(trigger, true, "恢复中…");
         try {
-            await context.executeAction("fs.restore", {
-                trashId: entry.id
-            }, true);
+            await executeConfirmedMutation("fs.restore", { trashId: entry.id });
             notify("对象已恢复");
             await loadTrash();
         } catch (error) {
@@ -1457,12 +1501,12 @@ export default async function mount(root, context) {
         const uploadPath = `uploads/${Date.now()}-${safeName}`;
         const uploadBlob = new Blob([file], { type: "application/octet-stream" });
         try {
-            await context.executeActionWithFile("fs.upload", {
+            requireCompleted(await context.executeActionWithFile("fs.upload", {
                 rootId: state.activeRootId,
                 path: target,
                 uploadPath,
                 overwrite: false
-            }, uploadBlob, true);
+            }, uploadBlob, true, manualActionOptions));
             notify("文件已上传");
             await loadDirectory();
         } catch (error) {
@@ -1470,52 +1514,12 @@ export default async function mount(root, context) {
         }
     });
 
-    authButton.addEventListener("click", () => {
-        authForm.hidden = !authForm.hidden;
-        if (!authForm.hidden) authPath.focus();
-    });
-    cancelAuth.addEventListener("click", () => {
-        authForm.hidden = true;
-        authForm.reset();
-    });
     refreshButton.addEventListener("click", () => {
         if (state.mode === "trash") loadTrash();
         else if (!state.activeRootId) loadVolumes(true);
         else loadDirectory();
     });
     aiRiskControl.addEventListener("click", cycleAiRiskLevel);
-    authForm.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        const path = authPath.value.trim();
-        if (!path) {
-            authPath.focus();
-            return;
-        }
-        if (!window.confirm("确认授权该本地目录？后续文件操作仍受能力位、确认和宿主审计约束。")) {
-            return;
-        }
-        setBusy(submitAuth, true, "授权中…");
-        try {
-            const payload = await context.fileRoots.authorize(
-                path,
-                authLabel.value.trim(),
-                authWrite.checked,
-                authDelete.checked
-            );
-            if (payload?.root?.id) {
-                state.activeRootId = payload.root.id;
-            }
-            notify("文件根已授权");
-            authForm.reset();
-            authForm.hidden = true;
-            await loadRoots(true);
-        } catch (error) {
-            fail(error);
-        } finally {
-            setBusy(submitAuth, false);
-        }
-    });
-
     renderRoots();
     updateAiRiskControl();
     renderComputerHome();

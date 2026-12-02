@@ -2909,6 +2909,8 @@ async function mountModule(module, isCurrent = () => true) {
                     api.authorizeFileVolume(volumeId, options)
             },
             fileBrowser: {
+                prepareMutation: (request) => api.prepareFileBrowserMutation({ ...request, moduleId: module.moduleId }),
+                commitMutation: (token, name) => api.commitFileBrowserMutation(token, name),
                 getLocation: (options) => api.getFileBrowserLocation(options),
                 saveLocation: (volumeId, path, options) =>
                     api.saveFileBrowserLocation(volumeId, path, options),
@@ -2919,12 +2921,13 @@ async function mountModule(module, isCurrent = () => true) {
                 set: (actionAiRiskLevel, options) =>
                     api.setModuleAiRiskLevel(module.moduleId, actionAiRiskLevel, options)
             },
-            executeAction: (actionId, argumentsValue = {}, confirmed = true) =>
+            executeAction: (actionId, argumentsValue = {}, confirmed = true, options) =>
                 api.executeModuleAction(
                     module.moduleId,
                     actionId,
                     argumentsValue,
-                    confirmed
+                    confirmed,
+                    options
                 ),
             saveSettings: (values) =>
                 systemAdminApi.saveModuleSettings(module.moduleId, values),
@@ -4235,6 +4238,7 @@ function historyOriginOptions() {
         EVENT_ORIGIN.AI_PLAN,
         EVENT_ORIGIN.AI_QUERY,
         EVENT_ORIGIN.MODULE_CONTROL,
+        EVENT_ORIGIN.FILE_BROWSER,
         EVENT_ORIGIN.SYSTEM,
         EVENT_ORIGIN.LEGACY,
         EVENT_ORIGIN.UNKNOWN
@@ -4718,7 +4722,13 @@ async function rollbackHistoryExecution(run) {
     closeHistoryDialog(document.querySelector("#history-rollback-dialog"));
     renderHistory({ preserveScroll: true });
     try {
-        await api.rollbackExecution(run.executionId);
+        const options = run.origin === EVENT_ORIGIN.FILE_BROWSER
+            ? { headers: { "X-Orderly-Action": "confirm-file-browser-rollback" } }
+            : undefined;
+        const result = await api.rollbackExecution(run.executionId, options);
+        if (result?.status === "PARTIALLY_ROLLED_BACK") {
+            throw new Error(result.steps?.find((step) => step.status === "ROLLBACK_FAILED")?.message || "部分步骤未能撤销");
+        }
         delete state.rollbackFailures[run.executionId];
         toast("执行记录已回滚，原始事件与历史仍保留。");
         state.rollbackBusyId = "";

@@ -219,8 +219,12 @@ public final class FileModule implements OrderlyModule {
     private ModuleResult writeText(ModuleInvocation invocation, ModuleRuntime runtime) {
         String rootId = optionalStringArgument(invocation, "rootId", "");
         String path = stringArgument(invocation, "path");
-        String content = Objects.requireNonNullElse(invocation.arguments().get("content"), "").toString();
+        Object suppliedContent = invocation.arguments().get("content");
         boolean overwrite = booleanArgument(invocation, "overwrite", false);
+        if (overwrite && !(suppliedContent instanceof String)) {
+            throw new IllegalArgumentException("覆盖文件时必须明确提供文本内容");
+        }
+        String content = Objects.requireNonNullElse(suppliedContent, "").toString();
         Path target = resolve(runtime, rootId, path);
         if (rootId.isBlank()) {
             if (overwrite) {

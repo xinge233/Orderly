@@ -22,7 +22,9 @@ test("module_fs uses host file-root authorization and tokenized reads", async ()
     ]);
     const manifest = JSON.parse(manifestText);
 
-    assert.match(moduleSource, /context\.fileRoots\.authorize\(/);
+    assert.doesNotMatch(moduleSource, /context\.fileRoots\.authorize\(/);
+    assert.match(moduleSource, /context\.fileBrowser\.prepareMutation\(/);
+    assert.match(moduleSource, /context\.fileBrowser\.commitMutation\(/);
     assert.match(moduleSource, /context\.query\("fs\.roots"\)/);
     assert.match(moduleSource, /context\.query\("fs\.list"/);
     assert.match(moduleSource, /context\.fileRoots\.grantRead\(/);
@@ -61,8 +63,8 @@ test("module_fs uses host file-root authorization and tokenized reads", async ()
     assert.match(moduleSource, /context\.openAiWithText\(/);
     assert.doesNotMatch(moduleSource, /context\.fillCommand\(/);
     assert.match(moduleSource, /context\.executeActionWithFile\("fs\.upload"/);
-    assert.match(moduleSource, /context\.executeAction\("fs\.trash"/);
-    assert.match(moduleSource, /context\.executeAction\("fs\.restore"/);
+    assert.match(moduleSource, /prepareMutation\(\{ rootId, path: entry\.path, operation: "trash" \}\)/);
+    assert.match(moduleSource, /executeConfirmedMutation\("fs\.restore"/);
     assert.doesNotMatch(moduleSource, /localStorage|sessionStorage/);
     assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b/i);
     assert.doesNotMatch(css, /rgb\(|hsl\(/i);

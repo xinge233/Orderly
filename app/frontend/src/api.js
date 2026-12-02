@@ -345,6 +345,22 @@ export class OrderlyApi {
         return this.request("/api/file-browser-location", options);
     }
 
+    prepareFileBrowserMutation(request) {
+        return this.request("/api/file-browser-mutations", {
+            method: "POST",
+            headers: { "X-Orderly-Action": "file-browser-mutation" },
+            body: request
+        });
+    }
+
+    commitFileBrowserMutation(token, name) {
+        return this.request(`/api/file-browser-mutations/${encodeURIComponent(token)}`, {
+            method: "POST",
+            headers: { "X-Orderly-Action": "file-browser-mutation" },
+            body: { confirmed: true, name }
+        });
+    }
+
     saveFileBrowserLocation(volumeId, path, options = {}) {
         return this.request("/api/file-browser-location", {
             ...options,
@@ -557,7 +573,7 @@ export class OrderlyApi {
                     : {}
             },
             file,
-            { Accept: "application/json" },
+            { Accept: "application/json", ...options.headers },
             options
         );
     }

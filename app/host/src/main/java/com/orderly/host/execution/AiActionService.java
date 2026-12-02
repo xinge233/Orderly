@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -23,6 +24,11 @@ import java.util.UUID;
  */
 @Service
 public class AiActionService {
+
+    public static final String FILE_BROWSER_ORIGIN = "FILE_BROWSER";
+    private static final Set<String> FILE_BROWSER_ACTIONS = Set.of(
+            "fs.mkdir", "fs.write", "fs.upload", "fs.move", "fs.trash", "fs.restore"
+    );
 
     private final ActionExecutionCore core;
     private final ExecutionRecordStore records;
@@ -153,6 +159,20 @@ public class AiActionService {
                 List.of(new ActionCall(moduleId, actionId, arguments)),
                 false
         );
+    }
+
+    /** 独立的人工入口，仍使用同一执行、快照、审计和回滚流程。 */
+    public ExecutionRecord executeFileBrowserAction(String moduleId, String actionId, Map<String, Object> arguments) {
+        requireFileBrowserTarget(moduleId, actionId);
+        return executeBatch(FILE_BROWSER_ORIGIN, true,
+                List.of(new ActionCall(moduleId, actionId, arguments)), false);
+    }
+
+    public void requireFileBrowserTarget(String moduleId, String actionId) {
+        if (!FILE_BROWSER_ACTIONS.contains(actionId)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_ACTIONS", "不支持此文件管理器动作");
+        }
+        core.requirePlanTarget(moduleId, actionId);
     }
 
     /**
@@ -528,7 +548,12 @@ public class AiActionService {
 
     /** 仅为 AI 计划与 AI 直执生成日志中的来源文案。 */
     private String actionSourceLabel(String origin) {
-        return "AI_PLAN".equals(origin) ? "AI 计划" : "AI 直执";
+        return switch (origin) {
+            case "AI_PLAN" -> "AI 计划";
+            case FILE_BROWSER_ORIGIN -> "文件管理器手动";
+            case "MODULE_CONTROL" -> "模块控制";
+            default -> "AI 直执";
+        };
     }
 
     /** 用实际已解析动作标题生成执行记录目标，不虚构自然语言来源。 */

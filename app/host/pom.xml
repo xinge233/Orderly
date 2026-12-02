@@ -57,6 +57,7 @@
                 <targetPath>contracts</targetPath>
                 <includes>
                     <include>module.schema.json</include>
+                    <include>file-browser-mutation.schema.json</include>
                 </includes>
             </resource>
             <resource>

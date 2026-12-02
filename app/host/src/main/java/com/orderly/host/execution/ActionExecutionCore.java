@@ -20,6 +20,7 @@ import com.orderly.kernel.RiskLevel;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -188,9 +189,14 @@ public class ActionExecutionCore {
 
         ModuleResult result;
         try {
-            result = isControlAction(moduleId, actionId)
-                    ? moduleControlActions.execute(invocation)
-                    : target.module().execute(invocation, runtime.bindModule(moduleId));
+            if (AiActionService.FILE_BROWSER_ORIGIN.equals(origin)) {
+                result = runtime.withFileBrowserMutation(actionId, arguments, false,
+                        () -> target.module().execute(invocation, runtime.bindModule(moduleId)));
+            } else {
+                result = isControlAction(moduleId, actionId)
+                        ? moduleControlActions.execute(invocation)
+                        : target.module().execute(invocation, runtime.bindModule(moduleId));
+            }
             if (result == null) {
                 throw new IllegalStateException("模块返回空结果");
             }
@@ -210,6 +216,12 @@ public class ActionExecutionCore {
 
         try {
             Map<String, Object> output = normalizeObject(result.output(), "输出");
+            if (AiActionService.FILE_BROWSER_ORIGIN.equals(origin)) {
+                Map<String, Object> recordedSnapshot = new LinkedHashMap<>(snapshot);
+                recordedSnapshot.put("fileBrowserIdentity",
+                        runtime.fileBrowserRollbackIdentity(actionId, arguments, output));
+                snapshot = Map.copyOf(recordedSnapshot);
+            }
             OutputSchemaValidator.validateOutput(
                     target.action().outputSchema(),
                     output,
@@ -301,18 +313,21 @@ public class ActionExecutionCore {
                 arguments
         );
         try {
-            ModuleResult result = isControlAction(moduleId, actionId)
-                    ? moduleControlActions.rollback(
-                            invocation,
-                            snapshot == null ? Map.of() : snapshot,
-                            output == null ? Map.of() : output
-                    )
-                    : target.module().rollback(
-                            invocation,
-                            snapshot == null ? Map.of() : snapshot,
-                            output == null ? Map.of() : output,
-                            runtime.bindModule(moduleId)
-                    );
+            Map<String, Object> savedSnapshot = snapshot == null ? Map.of() : snapshot;
+            Map<String, Object> savedOutput = output == null ? Map.of() : output;
+            ModuleResult result;
+            if (AiActionService.FILE_BROWSER_ORIGIN.equals(origin)) {
+                Map<String, Object> currentIdentity = runtime.fileBrowserRollbackIdentity(actionId, arguments, savedOutput);
+                if (!currentIdentity.isEmpty() && !currentIdentity.equals(savedSnapshot.get("fileBrowserIdentity"))) {
+                    throw new IllegalStateException("操作后的对象已变化，拒绝回滚");
+                }
+                result = runtime.withFileBrowserMutation(actionId, arguments, true,
+                        () -> target.module().rollback(invocation, savedSnapshot, savedOutput, runtime.bindModule(moduleId)));
+            } else {
+                result = isControlAction(moduleId, actionId)
+                        ? moduleControlActions.rollback(invocation, savedSnapshot, savedOutput)
+                        : target.module().rollback(invocation, savedSnapshot, savedOutput, runtime.bindModule(moduleId));
+            }
             if (result == null) {
                 throw new IllegalStateException("模块返回空回滚结果");
             }

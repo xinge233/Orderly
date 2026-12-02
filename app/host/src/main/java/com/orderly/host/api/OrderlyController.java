@@ -714,7 +714,8 @@ public class OrderlyController {
             @PathVariable String moduleId,
             @PathVariable String actionId,
             @RequestPart("request") ModuleActionRequest request,
-            @RequestPart("file") MultipartFile file
+            @RequestPart("file") MultipartFile file,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String localAction
     ) throws IOException {
         Object rawUploadPath = request.arguments().get("uploadPath");
         String uploadPath = rawUploadPath == null ? "" : rawUploadPath.toString();
@@ -737,12 +738,7 @@ public class OrderlyController {
                 file.getBytes()
         );
         try {
-            ExecutionRecord record = aiActions.executeModuleControl(
-                    moduleId,
-                    actionId,
-                    request.arguments(),
-                    request.confirmed()
-            );
+            ExecutionRecord record = executeLocalModuleAction(moduleId, actionId, request, localAction);
             moduleData.cleanup(moduleId, uploadPath, record.executionId(), "upload-cleanup");
             return record;
         } catch (RuntimeException exception) {
@@ -837,7 +833,8 @@ public class OrderlyController {
     public ExecutionRecord executeModuleAction(
             @PathVariable String moduleId,
             @PathVariable String actionId,
-            @RequestBody ModuleActionRequest request
+            @RequestBody ModuleActionRequest request,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String localAction
     ) {
         if (request == null) {
             throw new ApiException(
@@ -851,12 +848,7 @@ public class OrderlyController {
                 : "";
         ExecutionRecord record;
         try {
-            record = aiActions.executeModuleControl(
-                    moduleId,
-                    actionId,
-                    request.arguments(),
-                    request.confirmed()
-            );
+            record = executeLocalModuleAction(moduleId, actionId, request, localAction);
         } catch (RuntimeException exception) {
             if (!uploadPath.isBlank()) {
                 try {
@@ -876,6 +868,23 @@ public class OrderlyController {
             moduleUploads.complete(moduleId, uploadPath);
         }
         return record;
+    }
+
+    private ExecutionRecord executeLocalModuleAction(
+            String moduleId, String actionId, ModuleActionRequest request, String localAction
+    ) {
+        if ("confirm-file-browser-action".equals(localAction)) {
+            boolean allowed = switch (actionId) {
+                case "fs.move", "fs.upload", "fs.restore" -> true;
+                case "fs.write" -> Boolean.TRUE.equals(request.arguments().get("overwrite"));
+                default -> false;
+            };
+            if (!request.confirmed() || !allowed) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_ACTIONS", "文件变更需要本机用户确认");
+            }
+            return aiActions.executeFileBrowserAction(moduleId, actionId, request.arguments());
+        }
+        return aiActions.executeModuleControl(moduleId, actionId, request.arguments(), request.confirmed());
     }
 
     /** 通过旧版计划入口创建本地规则计划。 */
@@ -972,7 +981,15 @@ public class OrderlyController {
 
     /** 按持久化快照回滚一条可回滚执行记录。 */
     @PostMapping("/executions/{executionId}/rollback")
-    public ExecutionRecord rollbackExecution(@PathVariable String executionId) {
+    public ExecutionRecord rollbackExecution(
+            @PathVariable String executionId,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String localAction
+    ) {
+        ExecutionRecord target = records.require(executionId);
+        if (AiActionService.FILE_BROWSER_ORIGIN.equals(target.origin()) && !"confirm-file-browser-rollback".equals(localAction)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "FILE_BROWSER_ROLLBACK_REQUIRES_CONFIRMATION",
+                    "文件管理器操作的撤销需要本机用户确认");
+        }
         ExecutionRecord record = execution.rollbackExecution(executionId);
         aiInterpret.undoMemoryUse(record);
         return record;

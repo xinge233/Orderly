@@ -72,6 +72,7 @@ export const EVENT_ORIGIN = Object.freeze({
     AI_QUERY: "AI_QUERY",
     AI_PLAN: "AI_PLAN",
     MODULE_CONTROL: "MODULE_CONTROL",
+    FILE_BROWSER: "FILE_BROWSER",
     SYSTEM: "SYSTEM",
     LEGACY: "LEGACY",
     UNKNOWN: "UNKNOWN"
@@ -83,6 +84,7 @@ export const EVENT_ORIGIN_LABEL = Object.freeze({
     [EVENT_ORIGIN.AI_QUERY]: "AI 查询",
     [EVENT_ORIGIN.AI_PLAN]: "AI 计划",
     [EVENT_ORIGIN.MODULE_CONTROL]: "模块控制",
+    [EVENT_ORIGIN.FILE_BROWSER]: "文件管理器手动操作",
     [EVENT_ORIGIN.SYSTEM]: "系统",
     [EVENT_ORIGIN.LEGACY]: "旧版记录",
     [EVENT_ORIGIN.UNKNOWN]: "来源未知"

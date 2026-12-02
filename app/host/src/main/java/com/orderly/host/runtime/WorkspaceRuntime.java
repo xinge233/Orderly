@@ -27,6 +27,8 @@ import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.DirectoryStream;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -46,6 +48,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -75,6 +78,8 @@ public class WorkspaceRuntime implements ModuleRuntime {
             "png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff", "heic", "ico",
             "mp3", "wav", "flac", "m4a", "ogg", "mp4", "m4v", "mov", "webm", "mkv", "avi"
     );
+    private static final Pattern WINDOWS_DEVICE_NAME = Pattern.compile(
+            "^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\\..*)?$", Pattern.CASE_INSENSITIVE);
     private static final String PER_VOLUME_TRASH_DIRECTORY = ".orderly-trash";
     private static final List<String> LEGACY_IMPLICIT_USER_HOME_LABELS = List.of(
             "用户目录",
@@ -119,6 +124,8 @@ public class WorkspaceRuntime implements ModuleRuntime {
     private List<FileRootRegistration> fileRoots = List.of();
     private final Map<String, FileRootRegistration> sessionFileRoots = new LinkedHashMap<>();
     private final Map<String, ReadGrant> readGrants = new ConcurrentHashMap<>();
+    private final ThreadLocal<FileBrowserMutation> fileBrowserMutation = new ThreadLocal<>();
+    private final ThreadLocal<ConfirmedFileTarget> confirmedFileTarget = new ThreadLocal<>();
     private final ThreadLocal<String> activeReminderOwner = new ThreadLocal<>();
 
     /**
@@ -840,7 +847,9 @@ public class WorkspaceRuntime implements ModuleRuntime {
             throw new IllegalArgumentException("目标已存在，拒绝覆盖");
         }
         try {
-            return Files.createDirectories(directory);
+            verifyConfirmedFileTarget(directory);
+            return hasFileBrowserMutation(directory, false)
+                    ? Files.createDirectory(directory) : Files.createDirectories(directory);
         } catch (IOException exception) {
             throw new IllegalStateException("创建目录失败", exception);
         }
@@ -984,21 +993,28 @@ public class WorkspaceRuntime implements ModuleRuntime {
         Path storageRoot = storageTrashRoot(source);
         Path stored = storageRoot.resolve(safePlan).resolve(safeStep).resolve(source.getFileName()).normalize();
         requireInside(storageRoot, stored, "回收站路径越界");
+        List<StoredTrashEntry> entries = new ArrayList<>(readTrashManifest());
+        String originalPath = storeOriginalPath(source, base);
         try {
+            validateTrashPath(stored);
             Files.createDirectories(stored.getParent());
             if (Files.exists(stored, LinkOption.NOFOLLOW_LINKS)) {
                 stored = stored.resolveSibling(newId() + "-" + stored.getFileName());
             }
+            validateTrashPath(stored);
+            String storedPath = storeTrashPath(stored);
+            verifyConfirmedFileTarget(source);
+            requireSameFileStore(source, stored.getParent());
+            Map<String, Object> identity = mutationIdentity(source);
             Files.move(source, stored);
             TrashEntry storedEntry = new TrashEntry(
                     itemId,
-                    storeOriginalPath(source, base),
-                    storeTrashPath(stored),
+                    originalPath,
+                    storedPath,
                     source.getFileName().toString(),
                     Instant.now().toString()
             );
-            List<TrashEntry> entries = new ArrayList<>(readTrashManifest());
-            entries.add(storedEntry);
+            entries.add(new StoredTrashEntry(storedEntry, identity));
             try {
                 writeTrashManifest(entries);
             } catch (IOException manifestFailure) {
@@ -1027,23 +1043,44 @@ public class WorkspaceRuntime implements ModuleRuntime {
      */
     @Override
     public synchronized Path restoreFromTrash(String trashId) {
-        List<TrashEntry> entries = new ArrayList<>(readTrashManifest());
-        TrashEntry target = entries.stream()
-                .filter(entry -> entry.id().equals(trashId))
+        List<StoredTrashEntry> entries = new ArrayList<>(readTrashManifest());
+        StoredTrashEntry saved = entries.stream()
+                .filter(entry -> entry.entry().id().equals(trashId))
                 .findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("回收站条目不存在"));
+        TrashEntry target = saved.entry();
         Path stored = restoreStoredPath(target.storedPath());
         Path original = restoreOriginalPath(target.originalPath());
+        validateTrashPath(stored);
+        if (!Objects.equals(stored.getRoot(), original.getRoot())) {
+            throw new IllegalArgumentException("回收站所在卷与原文件不一致");
+        }
         Path base = requireManagedMutablePath(original);
         ensureExistingAncestorIsSafe(original, base);
         if (Files.exists(original, LinkOption.NOFOLLOW_LINKS)) {
             throw new IllegalArgumentException("原位置已有对象，拒绝覆盖");
         }
         try {
-            Files.createDirectories(original.getParent());
+            validateTrashPath(stored);
+            if (!saved.identity().isEmpty() && !saved.identity().equals(mutationIdentity(stored))) {
+                throw new IllegalArgumentException("回收站中的对象已变化，拒绝恢复");
+            }
+            if (!hasFileBrowserMutation(original, false)) {
+                Files.createDirectories(original.getParent());
+            }
+            requireSameFileStore(stored, original.getParent());
             Files.move(stored, original);
-            entries.removeIf(entry -> entry.id().equals(trashId));
-            writeTrashManifest(entries);
+            entries.remove(saved);
+            try {
+                writeTrashManifest(entries);
+            } catch (IOException manifestFailure) {
+                try {
+                    Files.move(original, stored);
+                } catch (IOException restoreFailure) {
+                    manifestFailure.addSuppressed(restoreFailure);
+                }
+                throw manifestFailure;
+            }
             return original;
         } catch (IOException exception) {
             throw new IllegalStateException("从回收站恢复失败", exception);
@@ -1054,6 +1091,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
     @Override
     public List<TrashEntry> listTrash() {
         return readTrashManifest().stream()
+                .map(StoredTrashEntry::entry)
                 .sorted(Comparator.comparing(TrashEntry::deletedAt).reversed())
                 .map(this::publicTrashEntry)
                 .toList();
@@ -1426,10 +1464,204 @@ public class WorkspaceRuntime implements ModuleRuntime {
         return root;
     }
 
+    public <T> T withConfirmedFileTarget(Path path, BasicFileAttributes before, boolean trash, Supplier<T> execute) {
+        confirmedFileTarget.set(new ConfirmedFileTarget(path, before, trash));
+        try {
+            return execute.get();
+        } finally {
+            confirmedFileTarget.remove();
+        }
+    }
+
+    private void verifyConfirmedFileTarget(Path path) throws IOException {
+        ConfirmedFileTarget expected = confirmedFileTarget.get();
+        if (expected == null) {
+            return;
+        }
+        Path anchor = expected.trash() ? path : path.getParent();
+        BasicFileAttributes before = expected.attributes();
+        BasicFileAttributes after = Files.readAttributes(anchor, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!expected.path().equals(anchor) || !before.creationTime().equals(after.creationTime())
+                || !Objects.equals(before.fileKey(), after.fileKey()) || before.isDirectory() != after.isDirectory()
+                || (expected.trash() && (before.size() != after.size()
+                        || !before.lastModifiedTime().equals(after.lastModifiedTime())))) {
+            throw new IllegalArgumentException("操作目标已变化，请重新选择");
+        }
+    }
+
+    private record ConfirmedFileTarget(Path path, BasicFileAttributes attributes, boolean trash) {}
+
+    public Map<String, Object> fileBrowserRollbackIdentity(
+            String actionId, Map<String, Object> arguments, Map<String, Object> output) {
+        Path target = switch (actionId) {
+            case "fs.mkdir", "fs.write", "fs.upload" -> addFileBrowserPath(new LinkedHashMap<>(),
+                    arguments, "rootId", "path");
+            case "fs.move" -> addFileBrowserPath(new LinkedHashMap<>(), arguments, "targetRootId", "target");
+            case "fs.restore" -> restoreOriginalPath(Objects.toString(output.get("path"), ""));
+            default -> null;
+        };
+        if (target == null || !Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            return Map.of();
+        }
+        try {
+            return mutationIdentity(target);
+        } catch (IOException exception) {
+            throw new IllegalStateException("无法核对人工操作对象身份", exception);
+        }
+    }
+
+    private static Map<String, Object> mutationIdentity(Path path) throws IOException {
+        BasicFileAttributes attributes = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        return Map.of(
+                "fileKey", Objects.toString(attributes.fileKey(), ""),
+                "createdAt", attributes.creationTime().toString(),
+                "modifiedAt", attributes.lastModifiedTime().toString(),
+                "size", Long.toString(attributes.size()),
+                "directory", attributes.isDirectory()
+        );
+    }
+
+    /** 仅在统一执行核心处理已确认的人工动作期间，授权本次变更的精确路径。 */
+    public <T> T withFileBrowserMutation(String actionId, Map<String, Object> arguments,
+                                         boolean rollback, Supplier<T> execute) {
+        Map<Path, String> paths = new LinkedHashMap<>();
+        boolean delete = false;
+        switch (actionId) {
+            case "fs.mkdir", "fs.write", "fs.upload" -> addFileBrowserPath(paths, arguments, "rootId", "path");
+            case "fs.move" -> {
+                Path source = addFileBrowserPath(paths, arguments, "sourceRootId", "source");
+                Path target = addFileBrowserPath(paths, arguments, "targetRootId", "target");
+                if (source.equals(target)) {
+                    throw new IllegalArgumentException("移动目标与来源相同");
+                }
+            }
+            case "fs.trash" -> {
+                addFileBrowserPath(paths, arguments, "rootId", "path");
+                delete = !rollback;
+            }
+            case "fs.restore" -> {
+                if (rollback) {
+                    return execute.get();
+                }
+                String trashId = Objects.toString(arguments.get("trashId"), "");
+                String originalPath = readTrashManifest().stream()
+                        .map(StoredTrashEntry::entry)
+                        .filter(entry -> entry.id().equals(trashId))
+                        .findFirst()
+                        .map(TrashEntry::originalPath)
+                        .orElseThrow(() -> new IllegalArgumentException("回收站条目不存在"));
+                Path original = restoreOriginalPath(originalPath);
+                String rootId = originalPath.indexOf(':') == 36 ? originalPath.substring(0, 36) : "";
+                paths.put(original, rootId);
+            }
+            default -> throw new IllegalArgumentException("文件管理器不支持此变更动作");
+        }
+        for (Path path : paths.keySet()) {
+            requireManagedReadablePath(path);
+            requireCanonicalMutationPath(path);
+            boolean restoreWorkspaceItem = "fs.restore".equals(actionId) && path.startsWith(workspaceRoot);
+            if ((restoreWorkspaceItem ? isProtectedMutationPath(path) : isProtectedFileBrowserPath(path)) || isManagedRoot(path)) {
+                throw new IllegalArgumentException("禁止变更系统保护目录或整个文件根");
+            }
+            if (!Files.isDirectory(path.getParent(), LinkOption.NOFOLLOW_LINKS)) {
+                throw new IllegalArgumentException("目标的父文件夹不存在");
+            }
+        }
+        if (fileBrowserMutation.get() != null) {
+            throw new IllegalStateException("不能嵌套文件管理器授权");
+        }
+        fileBrowserMutation.set(new FileBrowserMutation(Map.copyOf(paths), delete));
+        try {
+            return execute.get();
+        } finally {
+            fileBrowserMutation.remove();
+        }
+    }
+
+    private Path addFileBrowserPath(Map<Path, String> paths, Map<String, Object> arguments,
+                                    String rootKey, String pathKey) {
+        String rootId = Objects.toString(arguments.get(rootKey), "");
+        String path = Objects.toString(arguments.get(pathKey), "");
+        if (rootId.isBlank() || path.isBlank()) {
+            throw new IllegalArgumentException("请选择本地文件根中的具体对象");
+        }
+        Path target = resolveAuthorizedPath(rootId, path);
+        paths.put(target, rootId);
+        return target;
+    }
+
+    private boolean hasFileBrowserMutation(Path path, boolean delete) {
+        FileBrowserMutation permission = fileBrowserMutation.get();
+        return permission != null && permission.delete() == delete
+                && permission.roots().containsKey(path.toAbsolutePath().normalize());
+    }
+
+    private FileRootRegistration mutationRoot(Path path, boolean delete) {
+        FileBrowserMutation permission = fileBrowserMutation.get();
+        if (permission == null) {
+            return requireReadableRootFor(path);
+        }
+        if (!hasFileBrowserMutation(path, delete)) {
+            throw new IllegalArgumentException("目标不在本次人工操作的授权范围");
+        }
+        requireCanonicalMutationPath(path);
+        String rootId = permission.roots().get(path.toAbsolutePath().normalize());
+        return rootId.isBlank() ? requireReadableRootFor(path) : requireFileRoot(rootId);
+    }
+
+    private record FileBrowserMutation(Map<Path, String> roots, boolean delete) {}
+
+    private boolean isProtectedFileBrowserPath(Path path) {
+        Path normalized = path.toAbsolutePath().normalize();
+        Path volumeTrash = normalized.getRoot().resolve(PER_VOLUME_TRASH_DIRECTORY);
+        return isProtectedMutationPath(normalized)
+                || normalized.startsWith(volumeTrash)
+                || normalized.startsWith(dataRoot)
+                || dataRoot.startsWith(normalized);
+    }
+
+    /** 解析浏览器确认的当前目录或选中对象。 */
+    public Path fileBrowserAnchor(String rootId, String path, boolean trash) {
+        Path anchor = resolveAuthorizedPath(rootId, path);
+        requireCanonicalMutationPath(anchor);
+        if (trash && (isProtectedFileBrowserPath(anchor) || isManagedRoot(anchor))) {
+            throw new IllegalArgumentException("禁止变更系统保护目录或整个文件根");
+        }
+        if (!trash && !Files.isDirectory(anchor, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException("当前文件夹不存在");
+        }
+        return anchor;
+    }
+
+    /** 确定当前目录中的单级名称；默认名称由宿主依次分配。 */
+    public String fileBrowserChildPath(String rootId, String directoryPath, String rawName, boolean folder) {
+        Path directory = resolveAuthorizedPath(rootId, directoryPath);
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException("当前文件夹不存在");
+        }
+        String name = rawName.strip();
+        if (name.isEmpty()) {
+            String base = folder ? "新建文件夹" : "新建文件";
+            String extension = folder ? "" : ".txt";
+            name = base + extension;
+            for (int serial = 2; Files.exists(directory.resolve(name), LinkOption.NOFOLLOW_LINKS); serial++) {
+                name = base + " (" + serial + ")" + extension;
+            }
+        }
+        if (name.length() > 255 || name.equals(".") || name.equals("..") || name.endsWith(".")
+                || name.chars().anyMatch(value -> value < 32 || "\\/:*?\"<>|".indexOf(value) >= 0)
+                || WINDOWS_DEVICE_NAME.matcher(name).matches()) {
+            throw new IllegalArgumentException("请输入有效的单个文件或文件夹名称");
+        }
+        Path target = directory.resolve(name).normalize();
+        ensurePathInsideRoot(target, directory);
+        return requireFileRoot(rootId).rootPath().relativize(target).toString().replace('\\', '/');
+    }
+
     /** 要求路径属于可写授权根，并拒绝系统保护路径。 */
     private FileRootRegistration requireMutableRootFor(Path path) {
-        FileRootRegistration root = requireReadableRootFor(path);
-        if (!root.write()) {
+        FileRootRegistration root = mutationRoot(path, false);
+        if (!root.write() && !hasFileBrowserMutation(path, false)) {
             throw new IllegalArgumentException("文件根未授予写入能力");
         }
         if (isProtectedMutationPath(path)) {
@@ -1441,8 +1673,8 @@ public class WorkspaceRuntime implements ModuleRuntime {
 
     /** 要求路径属于可删除授权根，并拒绝系统保护路径。 */
     private FileRootRegistration requireDeletableRootFor(Path path) {
-        FileRootRegistration root = requireReadableRootFor(path);
-        if (!root.delete()) {
+        FileRootRegistration root = mutationRoot(path, true);
+        if (!root.delete() && !hasFileBrowserMutation(path, true)) {
             throw new IllegalArgumentException("文件根未授予删除能力");
         }
         if (isProtectedMutationPath(path)) {
@@ -1561,8 +1793,12 @@ public class WorkspaceRuntime implements ModuleRuntime {
         if (normalized.startsWith(workspaceRoot)) {
             return workspaceRoot.relativize(normalized).toString().replace('\\', '/');
         }
-        FileRootRegistration root = authorizedRootFor(normalized)
-                .orElseThrow(() -> new IllegalArgumentException("授权根原路径不属于任何文件根"));
+        FileBrowserMutation scope = fileBrowserMutation.get();
+        String pinned = scope == null ? null : scope.roots().get(normalized);
+        FileRootRegistration root = pinned == null || pinned.isEmpty()
+                ? authorizedRootFor(normalized)
+                        .orElseThrow(() -> new IllegalArgumentException("授权根原路径不属于任何文件根"))
+                : requireFileRoot(pinned);
         String relative = root.rootPath().relativize(normalized).toString().replace('\\', '/');
         return root.id() + ":" + relative;
     }
@@ -1579,14 +1815,63 @@ public class WorkspaceRuntime implements ModuleRuntime {
         }
         Path volumeTrash = volumeRoot.resolve(PER_VOLUME_TRASH_DIRECTORY).normalize();
         requireInside(volumeTrash, normalized, "回收站存储路径越界");
-        String volume = volumeRoot.toString().replace("\\", "").replace("/", "");
+        String volume = volumeTrashIdentity(volumeRoot)
+                .orElseThrow(() -> new IllegalArgumentException("回收站所在磁盘缺少稳定卷标识"));
         String relative = volumeTrash.relativize(normalized).toString().replace('\\', '/');
-        return "volume:" + volume + "/" + relative;
+        return "volume-id:" + volume + "/" + relative;
+    }
+
+    private Optional<String> volumeTrashIdentity(Path root) {
+        return LocalVolumeIdentity.identityFor(root)
+                .map(value -> UUID.nameUUIDFromBytes(value.getBytes(StandardCharsets.UTF_8)).toString());
+    }
+
+    private void validateTrashPath(Path stored) {
+        Path anchor = stored.startsWith(trashRoot) ? dataRoot : stored.getRoot();
+        ensureExistingAncestorIsSafe(stored, anchor);
+        requireCanonicalMutationPath(stored);
+    }
+
+    private static void requireCanonicalMutationPath(Path path) {
+        Path existing = path.toAbsolutePath().normalize();
+        while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
+            existing = existing.getParent();
+        }
+        try {
+            if (existing == null || !existing.equals(existing.toRealPath())) {
+                throw new IllegalArgumentException("变更路径不能经过链接或重解析点");
+            }
+        } catch (IOException exception) {
+            throw new IllegalArgumentException("无法核对变更路径", exception);
+        }
+    }
+
+    private static void requireSameFileStore(Path source, Path destinationDirectory) throws IOException {
+        if (!Files.getFileStore(source).equals(Files.getFileStore(destinationDirectory))) {
+            throw new IllegalArgumentException("回收站必须与原文件位于同一个卷");
+        }
     }
 
     /** 恢复时把相对或绝对存储路径还原为受控回收站路径。 */
     private Path restoreStoredPath(String storedPath) {
         String storedText = Objects.requireNonNullElse(storedPath, "");
+        if (storedText.startsWith("volume-id:")) {
+            String value = storedText.substring("volume-id:".length());
+            int separator = value.indexOf('/');
+            if (separator <= 0) {
+                throw new IllegalArgumentException("回收站卷标识非法");
+            }
+            String id = value.substring(0, separator);
+            for (Path root : FileSystems.getDefault().getRootDirectories()) {
+                if (volumeTrashIdentity(root).filter(id::equals).isPresent()) {
+                    Path volumeTrash = root.resolve(PER_VOLUME_TRASH_DIRECTORY);
+                    Path stored = volumeTrash.resolve(value.substring(separator + 1)).normalize();
+                    requireInside(volumeTrash, stored, "回收站路径越界");
+                    return stored;
+                }
+            }
+            throw new IllegalArgumentException("原回收站所在磁盘当前不可用");
+        }
         if (storedText.startsWith("volume:")) {
             String value = storedText.substring("volume:".length());
             int separator = value.indexOf('/');
@@ -1596,9 +1881,10 @@ public class WorkspaceRuntime implements ModuleRuntime {
             String volume = value.substring(0, separator);
             String relative = value.substring(separator + 1);
             boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
-            if (!windows || !volume.matches("[A-Za-z]")) {
+            if (!windows || !volume.matches("[A-Za-z]:?")) {
                 throw new IllegalArgumentException("回收站卷标识不受支持");
             }
+            volume = volume.substring(0, 1);
             Path stored = Path.of(volume + ":\\" + PER_VOLUME_TRASH_DIRECTORY)
                     .resolve(relative)
                     .normalize();
@@ -1735,18 +2021,21 @@ public class WorkspaceRuntime implements ModuleRuntime {
         TrashEntry backup = null;
         Path temporary = null;
         try {
-            Files.createDirectories(parent);
+            verifyConfirmedFileTarget(normalized);
+            if (!hasFileBrowserMutation(normalized, false)) {
+                Files.createDirectories(parent);
+            }
             ensureExistingAncestorIsSafe(normalized, rootPath);
             if (Files.exists(normalized, LinkOption.NOFOLLOW_LINKS)) {
+                if (!overwrite) {
+                    throw new FileAlreadyExistsException(normalized.getFileName().toString());
+                }
                 backup = moveToTrashForRecovery(normalized, planId, "backup-" + stepId);
             }
             temporary = parent.resolve(".orderly-write-" + UUID.randomUUID() + ".tmp");
             Files.copy(input, temporary);
-            try {
-                Files.move(temporary, normalized, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException exception) {
-                Files.move(temporary, normalized);
-            }
+            verifyConfirmedFileTarget(normalized);
+            Files.move(temporary, normalized);
             return new FileWriteResult(
                     rootPath.relativize(normalized).toString().replace('\\', '/'),
                     Files.size(normalized),
@@ -1827,20 +2116,20 @@ public class WorkspaceRuntime implements ModuleRuntime {
      * <p>清单不存在时返回空列表。存在时按数组解析并把每项转换为 {@link TrashEntry}；
      * 格式或 I/O 错误会抛出异常，不会静默丢弃损坏条目。</p>
      */
-    private List<TrashEntry> readTrashManifest() {
+    private List<StoredTrashEntry> readTrashManifest() {
         Path manifest = trashRoot.resolve("manifest.json");
         if (!Files.exists(manifest)) {
             return List.of();
         }
         try {
             List<Map<String, Object>> raw = objectMapper.readValue(manifest.toFile(), ITEMS_TYPE);
-            return raw.stream().map(item -> new TrashEntry(
+            return raw.stream().map(item -> new StoredTrashEntry(new TrashEntry(
                     String.valueOf(item.get("id")),
                     String.valueOf(item.get("originalPath")),
                     String.valueOf(item.get("storedPath")),
                     String.valueOf(item.get("name")),
                     String.valueOf(item.get("deletedAt"))
-            )).toList();
+            ), item.get("identity") instanceof Map<?, ?> identity ? identity : Map.of())).toList();
         } catch (IOException exception) {
             throw new IllegalStateException("读取回收站清单失败", exception);
         }
@@ -1852,16 +2141,26 @@ public class WorkspaceRuntime implements ModuleRuntime {
      * <p>调用方负责持有回收站实例锁。方法先写固定名称临时文件，再优先原子替换；失败
      * 通过 {@link IOException} 交给上层统一报错，不在此处吞掉异常。</p>
      */
-    private void writeTrashManifest(List<TrashEntry> entries) throws IOException {
+    private void writeTrashManifest(List<StoredTrashEntry> entries) throws IOException {
         Path manifest = trashRoot.resolve("manifest.json");
         Path temporary = manifest.resolveSibling("manifest.json.tmp");
         objectMapper.writerWithDefaultPrettyPrinter()
-                .writeValue(temporary.toFile(), entries.stream().map(TrashEntry::asMap).toList());
+                .writeValue(temporary.toFile(), entries.stream().map(StoredTrashEntry::storageMap).toList());
         try {
             Files.move(temporary, manifest, StandardCopyOption.REPLACE_EXISTING,
                     StandardCopyOption.ATOMIC_MOVE);
         } catch (AtomicMoveNotSupportedException exception) {
             Files.move(temporary, manifest, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    private record StoredTrashEntry(TrashEntry entry, Map<?, ?> identity) {
+        Map<String, Object> storageMap() {
+            Map<String, Object> stored = new LinkedHashMap<>(entry.asMap());
+            if (!identity.isEmpty()) {
+                stored.put("identity", identity);
+            }
+            return stored;
         }
     }
 
