@@ -2828,13 +2828,22 @@
 }
 
 .module-codegen-ui-preview-panel-body:has(.module-codegen-ui-mirror-draft) {
-    position: relative;
-    place-items: stretch;
     padding-block: var(--space-2);
 }
 
+.module-codegen-ui-preview-viewport {
+    --preview-ratio: var(--module-codegen-preview-ratio, 1.7777777778);
+    position: relative;
+    width: min(100%, calc(100cqh * var(--preview-ratio)));
+    aspect-ratio: var(--preview-ratio);
+    overflow: hidden;
+    border-radius: var(--radius-md);
+    background: var(--color-surface-muted);
+}
+
 .module-codegen-ui-mirror-draft {
-    min-height: 0;
+    position: absolute;
+    inset: 0;
     overflow: auto;
 }
 
@@ -2849,7 +2858,7 @@
 
 .module-codegen-ui-mirror-frames {
     position: absolute;
-    inset: var(--space-2) 0;
+    inset: 0;
     pointer-events: none;
 }
 
@@ -2882,6 +2891,8 @@
 .module-codegen-ui-stage-preview {
     --module-codegen-stage-accent: var(--color-accent);
     --module-codegen-stage-spacing: var(--space-3);
+    box-sizing: border-box;
+    min-height: 100%;
     padding: var(--module-codegen-stage-spacing);
     border: 1px solid var(--color-line);
     border-top: 2px solid var(--module-codegen-stage-accent);

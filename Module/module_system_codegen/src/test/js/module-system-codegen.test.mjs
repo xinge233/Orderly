@@ -593,6 +593,17 @@ test("motion version history filters the active target and keeps rollback source
     assert.equal(versions[0].sessionId, "current-session");
 });
 
+test("module preview uses the display shape with a 16:9 fallback", () => {
+    const { modulePreviewAspectRatio } = codegenModule;
+    assert.equal(modulePreviewAspectRatio({ width: 1920, height: 1200 }), 16 / 10);
+    assert.equal(modulePreviewAspectRatio({ width: 3440, height: 1440 }), 3440 / 1440);
+    assert.equal(modulePreviewAspectRatio({ width: 1200, height: 1920 }), 10 / 16);
+    for (const screen of [undefined, {}, { width: 0, height: 1200 }, { width: 1920, height: 0 },
+        { width: Infinity, height: 1200 }, { width: 1920, height: -1200 }]) {
+        assert.equal(modulePreviewAspectRatio(screen), 16 / 9);
+    }
+});
+
 test("preview action starts first and opens through a direct user link", () => {
     assert.deepEqual(codegenModule.codegenPreviewAction(null), {
         kind: "unavailable",

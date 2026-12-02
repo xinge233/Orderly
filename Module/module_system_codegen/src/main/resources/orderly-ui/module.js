@@ -308,6 +308,13 @@ export function selectCodegenSession(input, {
     return candidates[0];
 }
 
+export function modulePreviewAspectRatio(display) {
+    const { width, height } = display ?? {};
+    if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) return 16 / 9;
+    const ratio = width / height;
+    return Number.isFinite(ratio) && ratio > 0 ? ratio : 16 / 9;
+}
+
 export function codegenPreviewAction(input) {
     const session = input && typeof input === "object" ? input : null;
     if (!session?.sessionId) {
@@ -1873,6 +1880,7 @@ export default async function mount(root, context) {
         const head = make("header", "module-codegen-ui-panel-head");
         head.append(make("strong", "", "预览"));
         const body = make("div", "module-codegen-ui-preview-panel-body");
+        const viewport = make("div", "module-codegen-ui-preview-viewport");
         const draft = make("div", "module-codegen-ui-mirror-draft");
         const frames = make("div", "module-codegen-ui-mirror-frames");
         const status = make("div", "module-codegen-ui-mirror-status");
@@ -1917,7 +1925,8 @@ export default async function mount(root, context) {
             });
             status.append(retry);
         }
-        body.append(draft, frames);
+        viewport.append(draft, frames);
+        body.append(viewport);
         panel.append(head, body, status);
         return panel;
     }
@@ -3755,8 +3764,9 @@ export default async function mount(root, context) {
                 const old = previousWorkspace.children[index];
                 if (next.classList.contains("module-codegen-ui-preview-panel")) {
                     const [head, body, status] = next.children;
+                    const viewport = old.querySelector(".module-codegen-ui-preview-viewport");
                     old.children[0].replaceWith(head);
-                    old.children[1].children[0].replaceWith(body.children[0]);
+                    viewport.firstElementChild.replaceWith(body.firstElementChild.firstElementChild);
                     old.children[2].replaceWith(status);
                 } else {
                     old.replaceWith(next);
@@ -3796,11 +3806,19 @@ export default async function mount(root, context) {
             render();
         }
     });
+    const syncPreviewAspectRatio = () => {
+        root.style.setProperty("--module-codegen-preview-ratio", String(modulePreviewAspectRatio(globalThis.screen)));
+    };
+    syncPreviewAspectRatio();
+    globalThis.addEventListener("resize", syncPreviewAspectRatio);
+    globalThis.addEventListener("focus", syncPreviewAspectRatio);
     globalThis.addEventListener("message", onModuleMirrorMessage);
     globalThis.addEventListener("pagehide", closeModuleMirror);
     const mirrorLifecycle = new MutationObserver(() => {
         if (root.isConnected) return;
         mirrorLifecycle.disconnect();
+        globalThis.removeEventListener("resize", syncPreviewAspectRatio);
+        globalThis.removeEventListener("focus", syncPreviewAspectRatio);
         globalThis.removeEventListener("message", onModuleMirrorMessage);
         globalThis.removeEventListener("pagehide", closeModuleMirror);
         closeModuleMirror();
