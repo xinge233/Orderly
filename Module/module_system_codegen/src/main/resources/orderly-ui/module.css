@@ -2835,10 +2835,47 @@
     --preview-ratio: var(--module-codegen-preview-ratio, 1.7777777778);
     position: relative;
     width: min(100%, calc(100cqh * var(--preview-ratio)));
+    max-width: none;
     aspect-ratio: var(--preview-ratio);
+    margin: 0;
+    padding: 0;
+    border: 0;
     overflow: hidden;
     border-radius: var(--radius-md);
     background: var(--color-surface-muted);
+    color: inherit;
+}
+
+.module-codegen-ui-preview-viewport:modal {
+    position: fixed;
+    inset: 0;
+    --expanded-width: min(calc(100dvw - var(--space-6)), calc((100dvh - var(--space-6)) * var(--preview-ratio)));
+    width: var(--expanded-width);
+    height: calc(var(--expanded-width) / var(--preview-ratio));
+    max-height: none;
+    margin: auto;
+}
+
+.module-codegen-ui-preview-viewport::backdrop {
+    background: color-mix(in srgb, var(--color-overlay) 68%, transparent);
+}
+
+.module-codegen-ui-preview-exit {
+    display: none;
+}
+
+.module-codegen-ui-preview-viewport:modal > .module-codegen-ui-preview-exit {
+    position: absolute;
+    z-index: 1;
+    inset-block-start: var(--space-2);
+    inset-inline-end: var(--space-2);
+    display: inline-flex;
+    background: color-mix(in srgb, var(--color-surface) 72%, transparent);
+    backdrop-filter: blur(6px);
+}
+
+.module-codegen-ui-preview-viewport:modal > .module-codegen-ui-preview-exit:hover {
+    background: var(--color-surface);
 }
 
 .module-codegen-ui-mirror-draft {

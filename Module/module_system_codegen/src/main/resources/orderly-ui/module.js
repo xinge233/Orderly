@@ -325,6 +325,12 @@ export function modulePreviewDesktopFit(display, availableWidth, availableHeight
     };
 }
 
+export function matchesModuleMirrorMessage(entry, event) {
+    return Boolean(entry?.frame && entry.url && event.source === entry.frame.contentWindow
+        && event.origin === entry.url.origin && event.data?.channel === MODULE_MIRROR_CHANNEL
+        && event.data.sessionId === entry.sessionId && event.data.moduleId === entry.moduleId);
+}
+
 export function codegenPreviewAction(input) {
     const session = input && typeof input === "object" ? input : null;
     if (!session?.sessionId) {
@@ -1593,6 +1599,7 @@ export default async function mount(root, context) {
     }
 
     function closeModuleMirror() {
+        closeEnlargedPreview(false);
         if (mirror.current?.kind === "candidate" && mirror.current.sessionId === state.session?.sessionId) {
             state.session = { ...state.session, previewStatus: "STOPPED", previewUrl: "" };
             if (state.generation?.sessionId === state.session.sessionId) state.generation.session = state.session;
@@ -1687,11 +1694,13 @@ export default async function mount(root, context) {
     }
 
     function onModuleMirrorMessage(event) {
-        const entry = mirror.loading;
         const payload = event.data;
-        if (!entry || event.source !== entry.frame?.contentWindow || event.origin !== entry.url.origin
-                || payload?.channel !== MODULE_MIRROR_CHANNEL || payload.sessionId !== entry.sessionId
-                || payload.moduleId !== entry.moduleId) return;
+        if (payload?.type === "close-enlarged") {
+            if (matchesModuleMirrorMessage(mirror.current, event)) closeEnlargedPreview();
+            return;
+        }
+        const entry = mirror.loading;
+        if (!matchesModuleMirrorMessage(entry, event)) return;
         if (payload.type === "unavailable") {
             failModuleMirror(entry, "此模块无可预览界面。", false);
         } else if (payload.type === "ready") {
@@ -1756,6 +1765,25 @@ export default async function mount(root, context) {
         }
         stage.append(sections);
         return stage;
+    }
+
+    function openEnlargedPreview() {
+        if (!mirrorViewport?.isConnected || mirrorViewport.matches(":modal")) return;
+        // Changing the existing dialog's mode keeps its iframe connected.
+        mirrorViewport.removeAttribute("open");
+        mirrorViewport.showModal();
+        root.querySelector(".module-codegen-ui-preview-expand")?.setAttribute("aria-expanded", "true");
+        syncModuleMirrorSize();
+    }
+
+    function closeEnlargedPreview(restoreFocus = true) {
+        if (!mirrorViewport?.matches(":modal")) return;
+        mirrorViewport.close();
+        mirrorViewport.setAttribute("open", "");
+        const launch = root.querySelector(".module-codegen-ui-preview-expand");
+        launch?.setAttribute("aria-expanded", "false");
+        syncModuleMirrorSize();
+        if (restoreFocus) launch?.focus({ preventScroll: true });
     }
 
     function syncModuleMirrorSize() {
@@ -1908,9 +1936,22 @@ export default async function mount(root, context) {
     function buildModulePreviewPanel() {
         const panel = make("section", "module-codegen-ui-preview-panel");
         const head = make("header", "module-codegen-ui-panel-head");
-        head.append(make("strong", "", "预览"));
+        const expand = button("放大预览", "", "module-codegen-ui-button is-small module-codegen-ui-preview-expand");
+        expand.setAttribute("aria-haspopup", "dialog");
+        expand.setAttribute("aria-expanded", String(Boolean(mirrorViewport?.matches(":modal"))));
+        expand.addEventListener("click", openEnlargedPreview);
+        head.append(make("strong", "", "预览"), expand);
         const body = make("div", "module-codegen-ui-preview-panel-body");
-        const viewport = make("div", "module-codegen-ui-preview-viewport");
+        const viewport = make("dialog", "module-codegen-ui-preview-viewport");
+        viewport.setAttribute("open", "");
+        viewport.setAttribute("aria-label", "模块预览");
+        viewport.addEventListener("cancel", (event) => {
+            event.preventDefault();
+            closeEnlargedPreview();
+        });
+        const exit = button("退出放大", "close", "module-codegen-ui-button is-small module-codegen-ui-preview-exit");
+        exit.autofocus = true;
+        exit.addEventListener("click", () => closeEnlargedPreview());
         const draft = make("div", "module-codegen-ui-mirror-draft");
         const frames = make("div", "module-codegen-ui-mirror-frames");
         const status = make("div", "module-codegen-ui-mirror-status");
@@ -1922,6 +1963,7 @@ export default async function mount(root, context) {
         const failure = mirror.failed?.key === target?.key ? mirror.failed : null;
         const current = mirror.current?.moduleId === target?.moduleId ? mirror.current : null;
         const loading = target && current?.key !== target.key && !failure;
+        expand.disabled = !current && !frame;
         const uncreated = !state.moduleTarget && !target && !frame;
         if (frame) {
             draft.append(buildModuleStagePreview(frame));
@@ -1955,7 +1997,7 @@ export default async function mount(root, context) {
             });
             status.append(retry);
         }
-        viewport.append(draft, frames);
+        viewport.append(draft, frames, exit);
         body.append(viewport);
         panel.append(head, body, status);
         return panel;

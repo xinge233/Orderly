@@ -769,10 +769,16 @@ async function bootstrap() {
             const mounted = hasModule && document.querySelector(
                 `[data-module-view="${CSS.escape(previewRequest.moduleId)}"] > [data-module-mounted]`
             );
-            globalThis.parent?.postMessage({
-                channel: "orderly-module-mirror", type: mounted ? "ready" : "unavailable",
+            const postMirror = (type) => globalThis.parent?.postMessage({
+                channel: "orderly-module-mirror", type,
                 sessionId: previewRequest.sessionId, moduleId: previewRequest.moduleId
             }, "*");
+            postMirror(mounted ? "ready" : "unavailable");
+            globalThis.addEventListener("keydown", (event) => {
+                if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector("dialog:modal")) {
+                    postMirror("close-enlarged");
+                }
+            });
         } else {
             startMotionPreviewBridge(previewRequest);
         }

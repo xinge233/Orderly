@@ -619,6 +619,20 @@ test("module mirror retains a desktop viewport and fits either dimension", () =>
         { width: 1920, height: 1080, scale: 0.25 });
 });
 
+test("mirror keyboard requests must come from the attached iframe and origin", () => {
+    const source = {};
+    const url = new URL("http://127.0.0.1:13579/");
+    const entry = { frame: { contentWindow: source }, url, sessionId: "preview", moduleId: "module_fs" };
+    const data = { channel: "orderly-module-mirror", type: "close-enlarged", sessionId: "preview", moduleId: "module_fs" };
+    const event = { source, origin: url.origin, data };
+    const matches = codegenModule.matchesModuleMirrorMessage;
+    assert.equal(matches(entry, event), true);
+    assert.equal(matches(entry, { ...event, source: {} }), false);
+    assert.equal(matches(entry, { ...event, origin: "http://127.0.0.1:24680" }), false);
+    assert.equal(matches(entry, { ...event, data: { ...data, sessionId: "expired" } }), false);
+    assert.equal(matches(null, event), false);
+});
+
 test("preview action starts first and opens through a direct user link", () => {
     assert.deepEqual(codegenModule.codegenPreviewAction(null), {
         kind: "unavailable",
