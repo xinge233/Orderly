@@ -315,6 +315,16 @@ export function modulePreviewAspectRatio(display) {
     return Number.isFinite(ratio) && ratio > 0 ? ratio : 16 / 9;
 }
 
+export function modulePreviewDesktopFit(display, availableWidth, availableHeight) {
+    const width = 1920;
+    const height = Math.max(1, Math.round(width / modulePreviewAspectRatio(display)));
+    return {
+        width,
+        height,
+        scale: Math.min(availableWidth / width, availableHeight / height)
+    };
+}
+
 export function codegenPreviewAction(input) {
     const session = input && typeof input === "object" ? input : null;
     if (!session?.sessionId) {
@@ -549,6 +559,9 @@ export default async function mount(root, context) {
     const mirror = {
         requested: null, loading: null, current: null, failed: null
     };
+    const mirrorResizeObserver = typeof globalThis.ResizeObserver === "function"
+        ? new globalThis.ResizeObserver(syncModuleMirrorSize) : null;
+    let mirrorViewport = null;
 
     function icon(name, size = 17) {
         const holder = make("span", "module-codegen-ui-icon");
@@ -1745,8 +1758,25 @@ export default async function mount(root, context) {
         return stage;
     }
 
+    function syncModuleMirrorSize() {
+        if (!mirrorViewport) return;
+        const rect = mirrorViewport.getBoundingClientRect();
+        const fit = modulePreviewDesktopFit(globalThis.screen, rect.width, rect.height);
+        mirrorViewport.style.setProperty("--module-codegen-mirror-width", fit.width + "px");
+        mirrorViewport.style.setProperty("--module-codegen-mirror-height", fit.height + "px");
+        mirrorViewport.style.setProperty("--module-codegen-mirror-scale", String(fit.scale));
+    }
+
     function syncModuleMirrorFrames() {
-        const frames = root.querySelector(".module-codegen-ui-mirror-frames");
+        const viewport = root.querySelector(".module-codegen-ui-preview-viewport");
+        if (viewport !== mirrorViewport) {
+            mirrorResizeObserver?.disconnect();
+            mirrorViewport = viewport;
+            if (viewport) mirrorResizeObserver?.observe(viewport);
+        }
+        if (!viewport) return;
+        syncModuleMirrorSize();
+        const frames = viewport.querySelector(".module-codegen-ui-mirror-frames");
         if (!frames) return;
         const showingDraft = Boolean(modulePreviewDraft());
         for (const frame of [...frames.children]) {
@@ -3808,6 +3838,7 @@ export default async function mount(root, context) {
     });
     const syncPreviewAspectRatio = () => {
         root.style.setProperty("--module-codegen-preview-ratio", String(modulePreviewAspectRatio(globalThis.screen)));
+        syncModuleMirrorSize();
     };
     syncPreviewAspectRatio();
     globalThis.addEventListener("resize", syncPreviewAspectRatio);
@@ -3817,6 +3848,7 @@ export default async function mount(root, context) {
     const mirrorLifecycle = new MutationObserver(() => {
         if (root.isConnected) return;
         mirrorLifecycle.disconnect();
+        mirrorResizeObserver?.disconnect();
         globalThis.removeEventListener("resize", syncPreviewAspectRatio);
         globalThis.removeEventListener("focus", syncPreviewAspectRatio);
         globalThis.removeEventListener("message", onModuleMirrorMessage);

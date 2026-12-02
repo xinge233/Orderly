@@ -604,6 +604,21 @@ test("module preview uses the display shape with a 16:9 fallback", () => {
     }
 });
 
+test("module mirror retains a desktop viewport and fits either dimension", () => {
+    const { modulePreviewDesktopFit } = codegenModule;
+    const widescreen = { width: 1920, height: 1080 };
+    assert.deepEqual(modulePreviewDesktopFit(widescreen, 640, 400),
+        { width: 1920, height: 1080, scale: 640 / 1920 });
+    assert.deepEqual(modulePreviewDesktopFit(widescreen, 640, 300),
+        { width: 1920, height: 1080, scale: 300 / 1080 });
+    assert.deepEqual(modulePreviewDesktopFit({ width: 1600, height: 1000 }, 640, 400),
+        { width: 1920, height: 1200, scale: 640 / 1920 });
+    assert.deepEqual(modulePreviewDesktopFit({ width: 3440, height: 1440 }, 0, 0),
+        { width: 1920, height: 804, scale: 0 });
+    assert.deepEqual(modulePreviewDesktopFit(null, 480, 270),
+        { width: 1920, height: 1080, scale: 0.25 });
+});
+
 test("preview action starts first and opens through a direct user link", () => {
     assert.deepEqual(codegenModule.codegenPreviewAction(null), {
         kind: "unavailable",
