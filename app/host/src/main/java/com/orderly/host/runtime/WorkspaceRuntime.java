@@ -15,7 +15,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-import java.awt.Desktop;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.io.BufferedReader;
@@ -100,6 +99,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
     private final Path fileRootsFile;
     private final ObjectMapper objectMapper;
     private final ReminderScheduler reminders;
+    private final SystemFileOpener fileOpener;
     private Path workspaceReal;
     private List<FileRootRegistration> fileRoots = List.of();
     private final Map<String, FileRootRegistration> sessionFileRoots = new LinkedHashMap<>();
@@ -115,14 +115,32 @@ public class WorkspaceRuntime implements ModuleRuntime {
      */
     /** 兼容不启动 Spring 的宿主单元测试；提醒能力由三参构造器注入。 */
     public WorkspaceRuntime(String dataDirectory, ObjectMapper objectMapper) {
-        this(dataDirectory, objectMapper, null);
+        this(dataDirectory, objectMapper, null, new WindowsShellFileOpener());
+    }
+
+    /** 兼容直接构造提醒运行时的测试；系统文件打开使用生产实现。 */
+    public WorkspaceRuntime(
+            String dataDirectory,
+            ObjectMapper objectMapper,
+            ReminderScheduler reminders
+    ) {
+        this(dataDirectory, objectMapper, reminders, new WindowsShellFileOpener());
+    }
+
+    WorkspaceRuntime(
+            String dataDirectory,
+            ObjectMapper objectMapper,
+            SystemFileOpener fileOpener
+    ) {
+        this(dataDirectory, objectMapper, null, fileOpener);
     }
 
     @Autowired
     public WorkspaceRuntime(
             @Value("${orderly.data-dir:.orderly-data}") String dataDirectory,
             ObjectMapper objectMapper,
-            ReminderScheduler reminders
+            ReminderScheduler reminders,
+            SystemFileOpener fileOpener
     ) {
         this.dataRoot = Path.of(dataDirectory).toAbsolutePath().normalize();
         this.workspaceRoot = dataRoot.resolve("workspace").normalize();
@@ -131,6 +149,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
         this.fileRootsFile = dataRoot.resolve("file-roots.json");
         this.objectMapper = objectMapper;
         this.reminders = reminders;
+        this.fileOpener = Objects.requireNonNull(fileOpener, "fileOpener");
     }
 
     /**
@@ -560,7 +579,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
         }
     }
 
-    /** 通过桌面默认关联程序打开授权根普通文件。 */
+    /** 通过系统默认关联程序打开授权根普通文件。 */
     @Override
     public void openFile(Path file) {
         Path base = requireManagedReadablePath(file);
@@ -572,14 +591,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             throw new IllegalArgumentException("只能打开普通文件");
         }
-        if (!Desktop.isDesktopSupported()) {
-            throw new IllegalStateException("当前系统不支持桌面默认应用打开");
-        }
-        try {
-            Desktop.getDesktop().open(file.toFile());
-        } catch (IOException | UnsupportedOperationException exception) {
-            throw new IllegalStateException("默认应用打开文件失败", exception);
-        }
+        fileOpener.open(file);
     }
 
     /** 通过 Windows“打开方式”对话框选择外部应用打开普通文件。 */
