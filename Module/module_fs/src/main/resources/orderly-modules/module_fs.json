@@ -130,12 +130,13 @@
     {
       "id": "fs.open",
       "title": "使用默认应用打开",
-      "description": "通过操作系统默认应用打开授权根内普通文件；外部应用行为不受 Orderly 担保。",
+      "description": "通过操作系统默认应用打开授权根内普通文件，可为支持的文件类型传递只读临时副本；外部应用自身行为由其负责。",
       "risk": "READ_ONLY",
       "confirmationRequired": false,
       "parameters": [
         { "name": "rootId", "type": "string", "required": false, "description": "授权根 ID；缺省使用应用工作区" },
-        { "name": "path", "type": "string", "required": true, "description": "根内相对路径" }
+        { "name": "path", "type": "string", "required": true, "description": "根内相对路径" },
+        { "name": "readOnlyCopy", "type": "boolean", "required": false, "description": "为 true 时交给外部应用临时副本；缺省打开原文件" }
       ],
       "outputSchema": {
         "type": "object",

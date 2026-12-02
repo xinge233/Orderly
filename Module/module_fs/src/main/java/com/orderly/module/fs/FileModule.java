@@ -309,7 +309,12 @@ public final class FileModule implements OrderlyModule {
     private ModuleResult open(ModuleInvocation invocation, ModuleRuntime runtime) {
         String rootId = optionalStringArgument(invocation, "rootId", "");
         String path = stringArgument(invocation, "path");
-        runtime.openFile(resolve(runtime, rootId, path));
+        Path file = resolve(runtime, rootId, path);
+        if (booleanArgument(invocation, "readOnlyCopy", false)) {
+            runtime.openFileCopy(file);
+        } else {
+            runtime.openFile(file);
+        }
         return new ModuleResult(
                 "已请求系统默认应用打开：" + path,
                 Map.of("rootId", rootId, "path", path, "opened", true)

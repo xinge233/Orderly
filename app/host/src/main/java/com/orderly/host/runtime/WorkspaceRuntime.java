@@ -11,6 +11,9 @@ import com.orderly.kernel.ModuleRuntime;
 import com.orderly.host.reminder.ReminderScheduler;
 import com.orderly.kernel.TrashEntry;
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -23,6 +26,7 @@ import java.io.InputStream;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -39,8 +43,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 /**
  * 归序工作区与用户显式授权文件根上的本地模块运行时。
@@ -59,8 +65,16 @@ public class WorkspaceRuntime implements ModuleRuntime {
     private static final TypeReference<List<FileRootRegistration>> FILE_ROOTS_TYPE =
             new TypeReference<>() {
             };
+    private static final Logger LOGGER = LoggerFactory.getLogger(WorkspaceRuntime.class);
+    private static final Pattern OPEN_COPY_DIRECTORY = Pattern.compile("orderly-open-([1-9][0-9]{0,9})-[0-9]+");
     private static final int MAX_READ_CHARS = 20_000;
     private static final long MAX_TEXT_FILE_BYTES = 16L * 1024L * 1024L;
+    private static final Set<String> PREVIEW_COPY_EXTENSIONS = Set.of(
+            "txt", "md", "log", "csv", "tsv", "json", "xml", "yaml", "yml", "rtf", "pdf",
+            "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "epub",
+            "png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff", "heic", "ico",
+            "mp3", "wav", "flac", "m4a", "ogg", "mp4", "m4v", "mov", "webm", "mkv", "avi"
+    );
     private static final String PER_VOLUME_TRASH_DIRECTORY = ".orderly-trash";
     private static final List<String> LEGACY_IMPLICIT_USER_HOME_LABELS = List.of(
             "用户目录",
@@ -100,6 +114,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
     private final ObjectMapper objectMapper;
     private final ReminderScheduler reminders;
     private final SystemFileOpener fileOpener;
+    private final Set<Path> temporaryOpenCopies = ConcurrentHashMap.newKeySet();
     private Path workspaceReal;
     private List<FileRootRegistration> fileRoots = List.of();
     private final Map<String, FileRootRegistration> sessionFileRoots = new LinkedHashMap<>();
@@ -167,6 +182,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
             Files.createDirectories(stateRoot);
             this.workspaceReal = workspaceRoot.toRealPath();
             this.fileRoots = loadFileRoots();
+            recoverTemporaryOpenCopies();
         } catch (IOException exception) {
             throw new IllegalStateException("初始化本地数据目录失败", exception);
         }
@@ -582,6 +598,95 @@ public class WorkspaceRuntime implements ModuleRuntime {
     /** 通过系统默认关联程序打开授权根普通文件。 */
     @Override
     public void openFile(Path file) {
+        validateFileForOpening(file);
+        fileOpener.open(file);
+    }
+
+    @Override
+    public void openFileCopy(Path file) {
+        validateFileForOpening(file);
+        if (!PREVIEW_COPY_EXTENSIONS.contains(extension(file))) {
+            throw new IllegalArgumentException("此文件类型不支持用默认应用只读打开");
+        }
+        Path directory = null;
+        boolean opened = false;
+        try {
+            directory = Files.createTempDirectory(stateRoot, "orderly-open-" + ProcessHandle.current().pid() + "-");
+            temporaryOpenCopies.add(directory);
+            Path copy = directory.resolve(file.getFileName());
+            Path source = file.toRealPath();
+            if (LocalVolumeIdentity.isWindows()) {
+                try (var lockedSource = WindowsPreviewSource.lock(source)) {
+                    validateFileForOpening(file);
+                    validateFileForOpening(source);
+                    if (!source.equals(file.toRealPath())) {
+                        throw new IllegalArgumentException("文件路径已变化，请重新选择文件");
+                    }
+                    // Windows 的路径复制保留文件来源标记所在的 NTFS 备用数据流。
+                    Files.copy(source, copy, LinkOption.NOFOLLOW_LINKS);
+                }
+            } else {
+                validateFileForOpening(source);
+                BasicFileAttributes before = Files.readAttributes(
+                        source, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                Files.copy(source, copy, LinkOption.NOFOLLOW_LINKS);
+                validateFileForOpening(source);
+                BasicFileAttributes after = Files.readAttributes(
+                        source, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (!Objects.equals(before.fileKey(), after.fileKey())) {
+                    throw new IllegalArgumentException("文件路径已变化，请重新选择文件");
+                }
+            }
+            if (!Files.isRegularFile(copy, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IllegalArgumentException("只能打开普通文件");
+            }
+            if (!copy.toFile().setReadOnly()) {
+                throw new IOException("无法设置临时副本的只读属性");
+            }
+            fileOpener.open(copy);
+            opened = true;
+        } catch (IOException exception) {
+            throw new IllegalStateException("创建只读临时副本失败", exception);
+        } finally {
+            if (!opened && directory != null) {
+                recycleTemporaryOpenCopy(directory);
+            }
+        }
+    }
+
+    @PreDestroy
+    void cleanTemporaryOpenCopies() {
+        temporaryOpenCopies.forEach(this::recycleTemporaryOpenCopy);
+    }
+
+    private void recoverTemporaryOpenCopies() {
+        try (DirectoryStream<Path> directories = Files.newDirectoryStream(stateRoot, "orderly-open-*")) {
+            for (Path directory : directories) {
+                var name = OPEN_COPY_DIRECTORY.matcher(directory.getFileName().toString());
+                if (name.matches() && ProcessHandle.of(Long.parseLong(name.group(1))).filter(ProcessHandle::isAlive).isEmpty()) {
+                    recycleTemporaryOpenCopy(directory);
+                }
+            }
+        } catch (IOException exception) {
+            LOGGER.warn("未能检查遗留的只读打开副本：{}", exception.getClass().getSimpleName());
+        }
+    }
+
+    private void recycleTemporaryOpenCopy(Path directory) {
+        try {
+            if (Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
+                Path recycle = trashRoot.resolve("open-previews");
+                ensureExistingAncestorIsSafe(recycle, trashRoot);
+                Files.createDirectories(recycle);
+                Files.move(directory, recycle.resolve(directory.getFileName()));
+            }
+            temporaryOpenCopies.remove(directory);
+        } catch (IOException | IllegalArgumentException exception) {
+            LOGGER.warn("只读打开副本暂未移入项目回收站：{}", exception.getClass().getSimpleName());
+        }
+    }
+
+    private void validateFileForOpening(Path file) {
         Path base = requireManagedReadablePath(file);
         if (!base.equals(workspaceRoot)) {
             ensurePathInsideRoot(file, base);
@@ -591,21 +696,12 @@ public class WorkspaceRuntime implements ModuleRuntime {
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             throw new IllegalArgumentException("只能打开普通文件");
         }
-        fileOpener.open(file);
     }
 
     /** 通过 Windows“打开方式”对话框选择外部应用打开普通文件。 */
     @Override
     public void openFileWithDialog(Path file) {
-        Path base = requireManagedReadablePath(file);
-        if (!base.equals(workspaceRoot)) {
-            ensurePathInsideRoot(file, base);
-        } else {
-            ensureExistingAncestorIsSafe(file, workspaceRoot);
-        }
-        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IllegalArgumentException("只能打开普通文件");
-        }
+        validateFileForOpening(file);
         try {
             new ProcessBuilder(
                     "rundll32.exe",

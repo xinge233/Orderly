@@ -3,6 +3,8 @@ package com.orderly.host.runtime;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.orderly.kernel.FileWriteResult;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
@@ -286,6 +288,71 @@ class WorkspaceRuntimeAuthorizedFilesTest {
         runtime.openFile(runtime.resolveAuthorizedPath(authorized.id(), "note.txt"));
 
         assertThat(opened).containsExactly(file.toAbsolutePath().normalize());
+    }
+
+    @Test
+    void openFileCopyOpensReadOnlyCopyAndProtectsOriginal() throws Exception {
+        Path root = Files.createDirectories(temporaryDirectory.resolve("authorized-copy"));
+        Path source = Files.writeString(root.resolve("note.txt"), "原始内容");
+        List<Path> opened = new ArrayList<>();
+        WorkspaceRuntime runtime = runtime(temporaryDirectory.resolve("data"), opened::add);
+        var authorized = runtime.authorizeFileRoot(root.toString(), "只读根", false, false);
+
+        runtime.openFileCopy(runtime.resolveAuthorizedPath(authorized.id(), "note.txt"));
+
+        assertThat(opened).hasSize(1);
+        Path copy = opened.getFirst();
+        assertThat(copy).isNotEqualTo(source).hasFileName("note.txt");
+        assertThat(Files.readString(copy)).isEqualTo("原始内容");
+        assertThatThrownBy(() -> Files.writeString(copy, "外部编辑"))
+                .isInstanceOf(java.io.IOException.class);
+        assertThat(Files.readString(source)).isEqualTo("原始内容");
+        Path shortcut = Files.writeString(root.resolve("shortcut.lnk"), "快捷方式");
+        assertThatThrownBy(() -> runtime.openFileCopy(shortcut))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("不支持");
+        assertThatThrownBy(() -> runtime.openFileCopy(temporaryDirectory.resolve("outside.txt")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> runtime.openFileCopy(root))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("普通文件");
+        assertThat(opened).containsExactly(copy);
+        runtime.cleanTemporaryOpenCopies();
+        assertThat(copy).doesNotExist();
+        assertThat(source).exists();
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void windowsPreviewLockPreventsReplacingSourceAndItsParent() throws Exception {
+        Path parent = Files.createDirectory(temporaryDirectory.resolve("source-parent"));
+        Path file = Files.writeString(parent.resolve("note.txt"), "原件").toRealPath();
+        try (var locked = WindowsPreviewSource.lock(file)) {
+            assertThatThrownBy(() -> Files.move(file, parent.resolve("renamed.txt")))
+                    .isInstanceOf(java.io.IOException.class);
+            assertThatThrownBy(() -> Files.move(parent, temporaryDirectory.resolve("renamed-parent")))
+                    .isInstanceOf(java.io.IOException.class);
+        }
+        assertThat(Files.move(file, parent.resolve("renamed.txt"))).hasContent("原件");
+    }
+
+    @Test
+    void initializationRecyclesOnlyCopiesFromStoppedProcesses() throws Exception {
+        Path data = temporaryDirectory.resolve("data");
+        Path state = Files.createDirectories(data.resolve("state"));
+        Path abandoned = Files.createDirectory(state.resolve("orderly-open-4294967295-1"));
+        Path active = Files.createDirectory(
+                state.resolve("orderly-open-" + ProcessHandle.current().pid() + "-2"));
+        Path unrelated = Files.createDirectory(state.resolve("orderly-open-unrelated"));
+        Files.writeString(abandoned.resolve("note.txt"), "遗留副本");
+
+        runtime(data);
+
+        assertThat(abandoned).doesNotExist();
+        assertThat(data.resolve("trash/open-previews").resolve(abandoned.getFileName()).resolve("note.txt"))
+                .hasContent("遗留副本");
+        assertThat(active).isDirectory();
+        assertThat(unrelated).isDirectory();
     }
 
     @Test

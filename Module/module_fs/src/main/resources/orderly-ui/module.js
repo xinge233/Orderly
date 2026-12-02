@@ -902,6 +902,7 @@ export default async function mount(root, context) {
                 `fs-ui-file-row${entry.path === state.selectedPath ? " is-selected" : ""}`
             );
             row.tabIndex = 0;
+            row.dataset.path = entry.path;
             row.setAttribute("aria-selected", String(entry.path === state.selectedPath));
             const nameCell = make("td");
             const nameButton = make("button", "fs-ui-file-name");
@@ -914,6 +915,13 @@ export default async function mount(root, context) {
                 if (entry.directory) openDirectory(entry.path);
                 else selectEntry(entry);
             });
+            if (!entry.directory) {
+                nameButton.addEventListener("dblclick", () => {
+                    if (nameButton.disabled) return;
+                    if (state.selectedPath !== entry.path) selectEntry(entry);
+                    void openEntry(entry, nameButton);
+                });
+            }
             nameCell.append(nameButton);
             row.append(
                 nameCell,
@@ -983,7 +991,11 @@ export default async function mount(root, context) {
     function selectEntry(entry) {
         state.selectedPath = entry.path;
         state.preview = null;
-        renderFileTable(browser.querySelector(".fs-ui-table-wrap"));
+        browser.querySelectorAll(".fs-ui-file-row").forEach((row) => {
+            const selected = row.dataset.path === entry.path;
+            row.classList.toggle("is-selected", selected);
+            row.setAttribute("aria-selected", String(selected));
+        });
         renderDetail(entry);
     }
 
@@ -1008,7 +1020,7 @@ export default async function mount(root, context) {
         });
         const actions = make("div", "fs-ui-detail__actions");
         if (!entry.directory) {
-            const open = button("默认应用打开", "arrow", "fs-ui-button--primary");
+            const open = button("用默认应用只读打开", "arrow", "fs-ui-button--primary");
             open.addEventListener("click", () => openEntry(entry, open));
             const preview = button("本地预览", "file", "fs-ui-button--secondary");
             preview.disabled = !isReadableEntry(entry);
@@ -1271,11 +1283,16 @@ export default async function mount(root, context) {
     async function openEntry(entry, trigger) {
         setBusy(trigger, true, "打开中…");
         try {
-            await context.executeAction("fs.open", {
+            const record = await context.executeAction("fs.open", {
                 rootId: state.activeRootId,
-                path: entry.path
+                path: entry.path,
+                readOnlyCopy: true
             }, true);
-            notify("已请求系统默认应用打开");
+            if (record?.status !== "COMPLETED") {
+                throw new Error(record?.steps?.find((step) => step.status === "FAILED")?.message ||
+                    "默认应用打开失败");
+            }
+            notify("已请求默认应用打开只读副本");
         } catch (error) {
             fail(error);
         } finally {

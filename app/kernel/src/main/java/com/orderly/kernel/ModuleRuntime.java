@@ -51,6 +51,11 @@ public interface ModuleRuntime {
      */
     void openFile(Path file);
 
+    /** 使用系统默认应用打开授权文件的临时副本。 */
+    default void openFileCopy(Path file) {
+        throw new UnsupportedOperationException("当前宿主不支持以副本打开文件");
+    }
+
     /**
      * 使用操作系统“选择打开方式”对话框打开普通文件。
      *
