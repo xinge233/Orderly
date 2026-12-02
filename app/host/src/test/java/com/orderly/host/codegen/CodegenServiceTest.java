@@ -407,6 +407,9 @@ class CodegenServiceTest {
                 generated.steps().getFirst().stepId()
         );
 
+        assertThat(rolledBack.status()).isEqualTo("ROLLED_BACK");
+        assertThat(rolledBack.buildStatus()).isEqualTo("ROLLED_BACK");
+        assertThat(rolledBack.buildMessage()).isEqualTo("所有步骤已回滚。");
         assertThat(rolledBack.steps())
                 .extracting(CodegenService.StepView::status)
                 .containsOnly("ROLLED_BACK");

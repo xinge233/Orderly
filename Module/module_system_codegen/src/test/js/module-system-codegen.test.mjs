@@ -47,6 +47,40 @@ test("generation progress follows the actual host stage and candidate build resu
     assert.ok(ready.steps.every(([, state]) => state === "done"));
 });
 
+test("rollback progress and elapsed time follow the current candidate build", () => {
+    const { generationElapsed, generationProgress } = codegenModule;
+    const now = Date.parse("2026-12-02T13:28:20Z");
+    const task = { startedAt: now - 120_000, finishedAt: now - 90_000 };
+    const all = { status: "ROLLED_BACK", buildStatus: "ROLLED_BACK", buildMessage: "旧的重建提示" };
+    assert.equal(generationProgress(task, all).stage, "候选已回滚");
+    assert.equal(generationProgress(task, all).message, "所有步骤已回滚。");
+    assert.equal(generationProgress(task, all).active, false);
+    assert.deepEqual(generationProgress(task, all).steps, []);
+    assert.equal(generationElapsed(task, all, now), "");
+    assert.equal(codegenModule.codegenPreviewAction({ ...all, sessionId: "candidate" }).label, "候选已回滚");
+
+    const partial = { status: "GENERATED", steps: [{ status: "GENERATED" }, { status: "ROLLED_BACK" }] };
+    for (const [buildStatus, label, active] of [
+        ["QUEUED", "回滚后等待重建", true],
+        ["BUILDING", "正在重建剩余候选", true],
+        ["READY", "重建后候选就绪", false],
+        ["FAILED", "回滚后重建失败", false]
+    ]) {
+        const session = { ...partial, buildStatus, updatedAt: "2026-12-02T13:28:15Z" };
+        assert.equal(generationProgress(task, session).stage, label);
+        assert.equal(generationProgress(task, session).active, active);
+        const elapsed = buildStatus === "BUILDING" ? "重建已用时 5 秒" : "";
+        assert.equal(generationElapsed(task, session, now), elapsed);
+        assert.equal(generationElapsed(null, session, now), elapsed);
+    }
+    const applied = { ...partial, status: "PARTIALLY_ROLLED_BACK", buildStatus: "STALE", buildMessage: "重启后生效" };
+    assert.equal(generationProgress(task, applied).stage, "已部分回滚");
+    assert.equal(generationProgress(task, applied).message, "重启后生效");
+    assert.equal(generationProgress(task, applied).active, false);
+    assert.equal(generationElapsed(task, applied, now), "");
+    assert.equal(generationElapsed(task, { buildStatus: "READY" }, now), "已用时 30 秒");
+});
+
 test("codegen target catalog contains business modules only and preserves order", () => {
     const modules = codegenModule.normalizeCodegenModules([
         {

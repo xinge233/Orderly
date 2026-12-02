@@ -3105,6 +3105,11 @@ public class CodegenService {
                 String buildStatus,
                 String timestamp
         ) {
+            String buildMessage = switch (nextStatus) {
+                case "ROLLED_BACK" -> "所有步骤已回滚。";
+                case "PARTIALLY_ROLLED_BACK" -> "已回滚选中步骤及后续步骤，重启后加载更新后的版本。";
+                default -> "部分步骤已回滚，等待重建剩余候选。";
+            };
             return new CodegenSession(
                     schemaVersion,
                     sessionId,
@@ -3121,7 +3126,7 @@ public class CodegenService {
                     formalSourceHash,
                     new BuildState(
                             buildStatus,
-                            "步骤回滚后需要重新构建",
+                            buildMessage,
                             "",
                             "",
                             ""

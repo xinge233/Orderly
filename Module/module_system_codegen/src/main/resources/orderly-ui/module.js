@@ -16,6 +16,8 @@ function listOf(value) {
 const MODULE_MIRROR_CHANNEL = "orderly-module-mirror";
 const MOTION_PREVIEW_CHANNEL = "orderly-motion-preview";
 const GENERATION_RESUME_KEY = "orderly.codegen.generation";
+const ROLLBACK_SESSION_KEY = "orderly.codegen.rollback";
+const candidateBuilding = new Set(["PENDING", "QUEUED", "BUILDING"]);
 let latestGeneration = null;
 const registeredModels = new Map();
 const effortLabels = new Map([["", "服务默认"], ["low", "低"], ["medium", "中"], ["high", "高"], ["max", "最高"]]);
@@ -47,6 +49,28 @@ function saveGenerationResume(task) {
         }
     } catch {
         // 普通页签切换仍可从内存恢复。
+    }
+}
+
+function readRollbackSession() {
+    try {
+        return JSON.parse(globalThis.sessionStorage.getItem(ROLLBACK_SESSION_KEY));
+    } catch {
+        return null;
+    }
+}
+
+function rememberRollbackSession(session, moduleTarget) {
+    try {
+        if (session) {
+            globalThis.sessionStorage.setItem(ROLLBACK_SESSION_KEY, JSON.stringify({
+                sessionId: session.sessionId, moduleTarget
+            }));
+        } else {
+            globalThis.sessionStorage.removeItem(ROLLBACK_SESSION_KEY);
+        }
+    } catch {
+        // 页面仍可通过宿主的生成历史读取回滚结果。
     }
 }
 
@@ -150,7 +174,34 @@ const GENERATION_STAGES = [
     ["BUILDING", "构建候选"]
 ];
 
+function rollbackProgress(session) {
+    if (session?.status === "ROLLED_BACK" || session?.buildStatus === "ROLLED_BACK") {
+        return { stage: "候选已回滚", message: "所有步骤已回滚。", active: false, steps: [] };
+    }
+    if (session?.status === "PARTIALLY_ROLLED_BACK") {
+        return { stage: "已部分回滚", message: session.buildMessage, active: false, steps: [] };
+    }
+    if (!session?.steps?.some(({ status }) => status === "ROLLED_BACK")) return null;
+
+    const stages = {
+        STALE: "已部分回滚",
+        PENDING: "回滚后等待重建",
+        QUEUED: "回滚后等待重建",
+        BUILDING: "正在重建剩余候选",
+        READY: "重建后候选就绪",
+        FAILED: "回滚后重建失败"
+    };
+    return {
+        stage: stages[session.buildStatus] || "已部分回滚",
+        message: session.buildMessage,
+        active: candidateBuilding.has(session.buildStatus),
+        steps: []
+    };
+}
+
 export function generationProgress(task, session) {
+    const rollback = rollbackProgress(session);
+    if (rollback) return rollback;
     const build = session?.buildStatus;
     const producing = task?.stage === "MODEL_OUTPUT" && !session;
     const current = Math.max(0, GENERATION_STAGES.findIndex(([stage]) =>
@@ -175,10 +226,16 @@ export function generationProgress(task, session) {
     };
 }
 
-function generationElapsed(task) {
-    const seconds = Math.max(0, Math.floor(((task.finishedAt || Date.now()) - task.startedAt) / 1000));
+export function generationElapsed(task, session, now = Date.now()) {
+    const rollback = rollbackProgress(session);
+    const rebuilding = rollback?.active && session.buildStatus === "BUILDING";
+    const start = rollback ? (rebuilding ? Date.parse(session.updatedAt) : NaN) : task?.startedAt;
+    if (!Number.isFinite(start)) return "";
+    const end = rebuilding ? now : (task?.finishedAt || now);
+    const seconds = Math.max(0, Math.floor((end - start) / 1000));
     const minutes = Math.floor(seconds / 60);
-    return `已用时 ${minutes ? `${minutes} 分 ` : ""}${seconds % 60} 秒`;
+    const label = rebuilding ? "重建已用时" : "已用时";
+    return label + " " + (minutes ? minutes + " 分 " : "") + (seconds % 60) + " 秒";
 }
 
 export function codegenVersionTargetKey({
@@ -257,7 +314,8 @@ export function codegenPreviewAction(input) {
         return { kind: "unavailable", label: "生成后可预览", url: "" };
     }
     if (session.buildStatus !== "READY") {
-        return { kind: "unavailable", label: "等待构建完成", url: "" };
+        const rollback = rollbackProgress(session);
+        return { kind: "unavailable", label: rollback?.stage || "等待构建完成", url: "" };
     }
     const url = text(session.previewUrl);
     if (session.previewStatus === "READY" && url) {
@@ -428,9 +486,10 @@ export default async function mount(root, context) {
     root.dataset.moduleCatalogSize = String(listOf(context.moduleCatalog).length);
     root.dataset.themeCatalogSize = String(listOf(context.themeCatalog).length);
     latestGeneration ??= resumeGeneration();
+    const rollbackSession = readRollbackSession();
     const state = {
         mode: latestGeneration?.mode ?? "module",
-        moduleTarget: latestGeneration?.moduleTarget ?? modules[0]?.moduleId ?? "",
+        moduleTarget: latestGeneration?.moduleTarget ?? rollbackSession?.moduleTarget ?? modules[0]?.moduleId ?? "",
         sourceSessionId: latestGeneration?.sourceSessionId ?? "",
         motionTarget: latestGeneration?.motionTarget ?? "framework",
         themeId: latestGeneration?.themeId ?? initialThemeId,
@@ -709,6 +768,7 @@ export default async function mount(root, context) {
         mode = state.mode,
         moduleId = state.moduleTarget,
         sourceSessionId = "",
+        preferredSessionId = "",
         allowFallback = true
     } = {}) {
         const requestId = ++state.sessionRequestId;
@@ -723,7 +783,9 @@ export default async function mount(root, context) {
             }
             const selected = sourceSessionId
                 ? state.moduleSessions.find((entry) => entry.sessionId === sourceSessionId)
-                : selectCodegenSession(sessions, { mode, moduleId, allowFallback });
+                : normalizeCodegenSessions(sessions).find((entry) =>
+                    entry.sessionId === preferredSessionId && entry.mode === mode)
+                    ?? selectCodegenSession(sessions, { mode, moduleId, allowFallback });
             if (!selected) {
                 state.session = null;
                 return;
@@ -733,6 +795,10 @@ export default async function mount(root, context) {
             );
             if (requestId !== state.sessionRequestId || state.mode !== mode) return;
             applySession(payload);
+            if (rollbackProgress(state.session)?.active) {
+                state.busy = true;
+                pollSession(state.session.sessionId);
+            }
         } catch (error) {
             if (requestId !== state.sessionRequestId || state.mode !== mode) return;
             notify(`恢复生成记录失败：${error.message}`, { error: true });
@@ -748,21 +814,25 @@ export default async function mount(root, context) {
         globalThis.setTimeout(async () => {
             if (!root.isConnected || state.session?.sessionId !== sessionId) return;
             try {
-                const payload = await request(`/api/codegen/sessions/${encodeURIComponent(sessionId)}`);
+                const payload = await request(`/api/codegen/sessions/${encodeURIComponent(sessionId)}`, {
+                    signal: AbortSignal.timeout(8000)
+                });
                 if (!root.isConnected || state.session?.sessionId !== sessionId) return;
                 applySession(payload);
                 const buildStatus = state.session?.buildStatus;
-                if (["QUEUED", "BUILDING", "PENDING"].includes(buildStatus)) {
+                if (candidateBuilding.has(buildStatus)) {
+                    state.status = "";
                     render();
                     pollSession(sessionId);
                     return;
                 }
                 state.busy = false;
                 state.motionGenerating = false;
-                state.status = state.session?.buildMessage
+                const rollback = rollbackProgress(state.session);
+                state.status = rollback?.message || state.session?.buildMessage
                     || (buildStatus === "READY" ? "候选已就绪，可打开镜像预览。" : "候选构建结束。");
                 if (buildStatus === "READY") {
-                    notify("候选构建完成，可以打开镜像预览。");
+                    notify(rollback ? "剩余候选重建完成，可以打开镜像预览。" : "候选构建完成，可以打开镜像预览。");
                 } else if (buildStatus === "FAILED") {
                     notify(
                         state.session?.buildMessage || "候选构建失败，请检查生成步骤。",
@@ -772,6 +842,12 @@ export default async function mount(root, context) {
                 render();
             } catch (error) {
                 if (!root.isConnected || state.session?.sessionId !== sessionId) return;
+                if (rollbackProgress(state.session)?.active && retryableGenerationError(error)) {
+                    state.status = "连接暂时中断，正在重连候选构建状态…";
+                    render();
+                    pollSession(sessionId);
+                    return;
+                }
                 state.busy = false;
                 state.motionGenerating = false;
                 notify(error.message, { error: true });
@@ -879,6 +955,8 @@ export default async function mount(root, context) {
                         finishGeneration(task, task.session.buildMessage || "候选构建失败。", true);
                     } else if (task.session.buildStatus === "READY") {
                         finishGeneration(task, "候选构建完成，可以启动镜像预览。");
+                    } else if (task.session.buildStatus === "ROLLED_BACK" || task.session.status === "PARTIALLY_ROLLED_BACK") {
+                        finishGeneration(task, rollbackProgress(task.session)?.message);
                     }
                 }
                 task.reconnecting = false;
@@ -898,7 +976,7 @@ export default async function mount(root, context) {
                 if (task.finishedAt || state.mode === task.mode) render();
             }
             const elapsed = root.querySelector("[data-generation-elapsed]");
-            if (elapsed) elapsed.textContent = generationElapsed(task);
+            if (elapsed && state.mode === task.mode) elapsed.textContent = generationElapsed(task, task.session);
             if (!task.finishedAt) pollGeneration(task);
         }, task.reconnecting ? 2000 : 900);
     }
@@ -919,6 +997,7 @@ export default async function mount(root, context) {
         if (kind === "module" && (moduleTarget !== state.moduleTarget
                 || sourceSessionId !== state.sourceSessionId)) return;
         state.busy = true;
+        if (kind === "module") rememberRollbackSession(null);
         if (attachments.length) state.attachments = [];
         const task = {
             taskId: globalThis.crypto.randomUUID(),
@@ -1153,14 +1232,15 @@ export default async function mount(root, context) {
                     + `/steps/${encodeURIComponent(step.stepId)}/rollback`,
                 { method: "POST", action: "rollback-codegen-step" }
             ), { previewChanged: true });
-            state.status = "步骤已连带回滚。";
-            if (["QUEUED", "BUILDING"].includes(state.session?.buildStatus)) {
+            if (state.session?.mode === "module") rememberRollbackSession(state.session, state.moduleTarget);
+            state.status = rollbackProgress(state.session)?.message || "步骤已连带回滚。";
+            if (candidateBuilding.has(state.session?.buildStatus)) {
                 pollSession(state.session.sessionId);
             }
         } catch (error) {
             notify(error.message, { error: true });
         } finally {
-            if (!["QUEUED", "BUILDING"].includes(state.session?.buildStatus)) {
+            if (!candidateBuilding.has(state.session?.buildStatus)) {
                 state.busy = false;
             }
             render();
@@ -1281,7 +1361,7 @@ export default async function mount(root, context) {
                 state.motionVersionsError = "";
                 render();
                 const task = state.generation;
-                if (task?.mode === mode) {
+                if (task?.mode === mode && !task.finishedAt) {
                     if (task.session) {
                         applySession(task.session);
                         render();
@@ -1291,6 +1371,8 @@ export default async function mount(root, context) {
                         mode,
                         moduleId: mode === "module" ? state.moduleTarget : "",
                         sourceSessionId: mode === "module" ? state.sourceSessionId : "",
+                        preferredSessionId: (mode === "module" ? readRollbackSession()?.sessionId : "") ||
+                            (task?.mode === mode ? task.sessionId : ""),
                         allowFallback: true
                     });
                 }
@@ -1328,6 +1410,7 @@ export default async function mount(root, context) {
                     showModuleMirror();
                 }
                 if (state.generation?.mode === "module") latestGeneration = state.generation = null;
+                rememberRollbackSession(null);
                 state.moduleTarget = id;
                 state.sourceSessionId = sourceSessionId;
                 state.interfaceSearch = "";
@@ -2165,7 +2248,10 @@ export default async function mount(root, context) {
     function buildModuleProgressReport() {
         const report = make("section", "module-codegen-ui-module-report");
         report.append(make("strong", "", "AI 进度报告"));
-        const task = state.generation?.mode === "module" ? state.generation : null;
+        const session = state.session;
+        const generation = state.generation;
+        const task = generation?.mode === "module" && (!session || generation.sessionId === session.sessionId)
+            ? generation : null;
         const labels = {
             PREPARING: "准备生成上下文", WAITING_FOR_MODEL: "等待模型输出",
             MODEL_OUTPUT: "收到模型首段输出", VALIDATING: "校验模型提案",
@@ -2174,12 +2260,14 @@ export default async function mount(root, context) {
         const events = listOf(task?.events).map((event) => [
             labels[event.status === "RUNNING" ? event.stage : event.status], event.at
         ]);
-        const session = state.session;
         const builds = { PENDING: "等待构建", QUEUED: "候选已加入构建队列",
             BUILDING: "正在构建候选", READY: "候选构建完成", FAILED: "候选构建失败" };
         const seenBuilds = listOf(task?.buildEvents);
         events.push(...seenBuilds.map(({ status, at }) => [builds[status], at]));
-        if (!seenBuilds.length && builds[session?.buildStatus]) {
+        const rollback = rollbackProgress(session);
+        if (rollback) {
+            events.push([rollback.stage, session.updatedAt]);
+        } else if (!seenBuilds.length && builds[session?.buildStatus]) {
             events.push([builds[session.buildStatus], session.updatedAt]);
         }
         const list = make("ol", "");
@@ -3433,11 +3521,11 @@ export default async function mount(root, context) {
 
     function buildGenerationProgressPanel(mode) {
         const isMotion = mode === "motion";
-        const task = state.generation?.mode === mode ? state.generation : null;
         const session = state.session;
+        const currentTask = state.generation?.mode === mode ? state.generation : null;
+        const task = !session || currentTask?.sessionId === session.sessionId ? currentTask : null;
         const progress = generationProgress(task, session);
-        const stage = session?.status === "ROLLED_BACK" ? "候选已回滚"
-            : session?.status === "APPLIED" ? "候选已应用" : progress.stage;
+        const stage = session?.status === "APPLIED" ? "候选已应用" : progress.stage;
         const key = isMotion ? "motionProgressExpanded" : "moduleProgressExpanded";
         const expanded = state[key];
         const panel = make(
@@ -3449,8 +3537,11 @@ export default async function mount(root, context) {
         toggle.setAttribute("aria-expanded", String(expanded));
         const heading = make("strong", "", stage);
         heading.setAttribute("role", "status");
-        const elapsed = make("span", "", task ? generationElapsed(task) : "");
-        if (task) elapsed.dataset.generationElapsed = "";
+        const elapsedText = generationElapsed(task, session);
+        const elapsed = make("span", "", elapsedText);
+        if (elapsedText && task && !task.finishedAt && !rollbackProgress(session)) {
+            elapsed.dataset.generationElapsed = "";
+        }
         toggle.append(
             icon("spark", 18),
             heading,
@@ -3475,13 +3566,14 @@ export default async function mount(root, context) {
         const message = task?.reconnecting || task?.error ? progress.message
             : state.status || progress.message;
         if (message) panel.append(make("p", "module-codegen-ui-generation-message", message));
-        if (progress.active && !["ROLLED_BACK", "APPLIED"].includes(session?.status)) {
+        if (progress.active && session?.status !== "APPLIED") {
             const indicator = make("progress", "module-codegen-ui-generation-indicator");
             indicator.setAttribute("aria-label", stage);
             panel.append(indicator);
         }
         const details = make("div", "module-codegen-ui-motion-progress-details");
         details.inert = !expanded;
+        details.hidden = !progress.steps.length && !(isMotion && session?.steps?.length);
         progress.steps.forEach(([label, status]) => {
             const row = make(
                 "span",
@@ -3735,13 +3827,15 @@ export default async function mount(root, context) {
     if (state.generation?.session) applySession(state.generation.session);
     render();
     refreshModelState();
-    if (state.generation) {
-        if (!state.generation.finishedAt) pollGeneration(state.generation);
+    if (state.generation && !state.generation.finishedAt) {
+        pollGeneration(state.generation);
     } else {
         restoreSession({
             mode: state.mode,
             moduleId: state.moduleTarget,
             sourceSessionId: state.mode === "module" ? state.sourceSessionId : "",
+            preferredSessionId: (state.mode === "module" ? rollbackSession?.sessionId : "") ||
+                state.generation?.sessionId,
             allowFallback: true
         });
     }
