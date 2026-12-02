@@ -26,6 +26,7 @@ MODEL_STAGES = {
     "transport", "tcp_connect", "proxy_tunnel", "tls", "request_headers",
     "request_body", "response_headers", "response_body", "response_validation",
     "first_output_timeout", "output_idle_timeout",
+    "settings_changed", "model_selection_invalid", "model_catalog_unavailable",
 }
 MAX_IPC_EVENT_BYTES = 12 * 1024 * 1024
 PROMPTS_ROOT = Path(__file__).resolve().parent / "prompts"

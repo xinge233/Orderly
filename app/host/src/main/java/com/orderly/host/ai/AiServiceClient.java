@@ -144,6 +144,38 @@ public class AiServiceClient {
         }
     }
 
+    /** 读取已配置服务的模型目录，Python 负责凭据和上游响应清洗。 */
+    public AiContracts.ModelCatalog listModels() {
+        JsonNode body = requestJson("GET", "/v1/models", null, requestTimeout);
+        try {
+            JsonNode version = body.path("settingsVersion");
+            JsonNode models = body.path("models");
+            if (!version.isIntegralNumber() || !version.canConvertToInt() || version.intValue() < 0
+                    || !models.isArray() || models.size() > 256) {
+                throw invalidResponse("AI 模型目录响应格式非法");
+            }
+            var ids = new java.util.HashSet<String>();
+            for (JsonNode model : models) {
+                JsonNode id = model.path("id");
+                JsonNode efforts = model.path("reasoningEfforts");
+                if (!id.isTextual() || !id.textValue().matches("[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+                        || !ids.add(id.textValue()) || !efforts.isArray() || efforts.size() > 4) {
+                    throw invalidResponse("AI 模型条目格式非法");
+                }
+                var levels = new java.util.HashSet<String>();
+                for (JsonNode effort : efforts) {
+                    if (!effort.isTextual() || !effort.textValue().matches("low|medium|high|max")
+                            || !levels.add(effort.textValue())) {
+                        throw invalidResponse("AI 模型思考档位格式非法");
+                    }
+                }
+            }
+            return objectMapper.treeToValue(body, AiContracts.ModelCatalog.class);
+        } catch (JsonProcessingException | IllegalArgumentException exception) {
+            throw invalidResponse("AI 模型目录响应格式非法");
+        }
+    }
+
     /** 使用 Python 内存中的当前配置执行一次受控连通性测试。 */
     public AiContracts.ConnectionTest testSettings() {
         JsonNode body = requestJson("POST", "/v1/settings/test", null, requestTimeout);

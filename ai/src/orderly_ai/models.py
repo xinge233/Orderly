@@ -88,6 +88,16 @@ class ConnectionTestView(CamelModel):
     message: str
 
 
+class AvailableModel(CamelModel):
+    id: str
+    reasoning_efforts: list[str]
+
+
+class ModelCatalogView(CamelModel):
+    settings_version: int
+    models: list[AvailableModel]
+
+
 class ModelMessage(CamelModel):
     """通用模型补全请求中的单条消息。"""
 

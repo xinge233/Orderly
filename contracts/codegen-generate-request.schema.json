@@ -27,7 +27,7 @@
     "sourceSessionId": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9_-]{1,100}$" },
     "interactivePreview": { "type": "boolean" },
     "model": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$" },
-    "reasoningEffort": { "enum": ["low", "medium", "high"] },
+    "reasoningEffort": { "enum": ["low", "medium", "high", "max"] },
     "modelSettingsVersion": { "type": "integer", "minimum": 0 },
     "attachmentsConfirmed": { "type": "boolean" },
     "attachments": {

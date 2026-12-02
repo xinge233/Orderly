@@ -26,6 +26,7 @@ from .errors import (
     ServiceError,
     invalid_response,
     provider_unavailable,
+    invalid_request,
 )
 from .model_diagnostics import ModelDiagnostics
 from .model_stream import ModelStreamMetrics
@@ -34,6 +35,8 @@ from .models import (
     Decision,
     ModelCompletionRequest,
     ModelCompletionView,
+    ModelCatalogView,
+    AvailableModel,
     ModelStreamRequest,
     ProviderConfig,
     QueryResultsRequest,
@@ -69,6 +72,8 @@ class Provider(Protocol):
         system_prompt: str,
         messages: Sequence[dict[str, str]],
     ) -> str: ...
+
+    async def list_models(self, config: ProviderConfig) -> list[AvailableModel]: ...
 
     async def test(self, config: ProviderConfig) -> None: ...
 
@@ -127,6 +132,9 @@ class AIService:
         self._replays: dict[tuple[str, int, str, str], Replay] = {}
         self._locks: dict[tuple[str, int, str, str], asyncio.Lock] = {}
         self._locks_guard = asyncio.Lock()
+        self._catalog: ModelCatalogView | None = None
+        self._catalog_lock = asyncio.Lock()
+        self._catalog_expires_at = 0.0
 
     def get_settings(self) -> SettingsView:
         """返回不含 Key 的当前设置。"""
@@ -136,12 +144,14 @@ class AIService:
         """更新内存设置；配置版本由设置存储负责递增。"""
         view = self.settings.configure(request)
         self.chat.clear()
+        self._catalog = None
         return view
 
     def delete_settings(self) -> SettingsView:
         """清除 Key 和安全开关。"""
         view = self.settings.clear()
         self.chat.clear()
+        self._catalog = None
         return view
 
     async def test_connection(self) -> ConnectionTestView:
@@ -190,6 +200,34 @@ class AIService:
             )
         return ModelCompletionView(content=content)
 
+    async def list_models(self) -> ModelCatalogView:
+        config = self.settings.require_configured()
+        if config.mode != "DEEPSEEK":
+            raise invalid_request("当前模式通过登记管理可选模型。")
+        return await self._deepseek_catalog(config, refresh=True)
+
+    async def _deepseek_catalog(
+        self, config: ProviderConfig, *, refresh: bool = False,
+    ) -> ModelCatalogView:
+        async with self._catalog_lock:
+            self._require_same_settings(config)
+            if (not refresh and self._catalog and self._catalog.settings_version == config.version
+                    and self._monotonic() < self._catalog_expires_at):
+                return self._catalog
+            self._catalog = None
+            try:
+                models = await self.provider.list_models(config)
+            except ProviderError as exc:
+                raise provider_unavailable(exc) from exc
+            self._require_same_settings(config)
+            self._catalog = ModelCatalogView(settings_version=config.version, models=models)
+            self._catalog_expires_at = self._monotonic() + 60
+            return self._catalog
+
+    def _require_same_settings(self, config: ProviderConfig) -> None:
+        if self.settings.snapshot().version != config.version:
+            raise ServiceError(409, "AI_SETTINGS_CHANGED", "AI 设置已变更，请重新确认并提交。")
+
     async def complete_model_stream(
         self, request: ModelStreamRequest, diagnostic_id: str | None, on_output: Callable[[], None],
         *, metrics: ModelStreamMetrics | None = None,
@@ -200,11 +238,32 @@ class AIService:
         if request.settings_version is not None and request.settings_version != config.version:
             raise ServiceError(409, "AI_SETTINGS_CHANGED", "AI 设置已变更，请重新确认并提交。")
         options = {}
-        if config.mode == "CUSTOM":
-            if model := (request.model or "").strip():
+        model = (request.model or "").strip()
+        effort = (request.reasoning_effort or "").strip().lower()
+        if config.mode == "DEEPSEEK" and (model or effort):
+            if request.settings_version is None:
+                raise ServiceError(400, "AI_MODEL_SELECTION_INVALID", "选择模型前需要确认当前 AI 设置。")
+            try:
+                catalog = await self._deepseek_catalog(config)
+            except ServiceError as exc:
+                if exc.code != "AI_PROVIDER_UNAVAILABLE":
+                    raise
+                raise ServiceError(502, "AI_MODEL_CATALOG_UNAVAILABLE", "无法确认当前模型列表。") from exc
+            selected = next((item for item in catalog.models if item.id == (model or config.model)), None)
+            if selected is None:
+                raise ServiceError(400, "AI_MODEL_SELECTION_INVALID", "模型不在当前 DeepSeek 可用列表中。")
+            if effort and effort not in selected.reasoning_efforts:
+                raise ServiceError(400, "AI_MODEL_SELECTION_INVALID", "所选模型不支持此思考强度。")
+            self._require_same_settings(config)
+            config = replace(config, model=selected.id)
+            if effort:
+                options["reasoning_effort"] = effort
+        elif config.mode == "CUSTOM":
+            if model:
                 config = replace(config, model=model)
-            effort = (request.reasoning_effort or "").strip().lower()
-            if effort in {"low", "medium", "high"}:
+            if effort:
+                if effort not in {"low", "medium", "high"}:
+                    raise ServiceError(400, "AI_MODEL_SELECTION_INVALID", "自定义模式下的思考强度无效。")
                 options["reasoning_effort"] = effort
         if metrics is not None:
             options["metrics"] = metrics

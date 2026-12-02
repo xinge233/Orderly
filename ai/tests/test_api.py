@@ -49,6 +49,7 @@ def test_health_is_public_and_other_endpoints_fail_closed(make_client):
     ("method", "path", "body"),
     [
         ("GET", "/v1/settings", None),
+        ("GET", "/v1/models", None),
         (
             "PUT",
             "/v1/settings",
@@ -436,6 +437,70 @@ def test_model_stream_ipc_reports_only_safe_events_and_complete_result():
     assert requests[0]["reasoning_effort"] == "high"
     assert "stream_options" not in requests[0]
     assert "private reasoning" not in response.text
+
+
+def test_deepseek_model_catalog_and_stream_use_current_selection():
+    requests = []
+    now = [0.0]
+    available = [
+        {"id": "deepseek-flash", "effort": {"supported_levels": ["low", "high"]}},
+        {"id": "deepseek-v4-pro", "effort": {"supported_levels": ["low", "high", "max", "max", 9]}},
+        {"id": "other-model"},
+        {"id": "test-secret"},
+    ]
+
+    def upstream(request):
+        assert request.headers["authorization"].startswith("Bearer test-secret")
+        if request.method == "GET":
+            assert str(request.url) == "https://api.deepseek.com/models"
+            return httpx.Response(200, json={"data": available, "secret": "test-secret"})
+        assert str(request.url) == "https://api.deepseek.com/chat/completions"
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "result"}}]})
+
+    provider = OpenAICompatibleProvider(transport=httpx.MockTransport(upstream))
+    with TestClient(create_app(ipc_token=IPC_TOKEN, provider=provider, monotonic=lambda: now[0])) as client:
+        settings = configure_settings(client, api_key="test-secret")
+        version = settings["settingsVersion"]
+        catalog = client.get("/v1/models", headers=AUTH_HEADERS)
+        assert catalog.status_code == 200
+        assert catalog.headers["cache-control"] == "no-store"
+        assert catalog.json() == {"settingsVersion": version, "models": [
+            {"id": "deepseek-flash", "reasoningEfforts": ["low", "high"]},
+            {"id": "deepseek-v4-pro", "reasoningEfforts": ["low", "high", "max"]},
+            {"id": "other-model", "reasoningEfforts": []},
+        ]}
+        schema_path = Path(__file__).resolve().parents[2] / "contracts/ai-model-catalog.schema.json"
+        Draft202012Validator(json.loads(schema_path.read_text(encoding="utf-8"))).validate(catalog.json())
+
+        body = {
+            "systemPrompt": "system",
+            "messages": [{"role": "user", "content": "request"}],
+            "model": "deepseek-v4-pro",
+            "settingsVersion": version,
+        }
+
+        def generate(**overrides):
+            response = client.post("/v1/model/complete/stream", headers=AUTH_HEADERS, json={**body, **overrides})
+            return json.loads(response.text.splitlines()[-1])
+
+        assert generate(reasoningEffort="max")["type"] == "result"
+        assert requests[-1]["model"] == "deepseek-v4-pro"
+        assert requests[-1]["reasoning_effort"] == "max"
+        assert generate()["type"] == "result"
+        assert requests[-1]["model"] == "deepseek-v4-pro"
+        assert "reasoning_effort" not in requests[-1]
+        assert generate(model="missing")["stage"] == "model_selection_invalid"
+        assert generate(model="other-model", reasoningEffort="high")["stage"] == "model_selection_invalid"
+        assert generate(settingsVersion=None)["stage"] == "model_selection_invalid"
+
+        available.pop(1)
+        now[0] += 61
+        assert generate()["stage"] == "model_selection_invalid"
+        updated = configure_settings(client, api_key="test-secret-new")
+        assert updated["settingsVersion"] != version
+        assert generate()["stage"] == "settings_changed"
+        assert len(requests) == 2
 
 
 def test_response_decision_has_no_internal_null_fields():

@@ -18,6 +18,7 @@ const MOTION_PREVIEW_CHANNEL = "orderly-motion-preview";
 const GENERATION_RESUME_KEY = "orderly.codegen.generation";
 let latestGeneration = null;
 const registeredModels = new Map();
+const effortLabels = new Map([["", "服务默认"], ["low", "低"], ["medium", "中"], ["high", "高"], ["max", "最高"]]);
 const modelIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
 function resumeGeneration() {
@@ -450,6 +451,7 @@ export default async function mount(root, context) {
         modelSettings: null,
         selectedModel: "",
         reasoningEffort: "",
+        modelCatalog: null,
         attachments: [],
         readingAttachments: false,
         moduleTargetExpanded: false,
@@ -564,9 +566,11 @@ export default async function mount(root, context) {
 
     function updateModelSettings(settings) {
         if (state.modelSettings?.baseUrl !== settings?.baseUrl
-                || state.modelSettings?.mode !== settings?.mode) {
+                || state.modelSettings?.mode !== settings?.mode
+                || state.modelSettings?.settingsVersion !== settings?.settingsVersion) {
             state.selectedModel = "";
             state.reasoningEffort = "";
+            state.modelCatalog = null;
         }
         state.modelSettings = settings;
         state.modelConfigured = settings?.configured === true;
@@ -906,7 +910,9 @@ export default async function mount(root, context) {
         const sourceSessionId = kind === "module" ? state.sourceSessionId : "";
         const attachments = kind === "module" ? state.attachments : [];
         const settings = state.modelSettings;
-        const model = state.selectedModel;
+        const listedDefault = settings?.mode === "DEEPSEEK"
+            && state.modelCatalog?.models?.some(({ id }) => id === settings.model);
+        const model = state.selectedModel || (listedDefault ? settings.model : "");
         const reasoningEffort = state.reasoningEffort;
         if (attachments.length && !await confirmAttachments(attachments, settings)) return;
         if (!root.isConnected || state.mode !== kind || state.busy) return;
@@ -1039,7 +1045,7 @@ export default async function mount(root, context) {
                 method: "PUT",
                 body: { mode: "DEEPSEEK", apiKey: value }
             });
-            state.modelConfigured = settings?.configured === true;
+            updateModelSettings(settings);
             if (!state.modelConfigured) {
                 throw new Error("模型服务未返回已连接状态");
             }
@@ -1839,47 +1845,208 @@ export default async function mount(root, context) {
         return panel;
     }
 
+    function modelPopover(label, value, type) {
+        const trigger = button(value, "", "module-codegen-ui-button is-small module-codegen-ui-model-trigger");
+        const caption = trigger.lastElementChild;
+        const chevron = make("span", "", "⌃");
+        chevron.setAttribute("aria-hidden", "true");
+        trigger.append(chevron);
+        trigger.setAttribute("aria-label", label);
+        trigger.setAttribute("aria-controls", "module-codegen-picker-" + type);
+        trigger.setAttribute("aria-expanded", "false");
+        trigger.disabled = state.busy;
+        const panel = make("div", "module-codegen-ui-model-popover is-" + type);
+        panel.id = "module-codegen-picker-" + type;
+        panel.setAttribute("popover", "auto");
+        panel.setAttribute("aria-label", label);
+        panel.setAttribute("role", "group");
+
+        const position = () => {
+            const rect = trigger.getBoundingClientRect();
+            const width = Math.min(panel.offsetWidth, document.documentElement.clientWidth - 16);
+            panel.style.left = Math.max(8, Math.min(rect.left, document.documentElement.clientWidth - width - 8)) + "px";
+            panel.style.bottom = Math.max(8, document.documentElement.clientHeight - rect.top + 6) + "px";
+            panel.style.maxHeight = Math.max(0, rect.top - 14) + "px";
+        };
+        trigger.addEventListener("click", () => {
+            if (panel.matches(":popover-open")) {
+                panel.hidePopover();
+            } else {
+                panel.showPopover({ source: trigger });
+                position();
+                panel.dispatchEvent(new Event("codegen-picker-open"));
+            }
+        });
+        panel.addEventListener("toggle", (event) => {
+            trigger.setAttribute("aria-expanded", String(event.newState === "open"));
+        });
+        panel.addEventListener("keydown", (event) => {
+            if (event.key === "Escape") trigger.focus();
+        });
+        return { trigger, panel, caption };
+    }
+
     function buildModuleModelOptions() {
         const settings = state.modelSettings;
         const options = make("div", "module-codegen-ui-module-toolbar module-codegen-ui-module-options");
-        const models = registeredModels.get(settings?.baseUrl) ?? new Map();
-        const model = make("select", "module-codegen-ui-select");
-        model.setAttribute("aria-label", "模型选择");
-        const defaultModel = make("option", "", settings?.model || "已配置模型");
-        defaultModel.value = "";
-        model.append(defaultModel);
-        for (const id of models.keys()) {
-            if (id === settings.model) continue;
-            const option = make("option", "", id);
-            option.value = id;
-            model.append(option);
+        const registered = registeredModels.get(settings?.baseUrl) ?? new Map();
+        const selectedId = () => state.selectedModel || settings?.model;
+        const model = modelPopover("模型选择", selectedId() || "选择模型", "models");
+        const effort = modelPopover(
+            "思考强度", "思考强度 · " + effortLabels.get(state.reasoningEffort), "effort"
+        );
+        options.append(model.trigger, model.panel, effort.trigger, effort.panel);
+
+        function action(label, callback, selected) {
+            const item = make("button", "module-codegen-ui-model-option", label);
+            item.type = "button";
+            if (selected !== undefined) item.setAttribute("aria-pressed", String(selected));
+            item.addEventListener("click", callback);
+            return item;
         }
-        model.value = state.selectedModel;
-        model.disabled = state.busy || settings?.mode !== "CUSTOM";
-        model.addEventListener("change", () => {
-            state.selectedModel = model.value;
-            state.reasoningEffort = "";
-            render();
+
+        function modelOption(id, isDefault) {
+            return action(isDefault ? id + "（服务默认）" : id, () => {
+                const chosen = isDefault ? "" : id;
+                if (chosen !== state.selectedModel) {
+                    state.selectedModel = chosen;
+                    state.reasoningEffort = "";
+                }
+                model.panel.hidePopover();
+                render();
+                root.querySelector('[aria-label="模型选择"]')?.focus();
+            }, id === selectedId());
+        }
+
+        function catalogMessage(panel, message) {
+            panel.replaceChildren(make("p", "module-codegen-ui-model-note", message));
+        }
+
+        function fillModels() {
+            if (!settings?.configured) {
+                catalogMessage(model.panel, "请在模组设置中连接模型服务。");
+                return;
+            }
+            if (settings.mode === "CUSTOM") {
+                model.panel.replaceChildren(modelOption(settings.model, true));
+                for (const id of registered.keys()) {
+                    if (id !== settings.model) model.panel.append(modelOption(id, false));
+                }
+                model.panel.append(action("登记模型", () => {
+                    model.panel.hidePopover();
+                    openModelRegistration(settings, registered);
+                }));
+                return;
+            }
+            const catalog = state.modelCatalog;
+            if (catalog?.error) {
+                catalogMessage(model.panel, catalog.error);
+                model.panel.append(action("重试", () => void loadCatalog()));
+                return;
+            }
+            if (!catalog?.models) {
+                catalogMessage(model.panel, "正在读取 DeepSeek 模型列表…");
+                return;
+            }
+            model.panel.replaceChildren();
+            for (const { id } of catalog.models) model.panel.append(modelOption(id, id === settings.model));
+            if (!catalog.models.length) catalogMessage(model.panel, "当前 API 未返回可用模型。");
+            model.panel.append(action("刷新模型列表", () => void loadCatalog()));
+        }
+
+        function fillEffort() {
+            const catalog = state.modelCatalog;
+            const levels = settings?.mode === "CUSTOM"
+                ? (registered.get(selectedId()) === true ? ["low", "medium", "high"] : [])
+                : catalog?.models?.find(({ id }) => id === selectedId())?.reasoningEfforts ?? [];
+            if (!levels.length) {
+                if (!settings?.configured) catalogMessage(effort.panel, "请先连接模型服务。");
+                else if (settings.mode === "DEEPSEEK" && !catalog?.models) {
+                    catalogMessage(effort.panel, catalog?.error || "正在读取模型支持的思考档位…");
+                    if (catalog?.error) effort.panel.append(action("重试", () => void loadCatalog()));
+                } else {
+                    catalogMessage(effort.panel, "当前模型没有可调节的思考档位，使用服务默认。");
+                }
+                return;
+            }
+            const stops = ["", ...levels];
+            const slider = make("input", "module-codegen-ui-effort-slider");
+            slider.type = "range";
+            slider.min = "0";
+            slider.max = String(stops.length - 1);
+            slider.step = "1";
+            slider.value = String(Math.max(0, stops.indexOf(state.reasoningEffort)));
+            slider.setAttribute("aria-label", "思考强度档位");
+            const labels = make("div", "module-codegen-ui-effort-stops");
+            const update = () => {
+                state.reasoningEffort = stops[Number(slider.value)];
+                const label = effortLabels.get(state.reasoningEffort);
+                slider.setAttribute("aria-valuetext", label);
+                effort.caption.textContent = "思考强度 · " + label;
+                for (const [index, item] of [...labels.children].entries()) {
+                    item.setAttribute("aria-pressed", String(index === Number(slider.value)));
+                }
+            };
+            for (const [index, level] of stops.entries()) {
+                labels.append(action(effortLabels.get(level), () => {
+                    slider.value = String(index);
+                    update();
+                }));
+            }
+            slider.addEventListener("input", update);
+            effort.panel.replaceChildren(slider, labels);
+            update();
+        }
+
+        async function loadCatalog() {
+            if (state.modelSettings?.settingsVersion !== settings.settingsVersion) return;
+            if (state.modelCatalog?.loading) return;
+            const pending = { loading: true };
+            state.modelCatalog = pending;
+            fillModels();
+            fillEffort();
+            try {
+                const catalog = await request("/api/ai/models");
+                if (state.modelCatalog !== pending) return;
+                if (catalog.settingsVersion !== settings.settingsVersion) {
+                    await refreshModelState();
+                    return;
+                }
+                state.modelCatalog = catalog;
+                const activeId = state.selectedModel || settings.model;
+                const active = catalog.models.find(({ id }) => id === activeId);
+                const invalidModel = !active && state.selectedModel;
+                const invalidEffort = state.reasoningEffort && !active?.reasoningEfforts.includes(state.reasoningEffort);
+                if (invalidModel) state.selectedModel = "";
+                if (invalidEffort) state.reasoningEffort = "";
+                if (invalidModel || invalidEffort) {
+                    notify("原选项已不可用，已恢复服务默认，请重新确认。");
+                }
+                if (activeId !== (state.selectedModel || settings.model)) {
+                    model.caption.textContent = settings.model;
+                }
+                effort.caption.textContent = "思考强度 · " + effortLabels.get(state.reasoningEffort);
+            } catch (error) {
+                if (state.modelCatalog !== pending) return;
+                state.modelCatalog = { error: error.message || "无法读取模型列表。" };
+            }
+            if (!options.isConnected) {
+                if (root.isConnected) render();
+                return;
+            }
+            fillModels();
+            fillEffort();
+        }
+
+        model.panel.addEventListener("codegen-picker-open", () => {
+            fillModels();
+            if (settings?.configured && settings.mode === "DEEPSEEK" && !state.modelCatalog) void loadCatalog();
         });
-        const effort = make("select", "module-codegen-ui-select");
-        effort.setAttribute("aria-label", "思考强度");
-        effort.disabled = state.busy || settings?.mode !== "CUSTOM"
-            || models.get(state.selectedModel || settings?.model) !== true;
-        for (const [value, label] of [["", "思考强度 · 服务默认"], ["low", "低"], ["medium", "中"], ["high", "高"]]) {
-            const option = make("option", "", label);
-            option.value = value;
-            effort.append(option);
-        }
-        effort.value = state.reasoningEffort;
-        effort.addEventListener("change", () => { state.reasoningEffort = effort.value; });
-        options.append(model, effort);
-        if (settings?.mode === "CUSTOM") {
-            const register = make("button", "module-codegen-ui-button is-small", "登记模型");
-            register.type = "button";
-            register.disabled = state.busy;
-            register.addEventListener("click", () => openModelRegistration(settings, models));
-            options.append(register);
-        }
+        effort.panel.addEventListener("codegen-picker-open", () => {
+            fillEffort();
+            if (settings?.configured && settings.mode === "DEEPSEEK" && !state.modelCatalog) void loadCatalog();
+            effort.panel.querySelector("input")?.focus();
+        });
         return options;
     }
 

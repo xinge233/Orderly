@@ -34,7 +34,8 @@
         "type": { "const": "error" },
         "stage": {
           "enum": [
-            "ipc_response", "transport", "tcp_connect", "proxy_tunnel", "tls",
+            "ipc_response", "settings_changed", "model_selection_invalid", "model_catalog_unavailable",
+            "transport", "tcp_connect", "proxy_tunnel", "tls",
             "request_headers", "request_body", "response_headers", "response_body",
             "response_validation", "first_output_timeout", "output_idle_timeout"
           ]

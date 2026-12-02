@@ -67,6 +67,18 @@ public final class AiContracts {
     ) {
     }
 
+    public record AvailableModel(String id, List<String> reasoningEfforts) {
+        public AvailableModel {
+            reasoningEfforts = copy(reasoningEfforts);
+        }
+    }
+
+    public record ModelCatalog(int settingsVersion, List<AvailableModel> models) {
+        public ModelCatalog {
+            models = copy(models);
+        }
+    }
+
     /** Python 服务对当前内存模型配置的连通性测试结果。 */
     public record ConnectionTest(boolean ok, String message) {
     }

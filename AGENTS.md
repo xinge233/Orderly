@@ -48,7 +48,7 @@
 - “最低可用界面”是当前首版实现的验收下限。
 - 未经用户明确要求，不修改两份既有产品资料。
 - 用户已明确要求：从 2026-11-10 起，每次完成并验证更新后，都必须创建 Git commit 并推送到 GitHub 的当前远端及对应分支；提交信息必须使用中文，必要的类型前缀、Issue 编号、文件或技术标识可保留原文；推送失败时必须如实报告，不得声称已上传。
-- 用户已明确要求接入 OpenAI 兼容大模型：DeepSeek 模式固定使用官方 URL 与 API 模型标识 `deepseek-flash`，自定义模式使用用户提供的 HTTPS Base URL 和 Model；API Key 仅临时保存在 Python AI 服务进程的内存中。
+- 用户已明确要求接入 OpenAI 兼容大模型：DeepSeek 模式固定使用官方 URL，默认 API 模型标识为 `deepseek-flash`，模块生成器可为单次生成选择官方 API 实际返回的可用模型，自定义模式使用用户提供的 HTTPS Base URL 和 Model；API Key 仅临时保存在 Python AI 服务进程的内存中。
 - AI 设置是设置弹窗中的独立分区，不新增 `Module/` 系统模块；独立 AI 计划与旧版计划审查完全分离。
 - 用户已明确要求：AI 能力默认集中在根目录 `ai/` 的 Python 3.14 + FastAPI + Uvicorn 服务；Java 只保留 IPC 网关、最终契约校验、Query/Action 执行与安全担保。
 - 用户已明确要求：模块与动效生成器的提示词、文件提案和结构化输出逻辑必须保存在 `Module/module_system_codegen/ai/**`，不得搬入根 `ai/`。根 `ai/` 只提供无状态的通用模型传输和 API Key 内存隔离；模块 Python 进程不得获得 API Key、文件写入权限或绕过宿主提案校验。

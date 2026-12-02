@@ -1,0 +1,11 @@
+{
+  "settingsVersion": 1,
+  "models": [
+    {
+      "id": "deepseek-v4-pro",
+      "reasoningEfforts": [
+        "unknown"
+      ]
+    }
+  ]
+}

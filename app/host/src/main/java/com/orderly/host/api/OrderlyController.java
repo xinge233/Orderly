@@ -907,6 +907,12 @@ public class OrderlyController {
         return aiServiceClient.updateSettings(request);
     }
 
+    /** 返回当前模型目录的安全投影。 */
+    @GetMapping("/ai/models")
+    public ResponseEntity<AiContracts.ModelCatalog> aiModels() {
+        return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store").body(aiServiceClient.listModels());
+    }
+
     /** 清除 Python 进程内的模型配置，不在 Java 侧保留凭据。 */
     @DeleteMapping("/ai/settings")
     public AiContracts.SettingsView clearAiSettings() {

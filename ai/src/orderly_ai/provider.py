@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any, Sequence
 
@@ -17,7 +18,7 @@ import httpx
 from .errors import ProviderError
 from .model_diagnostics import ModelDiagnostics
 from .model_stream import MAX_COMPLETION_BYTES, ModelStreamMetrics, completion_delta, completion_events
-from .models import ProviderConfig
+from .models import AvailableModel, ProviderConfig
 from .prompts import load_prompt_template
 
 
@@ -36,6 +37,51 @@ class OpenAICompatibleProvider:
     ) -> None:
         self._transport = transport
         self._timeout_seconds = timeout_seconds
+
+    async def list_models(self, config: ProviderConfig) -> list[AvailableModel]:
+        """读取官方模型目录，只保留可用于生成请求的字段。"""
+        timeout = min(self._timeout_seconds, 8)
+        try:
+            async with asyncio.timeout(timeout), httpx.AsyncClient(
+                timeout=timeout, follow_redirects=False, transport=self._transport,
+            ) as client:
+                async with client.stream(
+                    "GET", f"{config.base_url.rstrip('/')}/models",
+                    headers={"Authorization": f"Bearer {config.api_key}", "Accept": "application/json"},
+                ) as response:
+                    if not response.is_success:
+                        raise ProviderError(f"模型服务返回 HTTP {response.status_code}。")
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes(chunk_size=8192):
+                        body.extend(chunk)
+                        if len(body) > 256 * 1024:
+                            raise ValueError("model catalog exceeds size limit")
+            entries = json.loads(body)["data"]
+            if not isinstance(entries, list) or len(entries) > 256:
+                raise ValueError("invalid model catalog")
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ProviderError("模型服务返回无法解析的响应。") from exc
+        except (httpx.HTTPError, TimeoutError) as exc:
+            raise ProviderError("无法连接模型服务。") from exc
+
+        models: dict[str, AvailableModel] = {}
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            model_id = entry.get("id")
+            if not isinstance(model_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", model_id):
+                continue
+            if config.api_key and config.api_key in model_id:
+                continue
+            effort = entry.get("effort")
+            levels = effort.get("supported_levels") if isinstance(effort, dict) else None
+            supported = []
+            if isinstance(levels, list):
+                for level in levels:
+                    if level in ("low", "medium", "high", "max") and level not in supported:
+                        supported.append(level)
+            models[model_id] = AvailableModel(id=model_id, reasoning_efforts=supported)
+        return list(models.values())
 
     async def complete(
         self,

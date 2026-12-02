@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orderly.local/contracts/ai-model-catalog.schema.json",
+  "title": "Current AI model catalog",
+  "type": "object",
+  "required": ["settingsVersion", "models"],
+  "additionalProperties": false,
+  "properties": {
+    "settingsVersion": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+    "models": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "required": ["id", "reasoningEfforts"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$" },
+          "reasoningEfforts": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "enum": ["low", "medium", "high", "max"] }
+          }
+        }
+      }
+    }
+  }
+}

@@ -30,6 +30,7 @@ from .models import (
     ConnectionTestView,
     Decision,
     ErrorView,
+    ModelCatalogView,
     ModelCompletionRequest,
     ModelCompletionView,
     ModelStreamRequest,
@@ -175,6 +176,11 @@ def create_app(
         """读取安全设置投影。"""
         return ai_service.get_settings()
 
+    @app.get("/v1/models", response_model=ModelCatalogView, dependencies=protected)
+    async def list_models(response: Response) -> ModelCatalogView:
+        response.headers["Cache-Control"] = "no-store"
+        return await ai_service.list_models()
+
     @app.put("/v1/settings", response_model=SettingsView, dependencies=protected)
     async def put_settings(request: SettingsPutRequest) -> SettingsView:
         """更新进程内存设置并使旧状态代次失效。"""
@@ -280,7 +286,12 @@ def create_app(
                         yield b'{"type":"heartbeat"}\n'
                 event = await task
             except ServiceError as exc:
-                event = {"type": "error", "stage": exc.details.get("modelStage", "ipc_response")}
+                selection_stage = {
+                    "AI_SETTINGS_CHANGED": "settings_changed",
+                    "AI_MODEL_SELECTION_INVALID": "model_selection_invalid",
+                    "AI_MODEL_CATALOG_UNAVAILABLE": "model_catalog_unavailable",
+                }.get(exc.code, "ipc_response")
+                event = {"type": "error", "stage": exc.details.get("modelStage", selection_stage)}
             finally:
                 if not task.done():
                     task.cancel()

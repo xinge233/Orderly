@@ -1287,7 +1287,7 @@ public class CodegenService {
             throw invalidRequest("模型标识格式无效");
         }
         if (request.reasoningEffort() != null
-                && !Set.of("low", "medium", "high").contains(request.reasoningEffort())) {
+                && !Set.of("low", "medium", "high", "max").contains(request.reasoningEffort())) {
             throw invalidRequest("思考强度无效");
         }
         if (attachments.size() > 3 || (!attachments.isEmpty() && !request.attachmentsConfirmed())) {
