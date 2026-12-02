@@ -28,6 +28,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.mock.web.MockMultipartFile;
 
 import java.util.List;
@@ -308,6 +309,62 @@ class OrderlyIntegrationTest {
         } finally {
             runtime.revokeFileRoot(rootId);
         }
+    }
+
+    @Test
+    void manualCopyKeepsOriginalRejectsOverwriteAndOnlyRollsBackUntouchedCopies() throws Exception {
+        Path root = Files.createTempDirectory(runtime.dataRoot().getParent(), "manual-copy-");
+        Path original = Files.createDirectories(root.resolve("source/nested")).resolve("notes.txt");
+        Files.writeString(original, "original");
+        Path destination = Files.createDirectories(root.resolve("target"));
+        String rootId = runtime.authorizeSessionFileRoot(root.toString(), "人工复制测试").id();
+        try {
+            MvcResult created = copyFileBrowserEntry(rootId, "target/copy")
+                    .andExpect(jsonPath("$.origin").value("FILE_BROWSER"))
+                    .andExpect(jsonPath("$.status").value("COMPLETED")).andReturn();
+            String executionId = objectMapper.readTree(created.getResponse().getContentAsString())
+                    .path("executionId").asText();
+            Path copied = destination.resolve("copy/nested/notes.txt");
+            assertThat(original).hasContent("original");
+            assertThat(copied).hasContent("original");
+
+            copyFileBrowserEntry(rootId, "target/copy")
+                    .andExpect(jsonPath("$.steps[0].status").value("FAILED"));
+            assertThat(copied).hasContent("original");
+
+            MvcResult another = copyFileBrowserEntry(rootId, "target/edited")
+                    .andExpect(jsonPath("$.status").value("COMPLETED")).andReturn();
+            String editedExecution = objectMapper.readTree(another.getResponse().getContentAsString())
+                    .path("executionId").asText();
+            Path edited = Files.writeString(destination.resolve("edited/nested/notes.txt"), "modified");
+            mockMvc.perform(post("/api/executions/{executionId}/rollback", editedExecution)
+                            .header("X-Orderly-Action", "confirm-file-browser-rollback"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.steps[0].status").value("ROLLBACK_FAILED"));
+            assertThat(edited).hasContent("modified");
+
+            mockMvc.perform(post("/api/executions/{executionId}/rollback", executionId))
+                    .andExpect(status().isBadRequest());
+            mockMvc.perform(post("/api/executions/{executionId}/rollback", executionId)
+                            .header("X-Orderly-Action", "confirm-file-browser-rollback"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.steps[0].status").value("ROLLED_BACK"));
+            assertThat(destination.resolve("copy")).doesNotExist();
+            assertThat(original).hasContent("original");
+        } finally {
+            runtime.revokeFileRoot(rootId);
+        }
+    }
+
+    private ResultActions copyFileBrowserEntry(String rootId, String target)
+            throws Exception {
+        return mockMvc.perform(post("/api/modules/module_fs/actions/fs.copy")
+                        .header("X-Orderly-Action", "confirm-file-browser-action")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("confirmed", true, "arguments",
+                                Map.of("sourceRootId", rootId, "source", "source",
+                                        "targetRootId", rootId, "target", target)))))
+                .andExpect(status().isOk());
     }
 
     private String prepareFileBrowserAction(String rootId, String path, String operation) throws Exception {

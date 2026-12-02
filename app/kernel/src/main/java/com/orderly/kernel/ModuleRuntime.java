@@ -158,6 +158,16 @@ public interface ModuleRuntime {
      */
     void move(Path source, Path target);
 
+    /** Copies a confirmed source to a new target and returns opaque rollback evidence. */
+    default String copy(Path source, Path target) {
+        throw new UnsupportedOperationException("File copying is unavailable");
+    }
+
+    /** Recycles an unchanged copy, or returns empty if the target is already absent. */
+    default java.util.Optional<TrashEntry> rollbackCopy(Path target, String identity, String planId, String stepId) {
+        throw new UnsupportedOperationException("File copy rollback is unavailable");
+    }
+
     /**
      * 将工作区对象移入项目回收站，并登记回收站清单。
      *

@@ -15,13 +15,21 @@ final class WindowsPreviewSource implements AutoCloseable {
     private final List<WinNT.HANDLE> handles = new ArrayList<>();
 
     static WindowsPreviewSource lock(Path source) throws IOException {
+        return lock(source, WinNT.FILE_SHARE_READ);
+    }
+
+    static WindowsPreviewSource lockDirectory(Path directory) throws IOException {
+        return lock(directory, WinNT.FILE_SHARE_READ | WinNT.FILE_SHARE_WRITE);
+    }
+
+    private static WindowsPreviewSource lock(Path source, int shareMode) throws IOException {
         WindowsPreviewSource locked = new WindowsPreviewSource();
         try {
             Path component = source.getRoot();
-            locked.open(component);
+            locked.open(component, shareMode);
             for (Path name : source) {
                 component = component.resolve(name);
-                locked.open(component);
+                locked.open(component, shareMode);
             }
             return locked;
         } catch (IOException | RuntimeException exception) {
@@ -30,10 +38,10 @@ final class WindowsPreviewSource implements AutoCloseable {
         }
     }
 
-    private void open(Path path) throws IOException {
+    private void open(Path path, int shareMode) throws IOException {
         Kernel32 windows = Kernel32.INSTANCE;
         WinNT.HANDLE handle = windows.CreateFile(
-                path.toString(), WinNT.FILE_READ_DATA | WinNT.FILE_READ_ATTRIBUTES, WinNT.FILE_SHARE_READ, null,
+                path.toString(), WinNT.FILE_READ_DATA | WinNT.FILE_READ_ATTRIBUTES, shareMode, null,
                 WinNT.OPEN_EXISTING, WinNT.FILE_FLAG_BACKUP_SEMANTICS | WinNT.FILE_FLAG_OPEN_REPARSE_POINT, null
         );
         if (WinBase.INVALID_HANDLE_VALUE.equals(handle)) {

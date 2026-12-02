@@ -93,6 +93,30 @@
       }
     },
     {
+      "id": "fs.copy",
+      "title": "复制文件或目录",
+      "description": "经本机用户确认后复制普通文件或递归复制目录，支持两个授权根，拒绝覆盖和链接。",
+      "risk": "WRITE",
+      "confirmationRequired": true,
+      "parameters": [
+        { "name": "sourceRootId", "type": "string", "required": true, "description": "源授权根 ID" },
+        { "name": "source", "type": "string", "required": true, "description": "源根内相对路径" },
+        { "name": "targetRootId", "type": "string", "required": true, "description": "目标授权根 ID" },
+        { "name": "target", "type": "string", "required": true, "description": "目标根内相对路径" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["sourceRootId", "source", "targetRootId", "target", "copyIdentity"],
+        "properties": {
+          "sourceRootId": { "type": "string" },
+          "source": { "type": "string" },
+          "targetRootId": { "type": "string" },
+          "target": { "type": "string" },
+          "copyIdentity": { "type": "string" }
+        }
+      }
+    },
+    {
       "id": "fs.trash",
       "title": "移入项目回收站",
       "description": "把授权根对象移入同卷项目回收站，不执行物理删除。",

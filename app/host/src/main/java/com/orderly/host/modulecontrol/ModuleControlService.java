@@ -12,6 +12,7 @@ import jakarta.annotation.PostConstruct;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -116,8 +117,18 @@ public class ModuleControlService {
 
     /** 返回当前接口 AI 开关与使用中 Action 键，供模组设置界面展示。 */
     public ModuleInterfaceState interfaceState() {
+        Map<String, Map<String, Boolean>> actionFlags = new LinkedHashMap<>(preferences.actionAiCallableEnabled());
+        for (ModuleContract module : catalog.businessModules()) {
+            for (var action : module.actions()) {
+                if (ModulePreferencesService.requiresLocalFileBrowserConfirmation(action.id())) {
+                    Map<String, Boolean> effective = new LinkedHashMap<>(actionFlags.getOrDefault(module.moduleId(), Map.of()));
+                    effective.put(action.id(), false);
+                    actionFlags.put(module.moduleId(), Map.copyOf(effective));
+                }
+            }
+        }
         return new ModuleInterfaceState(
-                preferences.actionAiCallableEnabled(),
+                Map.copyOf(actionFlags),
                 preferences.queryAiCallableEnabled(),
                 preferences.actionAiRiskLevels(),
                 usage.inUseActionKeys(Instant.now())

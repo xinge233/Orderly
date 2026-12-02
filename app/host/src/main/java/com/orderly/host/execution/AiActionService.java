@@ -27,7 +27,7 @@ public class AiActionService {
 
     public static final String FILE_BROWSER_ORIGIN = "FILE_BROWSER";
     private static final Set<String> FILE_BROWSER_ACTIONS = Set.of(
-            "fs.mkdir", "fs.write", "fs.upload", "fs.move", "fs.trash", "fs.restore"
+            "fs.mkdir", "fs.write", "fs.upload", "fs.move", "fs.copy", "fs.trash", "fs.restore"
     );
 
     private final ActionExecutionCore core;

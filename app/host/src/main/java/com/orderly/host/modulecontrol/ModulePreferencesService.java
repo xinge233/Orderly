@@ -133,8 +133,15 @@ public class ModulePreferencesService {
         return actionAiRiskLevels.getOrDefault(moduleId, RiskLevel.DELETE);
     }
 
+    static boolean requiresLocalFileBrowserConfirmation(String actionId) {
+        return "fs.copy".equals(actionId);
+    }
+
     /** 查询 Action 动态开关；未登记值默认允许。 */
     public synchronized boolean isActionAiCallableEnabled(String moduleId, String actionId) {
+        if (requiresLocalFileBrowserConfirmation(actionId)) {
+            return false;
+        }
         return actionAiCallableEnabled
                 .getOrDefault(moduleId, Map.of())
                 .getOrDefault(actionId, true);
@@ -153,6 +160,9 @@ public class ModulePreferencesService {
             String actionId,
             boolean enabled
     ) {
+        if (enabled && requiresLocalFileBrowserConfirmation(actionId)) {
+            throw new IllegalArgumentException("该动作仅支持文件管理器人工确认");
+        }
         actionAiCallableEnabled.computeIfAbsent(moduleId, ignored -> new LinkedHashMap<>())
                 .put(actionId, enabled);
         persist();

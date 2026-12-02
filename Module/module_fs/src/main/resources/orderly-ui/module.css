@@ -961,3 +961,111 @@
         min-width: 620px;
     }
 }
+
+.fs-ui-drag {
+    position: fixed;
+    z-index: 80;
+    inset: 0;
+    pointer-events: none;
+    user-select: none;
+}
+
+.fs-ui-drag-ring,
+.fs-ui-drag-ghost {
+    position: absolute;
+}
+
+.fs-ui-drag-bubble {
+    position: absolute;
+    display: grid;
+    align-content: center;
+    justify-items: center;
+    gap: var(--space-1);
+    width: 72px;
+    height: 72px;
+    transform: translate(-50%, -50%);
+    border: 1px solid var(--color-line-strong);
+    border-radius: 50%;
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+    box-shadow: var(--shadow-card);
+    font-size: var(--font-size-control);
+    pointer-events: auto;
+}
+
+.fs-ui-drag-bubble[data-action="trash"] {
+    border-color: var(--color-danger);
+    background: var(--color-danger-soft);
+    color: var(--color-danger);
+}
+
+.fs-ui-drag-bubble.is-drop-target,
+.fs-ui-file-row.is-drop-target {
+    outline: 2px solid var(--color-focus);
+    outline-offset: -2px;
+    background: var(--color-accent-soft);
+}
+
+.fs-ui-drag-bubble[data-action="trash"].is-drop-target {
+    outline-color: var(--color-danger);
+    background: var(--color-danger-soft);
+}
+
+.fs-ui-drag-ghost {
+    max-width: 220px;
+    overflow: hidden;
+    padding: var(--space-1) var(--space-3);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-xs);
+    background: var(--color-surface-raised);
+    box-shadow: var(--shadow-card);
+    color: var(--color-text);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.fs-ui-file-row.is-dragging {
+    opacity: 0.55;
+    user-select: none;
+}
+
+.fs-ui-transfer {
+    width: min(460px, calc(100% - 32px));
+    max-height: calc(100% - 32px);
+    padding: var(--space-6);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-xs);
+    background: var(--color-surface);
+    color: var(--color-text);
+    box-shadow: var(--shadow-card);
+}
+
+.fs-ui-transfer::backdrop {
+    background: var(--color-overlay);
+}
+
+.fs-ui-transfer h3 {
+    margin: 0 0 var(--space-4);
+    overflow-wrap: anywhere;
+}
+
+.fs-ui-transfer__folders {
+    display: grid;
+    gap: var(--space-2);
+    max-height: min(32vh, 280px);
+    overflow: auto;
+    margin-block: var(--space-3);
+}
+
+.fs-ui-transfer__folders > button {
+    justify-content: flex-start;
+    text-align: start;
+    overflow-wrap: anywhere;
+}
+
+.fs-ui-transfer__actions {
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+}

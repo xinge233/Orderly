@@ -944,6 +944,70 @@ public class WorkspaceRuntime implements ModuleRuntime {
         }
     }
 
+    @Override
+    public synchronized String copy(Path source, Path target) {
+        FileBrowserMutation permission = requireCopyScope(target, false);
+        if (!source.equals(permission.copySource())) {
+            throw new IllegalArgumentException("来源不在本次复制的授权范围");
+        }
+        requireManagedReadablePath(source);
+        requireManagedMutablePath(target);
+        if (target.startsWith(source) || isProtectedFileBrowserPath(source)) {
+            throw new IllegalArgumentException("禁止复制到自身、子目录或从系统保护目录复制");
+        }
+        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException("复制目标已存在，拒绝覆盖");
+        }
+
+        // Keep incomplete data on the target volume inside the project recycle area.
+        Path stage = storageTrashRoot(target).resolve("copy-staging").resolve(newId());
+        try {
+            validateTrashPath(stage);
+            Files.createDirectories(stage.getParent());
+            validateTrashPath(stage);
+            try (var destination = FileCopyTree.lockDirectory(target.getParent());
+                 var staging = FileCopyTree.lockDirectory(stage.getParent())) {
+                requireSameFileStore(stage.getParent(), target.getParent());
+                FileCopyTree.copy(source, stage, this::isProtectedFileBrowserPath);
+                String identity = FileCopyTree.identity(stage);
+                FileCopyTree.publish(stage, target);
+                return identity;
+            }
+        } catch (IOException | RuntimeException exception) {
+            throw new IllegalStateException("复制失败，未发布的副本保留在项目回收区", exception);
+        }
+    }
+
+    @Override
+    public synchronized Optional<TrashEntry> rollbackCopy(Path target, String identity, String planId, String stepId) {
+        requireCopyScope(target, true);
+        if (identity.isBlank()) {
+            throw new IllegalArgumentException("缺少复制目标身份，拒绝回滚");
+        }
+        try (var destination = FileCopyTree.lockDirectory(target.getParent())) {
+            if (Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) {
+                return Optional.empty();
+            }
+            return Optional.of(moveToTrashInternal(target, requireManagedReadablePath(target), planId, stepId,
+                    candidate -> {
+                        if (!identity.equals(FileCopyTree.identity(candidate))) {
+                            throw new IOException("复制目标已变化，拒绝回滚");
+                        }
+                    }));
+        } catch (IOException exception) {
+            throw new IllegalStateException("无法核对复制目标身份，拒绝回滚", exception);
+        }
+    }
+
+    private FileBrowserMutation requireCopyScope(Path target, boolean rollback) {
+        FileBrowserMutation permission = fileBrowserMutation.get();
+        if (permission == null || !"fs.copy".equals(permission.actionId())
+                || permission.rollback() != rollback || !hasFileBrowserMutation(target, false)) {
+            throw new IllegalArgumentException("复制必须经过本机用户确认");
+        }
+        return permission;
+    }
+
     /**
      * 将工作区对象移入按计划与步骤分区的项目回收站。
      *
@@ -978,6 +1042,17 @@ public class WorkspaceRuntime implements ModuleRuntime {
             String planId,
             String stepId
     ) {
+        return moveToTrashInternal(source, base, planId, stepId, null);
+    }
+
+    @FunctionalInterface
+    private interface TrashIdentityCheck {
+        void verify(Path candidate) throws IOException;
+    }
+
+    private TrashEntry moveToTrashInternal(
+            Path source, Path base, String planId, String stepId, TrashIdentityCheck identityCheck
+    ) {
         if (isManagedRoot(source)) {
             if (source.toAbsolutePath().normalize().equals(workspaceRoot)) {
                 throw new IllegalArgumentException("禁止删除整个工作区");
@@ -1006,7 +1081,27 @@ public class WorkspaceRuntime implements ModuleRuntime {
             verifyConfirmedFileTarget(source);
             requireSameFileStore(source, stored.getParent());
             Map<String, Object> identity = mutationIdentity(source);
+            if (identityCheck != null) {
+                identityCheck.verify(source);
+            }
             Files.move(source, stored);
+            Exception verificationFailure = null;
+            if (identityCheck != null) {
+                try {
+                    identityCheck.verify(stored);
+                } catch (IOException | RuntimeException failure) {
+                    try {
+                        Files.move(stored, source);
+                    } catch (IOException | RuntimeException restoreFailure) {
+                        failure.addSuppressed(restoreFailure);
+                        verificationFailure = failure;
+                    }
+                    if (verificationFailure == null) {
+                        throw failure;
+                    }
+                    identity = mutationIdentity(stored);
+                }
+            }
             TrashEntry storedEntry = new TrashEntry(
                     itemId,
                     originalPath,
@@ -1028,9 +1123,14 @@ public class WorkspaceRuntime implements ModuleRuntime {
                 }
                 throw manifestFailure;
             }
+            if (verificationFailure != null) {
+                throw new IllegalStateException("回滚时目标发生变化，原位置无法恢复，已保存在项目回收站",
+                        verificationFailure);
+            }
             return publicTrashEntry(storedEntry);
         } catch (IOException exception) {
-            throw new IllegalStateException("移入回收站失败", exception);
+            String message = identityCheck == null ? "移入回收站失败" : "复制目标无法核对，拒绝回滚";
+            throw new IllegalStateException(message, exception);
         }
     }
 
@@ -1526,8 +1626,15 @@ public class WorkspaceRuntime implements ModuleRuntime {
                                          boolean rollback, Supplier<T> execute) {
         Map<Path, String> paths = new LinkedHashMap<>();
         boolean delete = false;
+        Path copySource = null;
         switch (actionId) {
             case "fs.mkdir", "fs.write", "fs.upload" -> addFileBrowserPath(paths, arguments, "rootId", "path");
+            case "fs.copy" -> {
+                addFileBrowserPath(paths, arguments, "targetRootId", "target");
+                if (!rollback) {
+                    copySource = addFileBrowserPath(new LinkedHashMap<>(), arguments, "sourceRootId", "source");
+                }
+            }
             case "fs.move" -> {
                 Path source = addFileBrowserPath(paths, arguments, "sourceRootId", "source");
                 Path target = addFileBrowserPath(paths, arguments, "targetRootId", "target");
@@ -1570,7 +1677,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
         if (fileBrowserMutation.get() != null) {
             throw new IllegalStateException("不能嵌套文件管理器授权");
         }
-        fileBrowserMutation.set(new FileBrowserMutation(Map.copyOf(paths), delete));
+        fileBrowserMutation.set(new FileBrowserMutation(Map.copyOf(paths), delete, actionId, rollback, copySource));
         try {
             return execute.get();
         } finally {
@@ -1609,7 +1716,8 @@ public class WorkspaceRuntime implements ModuleRuntime {
         return rootId.isBlank() ? requireReadableRootFor(path) : requireFileRoot(rootId);
     }
 
-    private record FileBrowserMutation(Map<Path, String> roots, boolean delete) {}
+    private record FileBrowserMutation(Map<Path, String> roots, boolean delete, String actionId,
+                                       boolean rollback, Path copySource) {}
 
     private boolean isProtectedFileBrowserPath(Path path) {
         Path normalized = path.toAbsolutePath().normalize();

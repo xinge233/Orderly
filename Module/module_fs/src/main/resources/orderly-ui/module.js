@@ -62,7 +62,7 @@ const AI_RISK_OPTIONS = [
     {
         value: "DELETE",
         label: "删除",
-        description: "AI 可调用全部文件动作；删除仍只进入项目回收站。"
+        description: "AI 可调用已开放的文件动作；删除仍只进入项目回收站。"
     }
 ];
 
@@ -670,6 +670,7 @@ export default async function mount(root, context) {
     }
 
     function renderFileBrowser() {
+        activeDrag?.cancel();
         const headerNode = browserHeader();
         const searchWrap = make("label", "fs-ui-search");
         const search = make("input");
@@ -693,6 +694,7 @@ export default async function mount(root, context) {
     }
 
     function renderComputerHome() {
+        activeDrag?.cancel();
         const headerNode = make("header", "fs-ui-browser__header");
         const copy = make("div", "fs-ui-computer__copy");
         copy.append(
@@ -846,7 +848,11 @@ export default async function mount(root, context) {
         );
     }
 
+    let activeDrag = null;
+    let suppressDragClickUntil = 0;
+
     function renderFileTable(host) {
+        activeDrag?.cancel();
         if (state.draft && !state.draft.pending) removeCreationDraft(state.draft);
         const entries = filteredEntries();
         host.replaceChildren();
@@ -874,6 +880,14 @@ export default async function mount(root, context) {
             );
             row.tabIndex = 0;
             row.dataset.path = entry.path;
+            row.addEventListener("pointerdown", (event) => startEntryDrag(event, entry, row));
+            row.addEventListener("dragstart", (event) => event.preventDefault());
+            row.addEventListener("click", (event) => {
+                if (event.detail && performance.now() < suppressDragClickUntil) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                }
+            }, true);
             row.setAttribute("aria-selected", String(entry.path === state.selectedPath));
             const nameCell = make("td");
             const nameButton = make("button", "fs-ui-file-name");
@@ -919,7 +933,288 @@ export default async function mount(root, context) {
         host.append(table);
     }
 
+    function startEntryDrag(event, entry, row) {
+        if (!event.isPrimary || event.button !== 0 || event.pointerType === "touch"
+                || activeDrag || state.draft || row.querySelector("input")) return;
+        const source = { entry, rootId: state.activeRootId, directory: state.path, version: state.requestVersion };
+        const { clientX: x, clientY: y, pointerId } = event;
+        const document = row.ownerDocument;
+        const view = document.defaultView;
+        const events = new AbortController();
+        const options = { signal: events.signal };
+        let overlay;
+        let ghost;
+        let highlight;
+
+        function cancel() {
+            if (overlay) suppressDragClickUntil = performance.now() + 250;
+            events.abort();
+            highlight?.classList.remove("is-drop-target");
+            overlay?.remove();
+            row.classList.remove("is-dragging");
+            activeDrag = null;
+        }
+
+        function hitTest(pointer) {
+            const hit = document.elementFromPoint(pointer.clientX, pointer.clientY);
+            const bubble = hit?.closest(".fs-ui-drag-bubble");
+            if (bubble && overlay.contains(bubble)) return { bubble };
+            const targetRow = hit?.closest(".fs-ui-file-row");
+            const target = targetRow && browser.contains(targetRow)
+                ? state.entries.find((item) => item.path === targetRow.dataset.path && item.directory)
+                : null;
+            return { target, targetRow };
+        }
+
+        activeDrag = { cancel };
+        view.addEventListener("pointermove", (pointer) => {
+            if (pointer.pointerId !== pointerId) return;
+            if (!row.isConnected || !sourceDirectoryIsVisible(source)) {
+                cancel();
+                return;
+            }
+            if (!overlay && Math.hypot(pointer.clientX - x, pointer.clientY - y) < 8) return;
+            pointer.preventDefault();
+            if (!overlay) {
+                ({ overlay, ghost } = renderDragBubbles(entry, x, y, view));
+                row.classList.add("is-dragging");
+            }
+            ghost.style.left = `${pointer.clientX + 14}px`;
+            ghost.style.top = `${pointer.clientY + 14}px`;
+            const { bubble, target, targetRow } = hitTest(pointer);
+            ghost.textContent = target && target !== entry ? `移入“${target.name}”` : entry.name;
+            highlight?.classList.remove("is-drop-target");
+            highlight = bubble ?? (target && target !== entry ? targetRow : null);
+            highlight?.classList.add("is-drop-target");
+        }, options);
+        view.addEventListener("pointerup", (pointer) => {
+            if (pointer.pointerId !== pointerId) return;
+            const drop = overlay && row.isConnected && sourceDirectoryIsVisible(source) ? hitTest(pointer) : null;
+            cancel();
+            if (drop?.bubble) void applyDragAction(drop.bubble.dataset.action, source, row);
+            else if (drop?.target) {
+                if (drop.target.path === entry.path) notify("不能移入自身", true);
+                else void transferEntry("移动", source, source.rootId, drop.target.path, true);
+            }
+        }, options);
+        view.addEventListener("pointercancel", (pointer) => {
+            if (pointer.pointerId === pointerId) cancel();
+        }, options);
+        view.addEventListener("blur", cancel, options);
+        view.addEventListener("keydown", (key) => {
+            if (key.key === "Escape") cancel();
+        }, options);
+    }
+
+    function renderDragBubbles(entry, x, y, view) {
+        const overlay = make("div", "fs-ui-drag");
+        overlay.setAttribute("aria-hidden", "true");
+        const ring = make("div", "fs-ui-drag-ring");
+        const bounds = browser.getBoundingClientRect();
+        const left = Math.max(0, bounds.left);
+        const right = Math.min(view.innerWidth, bounds.right);
+        const radius = Math.max(0, Math.min(96, (right - left - 80) / 2, (view.innerHeight - 80) / 2));
+        ring.style.left = `${Math.min(Math.max(x, left + radius + 40), right - radius - 40)}px`;
+        ring.style.top = `${Math.min(Math.max(y, radius + 40), view.innerHeight - radius - 40)}px`;
+        const actions = [
+            ["rename", "重命名", "route"],
+            ["trash", "删除", "trash"],
+            ["cancel", "取消", "close"],
+            ["move", "移动", "arrow"],
+            ["copy", "复制", "file"]
+        ];
+        actions.forEach(([action, label, icon], index) => {
+            const bubble = make("div", "fs-ui-drag-bubble");
+            bubble.dataset.action = action;
+            const angle = -Math.PI / 2 + index * 2 * Math.PI / actions.length;
+            bubble.style.left = `${Math.cos(angle) * radius}px`;
+            bubble.style.top = `${Math.sin(angle) * radius}px`;
+            bubble.append(iconNode(icon), make("span", "", label));
+            ring.append(bubble);
+        });
+        const ghost = make("div", "fs-ui-drag-ghost", entry.name);
+        overlay.append(ring, ghost);
+        panel.append(overlay);
+        return { overlay, ghost };
+    }
+
+    function sourceDirectoryIsVisible(source) {
+        return browser.isConnected && state.mode === "files" && state.activeRootId === source.rootId
+            && state.path === source.directory && state.requestVersion === source.version;
+    }
+
+    async function applyDragAction(action, source, row) {
+        switch (action) {
+            case "rename":
+                renameDraggedEntry(source, row);
+                break;
+            case "copy":
+                chooseTransferDirectory("复制", source);
+                break;
+            case "move":
+                chooseTransferDirectory("移动", source);
+                break;
+            case "trash":
+                selectEntry(source.entry);
+                await trashEntry(source.entry, null, confirmDragTrash);
+                break;
+        }
+    }
+
+    function confirmDragTrash(entry) {
+        return new Promise((resolve) => {
+            const dialog = make("dialog", "fs-ui-transfer");
+            dialog.setAttribute("aria-label", "确认移入回收站");
+            const heading = make("h3", "", "确认移入回收站");
+            const message = make("p", "", `将“${entry.name}”移入项目回收站？`);
+            const actions = make("div", "fs-ui-transfer__actions");
+            const cancel = button("取消", "close", "fs-ui-button--secondary");
+            const confirm = button("确认移入回收站", "trash", "fs-ui-button--danger");
+            cancel.autofocus = true;
+            cancel.addEventListener("click", () => dialog.close());
+            confirm.addEventListener("click", () => dialog.close("confirmed"));
+            actions.append(cancel, confirm);
+            dialog.append(heading, message, actions);
+            dialog.addEventListener("close", () => {
+                dialog.remove();
+                resolve(dialog.returnValue === "confirmed");
+            }, { once: true });
+            panel.append(dialog);
+            dialog.showModal();
+        });
+    }
+
+    function renameDraggedEntry(source, row) {
+        const original = row.querySelector(".fs-ui-file-name");
+        const input = make("input", "fs-ui-create__name");
+        input.type = "text";
+        input.maxLength = 255;
+        input.value = source.entry.name;
+        input.setAttribute("aria-label", "新名称");
+        original.replaceWith(input);
+        const restoreOnBlur = () => input.replaceWith(original);
+        const restore = () => {
+            input.removeEventListener("blur", restoreOnBlur);
+            input.replaceWith(original);
+            if (original.isConnected) original.focus();
+        };
+        input.addEventListener("keydown", async (event) => {
+            if (event.isComposing) return;
+            if (event.key !== "Escape" && event.key !== "Enter") return;
+            event.preventDefault();
+            event.stopPropagation();
+            const name = input.value.trim();
+            restore();
+            if (event.key === "Escape" || !name || name === source.entry.name) return;
+            if (name === "." || name === ".." || /[\\\/:*?"<>|]/.test(name)) {
+                notify("请输入有效的单个文件或文件夹名称", true);
+                return;
+            }
+            await transferEntry("重命名", source, source.rootId, source.directory, false, name);
+        });
+        input.addEventListener("blur", restoreOnBlur, { once: true });
+        input.focus();
+        const extension = source.entry.directory ? -1 : source.entry.name.lastIndexOf(".");
+        input.setSelectionRange(0, extension > 0 ? extension : source.entry.name.length);
+    }
+
+    function chooseTransferDirectory(operation, source) {
+        const dialog = make("dialog", "fs-ui-transfer");
+        dialog.setAttribute("aria-label", `选择${operation}目标目录`);
+        const heading = make("h3", "", `${operation}“${source.entry.name}”`);
+        let targetRootId = source.rootId;
+        const pathLabel = make("p", "fs-ui-muted");
+        const folders = make("div", "fs-ui-transfer__folders");
+        folders.setAttribute("aria-live", "polite");
+        const up = button("上一级", "up", "fs-ui-button--secondary");
+        const confirm = button(`确认${operation}到此处`, "check", "fs-ui-button--primary");
+        const cancel = button("取消", "close", "fs-ui-button--secondary");
+        const footer = make("div", "fs-ui-transfer__actions");
+        footer.append(cancel, confirm);
+        dialog.append(heading, pathLabel, up, folders, footer);
+        panel.append(dialog);
+
+        let directory = source.directory;
+        let requestVersion = 0;
+        async function listFolders() {
+            const version = ++requestVersion;
+            up.disabled = !targetRootId;
+            confirm.disabled = true;
+            if (!targetRootId) {
+                pathLabel.textContent = "文件位置";
+                folders.replaceChildren(...state.roots.map((item) => {
+                    const location = button(item.label || item.path || item.id, "folder", "fs-ui-button--secondary");
+                    location.addEventListener("click", () => {
+                        targetRootId = item.id;
+                        void listFolders();
+                    });
+                    return location;
+                }));
+                return;
+            }
+            const location = state.roots.find((item) => item.id === targetRootId);
+            pathLabel.textContent = `${location?.label || location?.path || targetRootId} / ${directory}`;
+            folders.textContent = "正在读取目录…";
+            try {
+                const result = await context.query("fs.list", { rootId: targetRootId, path: directory });
+                if (version !== requestVersion || !dialog.open) return;
+                const links = result.entries.filter((entry) => entry.directory).map((entry) => {
+                    const link = button(entry.name, "folder", "fs-ui-button--secondary");
+                    link.addEventListener("click", () => {
+                        directory = entry.path;
+                        void listFolders();
+                    });
+                    return link;
+                });
+                folders.replaceChildren(...links);
+                if (!links.length) folders.textContent = "没有子目录";
+                const sameRoot = targetRootId === source.rootId;
+                confirm.disabled = sameRoot && (directory === source.directory
+                    || directory === source.entry.path || directory.startsWith(`${source.entry.path}/`));
+            } catch (error) {
+                if (version === requestVersion && dialog.open) folders.textContent = error.message;
+            }
+        }
+
+        up.addEventListener("click", () => {
+            if (directory) directory = parentPath(directory);
+            else targetRootId = "";
+            void listFolders();
+        });
+        cancel.addEventListener("click", () => dialog.close());
+        dialog.addEventListener("close", () => dialog.remove(), { once: true });
+        confirm.addEventListener("click", () => {
+            dialog.close();
+            void transferEntry(operation, source, targetRootId, directory);
+        });
+        dialog.showModal();
+        void listFolders();
+    }
+
+    async function transferEntry(operation, source, targetRootId, directory, openTarget = false, name = source.entry.name) {
+        if (!sourceDirectoryIsVisible(source)) return;
+        const target = joinPath(directory, name);
+        if (source.rootId === targetRootId && (target === source.entry.path
+                || (source.entry.directory && target.startsWith(`${source.entry.path}/`)))) {
+            notify("目标与来源相同，或位于来源目录内", true);
+            return;
+        }
+        try {
+            await executeConfirmedMutation(operation === "复制" ? "fs.copy" : "fs.move", {
+                sourceRootId: source.rootId, source: source.entry.path, targetRootId, target
+            });
+            notify(`${operation}完成`);
+            if (!sourceDirectoryIsVisible(source)) return;
+            if (openTarget) state.path = directory;
+            state.selectedPath = targetRootId === source.rootId && parentPath(target) === state.path ? target : "";
+            await loadDirectory();
+        } catch (error) {
+            fail(error);
+        }
+    }
+
     function renderTrash() {
+        activeDrag?.cancel();
         const headerNode = browserHeader();
         const list = make("div", "fs-ui-trash-list");
         if (!state.trash.length) {
@@ -1466,16 +1761,18 @@ export default async function mount(root, context) {
         }
     }
 
-    async function trashEntry(entry, trigger) {
+    async function trashEntry(entry, trigger, confirm = (item) => window.confirm(`确认把“${item.name}”移入项目回收站？`)) {
         const rootId = state.activeRootId;
         const directory = state.path;
         setBusy(trigger, true, "准备中…");
         try {
             const { token } = await context.fileBrowser.prepareMutation({ rootId, path: entry.path, operation: "trash" });
-            if (state.activeRootId !== rootId || state.path !== directory || state.selectedPath !== entry.path) return;
-            if (!window.confirm(`确认把“${entry.name}”移入项目回收站？`)) return;
+            const stillSelected = () => browser.isConnected && state.mode === "files"
+                && state.activeRootId === rootId && state.path === directory && state.selectedPath === entry.path;
+            if (!stillSelected() || !await confirm(entry) || !stillSelected()) return;
             requireCompleted(await context.fileBrowser.commitMutation(token));
             notify("已移入项目回收站");
+            if (!stillSelected()) return;
             state.selectedPath = "";
             state.preview = null;
             await loadDirectory();

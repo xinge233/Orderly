@@ -103,8 +103,8 @@ public final class FileModule implements OrderlyModule {
                 snapshot.put("path", path);
                 snapshot.put("existed", runtime.exists(resolve(runtime, rootId, path)));
             }
-            case "fs.move" -> {
-                snapshot.put("kind", "move");
+            case "fs.move", "fs.copy" -> {
+                snapshot.put("kind", invocation.actionId().substring(3));
                 snapshot.put("sourceRootId", optionalStringArgument(invocation, "sourceRootId", ""));
                 snapshot.put("source", stringArgument(invocation, "source"));
                 snapshot.put("targetRootId", optionalStringArgument(invocation, "targetRootId", ""));
@@ -132,7 +132,7 @@ public final class FileModule implements OrderlyModule {
             case "fs.mkdir" -> mkdir(invocation, runtime);
             case "fs.write" -> writeText(invocation, runtime);
             case "fs.upload" -> upload(invocation, runtime);
-            case "fs.move" -> move(invocation, runtime);
+            case "fs.move", "fs.copy" -> transfer(invocation, runtime);
             case "fs.trash" -> trash(invocation, runtime);
             case "fs.restore" -> restore(invocation, runtime);
             case "fs.open" -> open(invocation, runtime);
@@ -152,6 +152,7 @@ public final class FileModule implements OrderlyModule {
             case "fs.mkdir" -> rollbackMkdir(snapshot, runtime);
             case "fs.write", "fs.upload" -> rollbackWrite(snapshot, executionOutput, runtime);
             case "fs.move" -> rollbackMove(snapshot, runtime);
+            case "fs.copy" -> rollbackCopy(invocation, snapshot, executionOutput, runtime);
             case "fs.trash" -> rollbackTrash(executionOutput, runtime);
             case "fs.restore" -> rollbackRestore(executionOutput, runtime);
             case "fs.open" -> ModuleResult.completed("打开动作无需文件回滚");
@@ -268,23 +269,23 @@ public final class FileModule implements OrderlyModule {
         return new ModuleResult("已上传文件：" + result.relativePath(), writeOutput(rootId, result));
     }
 
-    private ModuleResult move(ModuleInvocation invocation, ModuleRuntime runtime) {
+    private ModuleResult transfer(ModuleInvocation invocation, ModuleRuntime runtime) {
         String sourceRootId = optionalStringArgument(invocation, "sourceRootId", "");
         String targetRootId = optionalStringArgument(invocation, "targetRootId", "");
         String sourceText = stringArgument(invocation, "source");
         String targetText = stringArgument(invocation, "target");
         Path source = resolve(runtime, sourceRootId, sourceText);
         Path target = resolve(runtime, targetRootId, targetText);
+        Map<String, Object> output = new LinkedHashMap<>(Map.of(
+                "sourceRootId", sourceRootId, "source", sourceText,
+                "targetRootId", targetRootId, "target", targetText));
+        String paths = sourceText + " → " + targetText;
+        if ("fs.copy".equals(invocation.actionId())) {
+            output.put("copyIdentity", runtime.copy(source, target));
+            return new ModuleResult("已复制：" + paths, Map.copyOf(output));
+        }
         runtime.move(source, target);
-        return new ModuleResult(
-                "已移动：" + sourceText + " → " + targetText,
-                Map.of(
-                        "sourceRootId", sourceRootId,
-                        "source", sourceText,
-                        "targetRootId", targetRootId,
-                        "target", targetText
-                )
-        );
+        return new ModuleResult("已移动：" + paths, Map.copyOf(output));
     }
 
     private ModuleResult trash(ModuleInvocation invocation, ModuleRuntime runtime) {
@@ -356,6 +357,16 @@ public final class FileModule implements OrderlyModule {
             return ModuleResult.completed("已恢复覆盖写入前的文件：" + runtime.relativePath(restored));
         }
         return ModuleResult.completed("已撤销新建文件：" + path);
+    }
+
+    private ModuleResult rollbackCopy(ModuleInvocation invocation, Map<String, Object> snapshot,
+                                      Map<String, Object> output, ModuleRuntime runtime) {
+        String rootId = Objects.toString(snapshot.get("targetRootId"), "");
+        String path = Objects.toString(snapshot.get("target"), "");
+        String identity = Objects.toString(output.get("copyIdentity"), "");
+        return runtime.rollbackCopy(resolve(runtime, rootId, path), identity, invocation.planId(), invocation.stepId())
+                .map(entry -> new ModuleResult("已撤销复制：" + path, Map.of("trashEntry", entry.asMap())))
+                .orElseGet(() -> ModuleResult.completed("复制目标已不存在：" + path));
     }
 
     private ModuleResult rollbackMove(Map<String, Object> snapshot, ModuleRuntime runtime) {

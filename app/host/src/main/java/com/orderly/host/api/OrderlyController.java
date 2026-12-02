@@ -875,7 +875,7 @@ public class OrderlyController {
     ) {
         if ("confirm-file-browser-action".equals(localAction)) {
             boolean allowed = switch (actionId) {
-                case "fs.move", "fs.upload", "fs.restore" -> true;
+                case "fs.copy", "fs.move", "fs.upload", "fs.restore" -> true;
                 case "fs.write" -> Boolean.TRUE.equals(request.arguments().get("overwrite"));
                 default -> false;
             };
