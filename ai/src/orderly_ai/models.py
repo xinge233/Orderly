@@ -9,7 +9,6 @@ API Key 只存在于 ``ProviderConfig`` 的进程内存实例中，公开视图�
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -285,58 +284,6 @@ class ProductContext(CamelModel):
     modules: list[ProductModule] = Field(max_length=20)
 
 
-class ChatMemoryEntry(CamelModel):
-    model_config = ConfigDict(extra="forbid")
-
-    key: str = Field(min_length=1, max_length=160)
-    value: str = Field(max_length=501)
-    expires_at: datetime | None = None
-    evidence_count: int = Field(default=0, ge=0, le=100000)
-
-
-class ChatMemoryContext(CamelModel):
-    model_config = ConfigDict(extra="forbid", populate_by_name=False)
-
-    use: bool
-    values_included: bool
-    truncated: bool
-    temporary_count: int = Field(default=0, ge=0, le=100000)
-    short_term_count: int = Field(default=0, ge=0, le=100000)
-    long_term_count: int = Field(default=0, ge=0, le=100000)
-    permanent_count: int = Field(default=0, ge=0, le=100000)
-    candidate_count: int = Field(default=0, ge=0, le=100000)
-    temporary: dict[str, str] = Field(default_factory=dict)
-    short_term: dict[str, ChatMemoryEntry] = Field(default_factory=dict)
-    long_term: dict[str, str] = Field(default_factory=dict)
-    permanent: dict[str, str] = Field(default_factory=dict)
-    candidates: dict[str, ChatMemoryEntry] = Field(default_factory=dict)
-    proposal_count: int = Field(ge=0, le=100000)
-    permanent_proposal_count: int = Field(ge=0, le=100000)
-    permanent_limit: int = Field(gt=0, le=15)
-
-    @model_validator(mode="after")
-    def bounded_entries(self) -> ChatMemoryContext:
-        if any(len(values) > 64 for values in (
-                self.temporary, self.short_term, self.long_term, self.permanent, self.candidates
-        )):
-            raise ValueError("聊天记忆快照条目过多")
-        return self
-
-
-class ChatQuickLink(CamelModel):
-    model_config = ConfigDict(extra="forbid")
-
-    id: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9:_-]+$")
-    label: str = Field(min_length=1, max_length=64)
-    kind: str = Field(min_length=1, max_length=20)
-
-
-class ChatQuickLinkRef(CamelModel):
-    model_config = ConfigDict(extra="forbid")
-
-    id: str = Field(min_length=1, max_length=120)
-
-
 class ChatRequest(CamelModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=False)
 
@@ -347,8 +294,6 @@ class ChatRequest(CamelModel):
 
     temporary_preferences: MemoryPreferences = Field(default_factory=MemoryPreferences)
     product_context: ProductContext | None = None
-    memory_context: ChatMemoryContext | None = None
-    quick_links: list[ChatQuickLink] = Field(default_factory=list, max_length=40)
 
 
 class ChatResetRequest(CamelModel):
@@ -362,15 +307,9 @@ class ChatReply(CamelModel):
 
     reply: str = Field(min_length=1, max_length=12000)
     task_goal: str | None = Field(default=None, min_length=1, max_length=4000)
-    quick_links: list[ChatQuickLinkRef] = Field(default_factory=list, max_length=3)
 
 
-class ChatView(CamelModel):
-    model_config = ConfigDict(extra="forbid", populate_by_name=False)
-
-    reply: str = Field(min_length=1, max_length=12000)
-    task_goal: str | None = Field(default=None, min_length=1, max_length=4000)
-    quick_links: list[ChatQuickLink] = Field(default_factory=list, max_length=3)
+class ChatView(ChatReply):
     conversation_id: str = Field(min_length=1, max_length=200)
 
 

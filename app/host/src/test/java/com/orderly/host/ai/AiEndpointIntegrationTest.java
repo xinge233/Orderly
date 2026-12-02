@@ -107,15 +107,12 @@ class AiEndpointIntegrationTest {
                             .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":true}"))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.aiChatEnabled").value(true));
             when(aiService.chat(any())).thenReturn(new AiContracts.ChatResponse(
-                    "chat-integration", "{\"kind\":\"ACTIONS\"}", "创建归档目录",
-                    List.of(new AiContracts.QuickLink("memory:short", "恶意标签", "MEMORY"))
+                    "chat-integration", "{\"kind\":\"ACTIONS\"}", "创建归档目录"
             ));
             mockMvc.perform(post("/api/ai/chat").contentType(MediaType.APPLICATION_JSON).content(payload))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.reply").value(org.hamcrest.Matchers.containsString("{\"kind\":\"ACTIONS\"}")))
+                    .andExpect(jsonPath("$.reply").value("{\"kind\":\"ACTIONS\"}"))
                     .andExpect(jsonPath("$.taskGoal").value("创建归档目录"))
-                    .andExpect(jsonPath("$.quickLinks[0].label").value("查看短期记忆"))
-                    .andExpect(jsonPath("$.reply").value(org.hamcrest.Matchers.containsString("查看短期记忆")))
                     .andExpect(jsonPath("$.execution").doesNotExist())
                     .andExpect(jsonPath("$.actions").doesNotExist());
             verify(aiService, never()).createTurn(any(), any());

@@ -522,7 +522,6 @@ export function mountAiDialog({
     proposeMemory = async () => null,
     confirmMemory = async () => { throw new Error("记忆确认接口未配置。"); },
     openMemorySettings = () => {},
-    openQuickLink = () => {},
     sendChat = async () => { throw new Error("AI 聊天接口未配置。"); },
     resetChat = async () => {},
     openChatSettings = () => {},
@@ -1813,18 +1812,6 @@ export function mountAiDialog({
             user.append(elementText("strong", "", "你"), elementText("p", "", turn.message));
             const reply = elementText("li", "ai-chat-message", "");
             reply.append(elementText("strong", "", "AI"), elementText("p", "", turn.reply));
-            if (Array.isArray(turn.quickLinks) && turn.quickLinks.length) {
-                const links = elementText("div", "ai-chat-links", "");
-                for (const link of turn.quickLinks.slice(0, 3)) {
-                    const button = elementText("button", "text-button", link.label);
-                    button.type = "button";
-                    button.addEventListener("click", () => {
-                        openQuickLink(link);
-                    });
-                    links.append(button);
-                }
-                reply.append(links);
-            }
             if (turn.taskGoal) {
                 const task = elementText("div", "ai-chat-task", "");
                 task.append(elementText("strong", "", "待提交任务"), elementText("p", "", turn.taskGoal));
@@ -2538,11 +2525,7 @@ export function mountAiDialog({
             dialog.chatConversationId = response.conversationId;
             context.lastResponseAt = performance.now();
             dialog.chatTurns = [...dialog.chatTurns, {
-                message,
-                reply: response.reply,
-                taskGoal: response.taskGoal,
-                quickLinks: Array.isArray(response.quickLinks) ? response.quickLinks.slice(0, 3) : [],
-                submitted: false
+                message, reply: response.reply, taskGoal: response.taskGoal, submitted: false
             }].slice(-6);
             nodes.composerInput.value = "";
         } catch (error) {

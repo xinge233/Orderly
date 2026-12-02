@@ -16,7 +16,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -194,35 +193,14 @@ public class AiServiceClient {
     /** 聊天仅接收文本回复和可选的纯文本任务建议。 */
     public AiContracts.ChatResponse chat(AiContracts.ChatRequest request) {
         JsonNode body = requestJson("POST", "/v1/chat", request, turnTimeout);
-        if (!body.isObject() || !Set.of("conversationId", "reply", "taskGoal", "quickLinks")
-                    .containsAll(streamKeys(body))
+        if (!body.isObject() || body.size() < 2 || body.size() > 3
                 || !validChatText(body.get("conversationId"), 200)
                 || !validChatText(body.get("reply"), 12000)
-                || (body.has("taskGoal") && !validChatText(body.get("taskGoal"), 4000))
-                || (body.has("quickLinks") && (!body.get("quickLinks").isArray()
-                    || body.get("quickLinks").size() > 3))) {
+                || (body.size() == 3 && !validChatText(body.get("taskGoal"), 4000))) {
             throw invalidResponse("AI 聊天响应格式非法");
         }
         String taskGoal = body.has("taskGoal") ? body.get("taskGoal").asText() : null;
-        var quickLinks = new java.util.ArrayList<AiContracts.QuickLink>();
-        for (JsonNode item : body.path("quickLinks")) {
-            if (!item.isObject() || item.size() != 1
-                    || !validChatText(item.get("id"), 120)) {
-                throw invalidResponse("AI 聊天快捷入口格式非法");
-            }
-            quickLinks.add(new AiContracts.QuickLink(
-                    item.get("id").asText(), "", ""
-            ));
-        }
-        return new AiContracts.ChatResponse(
-                body.get("conversationId").asText(), body.get("reply").asText(), taskGoal, quickLinks
-        );
-    }
-
-    private static Set<String> streamKeys(JsonNode body) {
-        var keys = new HashSet<String>();
-        body.fieldNames().forEachRemaining(keys::add);
-        return keys;
+        return new AiContracts.ChatResponse(body.get("conversationId").asText(), body.get("reply").asText(), taskGoal);
     }
 
     public void resetChat(AiContracts.ChatResetRequest request) {

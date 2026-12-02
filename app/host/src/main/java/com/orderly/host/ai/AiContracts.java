@@ -109,16 +109,9 @@ public final class AiContracts {
 
     public record ChatRequest(String message, String conversationId, String clientRequestId,
                               @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> temporaryPreferences,
-                              @JsonInclude(JsonInclude.Include.NON_NULL) ProductContext productContext,
-                              @JsonInclude(JsonInclude.Include.NON_NULL) ChatMemoryContext memoryContext,
-                              @JsonInclude(JsonInclude.Include.NON_EMPTY) List<QuickLink> quickLinks) {
+                              @JsonInclude(JsonInclude.Include.NON_NULL) ProductContext productContext) {
         public ChatRequest(String message, String conversationId, String clientRequestId) {
-            this(message, conversationId, clientRequestId, Map.of(), null, null, List.of());
-        }
-
-        public ChatRequest {
-            temporaryPreferences = temporaryPreferences == null ? Map.of() : Map.copyOf(temporaryPreferences);
-            quickLinks = copy(quickLinks);
+            this(message, conversationId, clientRequestId, Map.of(), null);
         }
     }
 
@@ -135,48 +128,8 @@ public final class AiContracts {
         public ProductContext { modules = copy(modules); }
     }
 
-    public record ChatMemoryEntry(String key, String value, Instant expiresAt, int evidenceCount) {}
-
-    public record ChatMemoryContext(
-            boolean use,
-            boolean valuesIncluded,
-            boolean truncated,
-            int temporaryCount,
-            int shortTermCount,
-            int longTermCount,
-            int permanentCount,
-            int candidateCount,
-            Map<String, String> temporary,
-            Map<String, ChatMemoryEntry> shortTerm,
-            Map<String, String> longTerm,
-            Map<String, String> permanent,
-            Map<String, ChatMemoryEntry> candidates,
-            int proposalCount,
-            int permanentProposalCount,
-            int permanentLimit
-    ) {
-        public ChatMemoryContext {
-            temporary = temporary == null ? Map.of() : Map.copyOf(temporary);
-            shortTerm = shortTerm == null ? Map.of() : Map.copyOf(shortTerm);
-            longTerm = longTerm == null ? Map.of() : Map.copyOf(longTerm);
-            permanent = permanent == null ? Map.of() : Map.copyOf(permanent);
-            candidates = candidates == null ? Map.of() : Map.copyOf(candidates);
-        }
-    }
-
-    public record QuickLink(String id, String label, String kind) {}
-
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record ChatResponse(String conversationId, String reply, String taskGoal,
-                               @JsonInclude(JsonInclude.Include.NON_EMPTY) List<QuickLink> quickLinks) {
-        public ChatResponse {
-            quickLinks = copy(quickLinks);
-        }
-
-        public ChatResponse(String conversationId, String reply, String taskGoal) {
-            this(conversationId, reply, taskGoal, List.of());
-        }
-    }
+    public record ChatResponse(String conversationId, String reply, String taskGoal) {}
 
     public record ChatResetRequest(String conversationId) {}
 

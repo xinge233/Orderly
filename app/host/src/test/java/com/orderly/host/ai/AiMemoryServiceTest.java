@@ -135,34 +135,6 @@ class AiMemoryServiceTest {
     }
 
     @Test
-    void chatMemoryContextIsRelevantBoundedAndObeysTheUseSwitch() {
-        var memory = memory();
-        memory.settings(true, false, false);
-        memory.putPreference("总笔记目录", "D 盘根目录");
-        memory.putPreference("资料分类:会议", "会议=会议");
-        memory.putShortPreference("日程范围", "14");
-
-        var ordinary = memory.chatContext("今天天气怎么样", "chat-scope");
-        assertThat(ordinary.valuesIncluded()).isFalse();
-        assertThat(ordinary.shortTermCount()).isEqualTo(1);
-        assertThat(ordinary.longTermCount()).isZero();
-        assertThat(ordinary.shortTerm()).isEmpty();
-        assertThat(ordinary.longTerm()).isEmpty();
-
-        var relevant = memory.chatContext("你记得哪些偏好？", "chat-scope");
-        assertThat(relevant.valuesIncluded()).isTrue();
-        assertThat(relevant.longTerm()).containsEntry("总笔记目录", "D 盘根目录");
-        assertThat(relevant.shortTerm()).containsKey("日程范围");
-        assertThat(relevant.truncated()).isFalse();
-
-        memory.settings(false, false, false);
-        var disabled = memory.chatContext("你记得哪些偏好？", "chat-scope");
-        assertThat(disabled.use()).isFalse();
-        assertThat(disabled.valuesIncluded()).isFalse();
-        assertThat(disabled.longTerm()).isEmpty();
-    }
-
-    @Test
     void enforcesPermanentLimitAndKeepsMultipleCategoryRulesAndPriority() {
         var memory = memory();
         memory.settings(true, false, false);

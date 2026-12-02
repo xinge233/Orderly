@@ -19,15 +19,13 @@ public class AiChatController {
 
     private final AiMemoryService memory;
     private final AiProductContext productContext;
-    private final QuickLinkCatalog quickLinks;
 
     public AiChatController(AiServiceClient aiService, SystemFeatureService features, AiMemoryService memory,
-                            AiProductContext productContext, QuickLinkCatalog quickLinks) {
+                            AiProductContext productContext) {
         this.aiService = aiService;
         this.features = features;
         this.memory = memory;
         this.productContext = productContext;
-        this.quickLinks = quickLinks;
     }
 
     @PostMapping
@@ -51,26 +49,10 @@ public class AiChatController {
                 conversation == null || conversation.isNull() ? null : conversation.asText(),
                 request.get("clientRequestId").asText(),
                 memory.chatPreferences(scope == null ? null : scope.asText()),
-                productContext.capture(message),
-                memory.chatContext(message, scope == null ? null : scope.asText()),
-                quickLinks.current()
+                productContext.capture(message)
         ));
         memory.observe(message, "chat:" + response.conversationId());
-        AiContracts.ChatResponse guarded = new AiContracts.ChatResponse(
-                response.conversationId(),
-                response.reply(),
-                response.taskGoal(),
-                quickLinks.accept(response.quickLinks())
-        );
-        if (guarded.quickLinks().isEmpty()) return guarded;
-        String hint = "可从这些入口继续查看：" + guarded.quickLinks().stream()
-                .map(link -> "「" + link.label() + "」")
-                .collect(java.util.stream.Collectors.joining("、"));
-        String reply = guarded.reply().contains(hint)
-                ? guarded.reply() : guarded.reply() + "\n\n" + hint;
-        return new AiContracts.ChatResponse(
-                guarded.conversationId(), reply, guarded.taskGoal(), guarded.quickLinks()
-        );
+        return response;
     }
 
     @PostMapping("/reset")

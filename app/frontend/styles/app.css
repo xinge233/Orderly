@@ -2419,13 +2419,6 @@ body.is-navigation-dragging * {
     overflow-wrap: anywhere;
 }
 
-.ai-chat-links {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-    margin-block-start: var(--space-2);
-}
-
 .ai-chat-task {
     margin-block: var(--space-2);
     padding: var(--space-2);

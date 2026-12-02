@@ -44,8 +44,6 @@ public class AiMemoryService {
     private static final String CATEGORY = "资料分类";
     private static final String CATEGORY_PREFIX = CATEGORY + ":";
     private static final String PERMANENT_FILE = "permanent-preferences.md";
-    private static final int CHAT_MEMORY_LIMIT = 64;
-    private static final int CHAT_MEMORY_VALUE_LIMIT = 500;
     private static final int MAX_NOTICES = 64;
     private static final Pattern DECLARATION = Pattern.compile(
             "^(?:以后|今后|我习惯|我通常)\\s*(?:默认)?\\s*(日程范围|总笔记目录|资料分类|同名文件)\\s*[:：]\\s*(.+?)[。！!]?$"
@@ -63,9 +61,6 @@ public class AiMemoryService {
             "^(?:以后|今后)都按[：:，, ]*(.+)$"
     );
     private static final Pattern NAME = Pattern.compile("[\\p{IsHan}\\p{L}\\p{N} _-]{1,40}");
-    private static final Pattern CHAT_MEMORY_QUESTION = Pattern.compile(
-            "(?i)记忆|偏好|习惯|记住|记得|以前|先前|之前|永久|短期|长期|候选|垃圾|memory|preference"
-    );
     private static final List<String> KEYS = List.of("日程范围", "总笔记目录", "资料分类", "同名文件");
 
     private final AiMemoryMarkdownStore storage;
@@ -344,121 +339,6 @@ public class AiMemoryService {
         });
         if (!categories.isEmpty()) result.put(CATEGORY, String.join("；", categories));
         return Map.copyOf(result);
-    }
-
-    /**
-     * 为本轮聊天生成本机记忆的只读宿主视图。
-     *
-     * <p>普通闲聊只收到开关与条数；用户询问记忆或偏好时才读取有界的值。
-     * 长期偏好文件仍由宿主校验和解析，Python 不获得路径或写入能力。</p>
-     */
-    public synchronized AiContracts.ChatMemoryContext chatContext(String message, String scope) {
-        State state = load();
-        expire(state);
-        boolean relevant = message != null && CHAT_MEMORY_QUESTION.matcher(message).find();
-        boolean includeValues = relevant && state.use;
-        Map<String, String> temporary = scope == null ? Map.of() : temporaryRules("chat", scope);
-        Map<String, String> longTerm = includeValues ? readMarkdown() : Map.of();
-        Map<String, String> permanent = includeValues ? readPreferences(PERMANENT_FILE) : Map.of();
-        Map<String, AiContracts.ChatMemoryEntry> shortTerm = includeValues
-                ? shortEntries(state) : Map.of();
-        Map<String, AiContracts.ChatMemoryEntry> candidates = includeValues
-                ? candidateEntries(state) : Map.of();
-        int temporaryCount = temporary.size();
-        int shortTermCount = state.shortTerm.size();
-        int longTermCount = longTerm.size();
-        int permanentCount = permanent.size();
-        int candidateCount = state.candidates.size();
-        int proposalCount = state.proposals.size();
-        int permanentProposalCount = validPermanentProposals(state).size();
-        if (!includeValues) {
-            return new AiContracts.ChatMemoryContext(
-                    state.use, false, false,
-                    temporaryCount, shortTermCount, longTermCount, permanentCount, candidateCount,
-                    Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
-                    proposalCount, permanentProposalCount, PERMANENT_LIMIT
-            );
-        }
-
-        var budget = new int[]{CHAT_MEMORY_LIMIT};
-        boolean[] truncated = new boolean[]{false};
-        var boundedTemporary = bounded(temporary, budget, truncated);
-        var boundedShort = boundedEntries(shortTerm, budget, truncated);
-        var boundedLong = bounded(longTerm, budget, truncated);
-        var boundedPermanent = bounded(permanent, budget, truncated);
-        var boundedCandidates = boundedEntries(candidates, budget, truncated);
-        return new AiContracts.ChatMemoryContext(
-                true, true, truncated[0],
-                temporaryCount, shortTermCount, longTermCount, permanentCount, candidateCount,
-                boundedTemporary, boundedShort, boundedLong,
-                boundedPermanent, boundedCandidates, proposalCount, permanentProposalCount, PERMANENT_LIMIT
-        );
-    }
-
-    private Map<String, AiContracts.ChatMemoryEntry> shortEntries(State state) {
-        var entries = new LinkedHashMap<String, AiContracts.ChatMemoryEntry>();
-        state.shortTerm.forEach((key, rule) -> entries.put(key, new AiContracts.ChatMemoryEntry(
-                key, rule.value(), rule.expiresAt(), rule.uses().size()
-        )));
-        return entries;
-    }
-
-    private Map<String, AiContracts.ChatMemoryEntry> candidateEntries(State state) {
-        var entries = new LinkedHashMap<String, AiContracts.ChatMemoryEntry>();
-        state.candidates.forEach((key, candidate) -> entries.put(key, new AiContracts.ChatMemoryEntry(
-                key,
-                candidate.value(),
-                candidate.sessions().values().stream().max(Instant::compareTo).orElseThrow()
-                        .plus(EVIDENCE_TTL),
-                candidate.sessions().size()
-        )));
-        return entries;
-    }
-
-    private static Map<String, String> bounded(
-            Map<String, String> source, int[] budget, boolean[] truncated
-    ) {
-        var result = new LinkedHashMap<String, String>();
-        for (var entry : source.entrySet()) {
-            if (budget[0] <= 0) {
-                truncated[0] = true;
-                break;
-            }
-            String value = truncateChatMemory(entry.getValue());
-            if (!value.equals(entry.getValue())) truncated[0] = true;
-            result.put(truncateChatMemory(entry.getKey()), value);
-            budget[0]--;
-        }
-        return Map.copyOf(result);
-    }
-
-    private static Map<String, AiContracts.ChatMemoryEntry> boundedEntries(
-            Map<String, AiContracts.ChatMemoryEntry> source, int[] budget, boolean[] truncated
-    ) {
-        var result = new LinkedHashMap<String, AiContracts.ChatMemoryEntry>();
-        for (var entry : source.entrySet()) {
-            if (budget[0] <= 0) {
-                truncated[0] = true;
-                break;
-            }
-            String value = truncateChatMemory(entry.getValue().value());
-            if (!value.equals(entry.getValue().value())) truncated[0] = true;
-            result.put(truncateChatMemory(entry.getKey()), new AiContracts.ChatMemoryEntry(
-                    truncateChatMemory(entry.getValue().key()),
-                    value,
-                    entry.getValue().expiresAt(),
-                    entry.getValue().evidenceCount()
-            ));
-            budget[0]--;
-        }
-        return Map.copyOf(result);
-    }
-
-    private static String truncateChatMemory(String value) {
-        String safe = value == null ? "" : value;
-        int count = safe.codePointCount(0, safe.length());
-        if (count <= CHAT_MEMORY_VALUE_LIMIT) return safe;
-        return safe.substring(0, safe.offsetByCodePoints(0, CHAT_MEMORY_VALUE_LIMIT)) + "…";
     }
 
     private Map<String, String> temporaryRules(String mode, String scope) {

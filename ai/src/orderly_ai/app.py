@@ -199,7 +199,6 @@ def create_app(
         "/v1/chat",
         response_model=ChatView,
         response_model_exclude_none=True,
-        response_model_exclude_defaults=True,
         dependencies=protected,
     )
     async def chat(request: ChatRequest) -> ChatView:

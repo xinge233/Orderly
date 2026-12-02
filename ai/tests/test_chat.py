@@ -176,61 +176,6 @@ def test_chat_history_is_bounded_and_history_and_replays_expire(provider):
         assert provider.calls[-1].messages == [{"role": "user", "content": "过期后重发"}]
 
 
-def test_chat_receives_read_only_memory_snapshot_and_whitelisted_quick_links(make_client, provider):
-    client = make_client()
-    configure_settings(client)
-    provider.responses.append(
-        '{"reply":"可从短期记忆查看。","quickLinks":['
-        '{"id":"memory:short"},{"id":"https://example.com"},'
-        '{"id":"memory:short"}]}'
-    )
-    body = {
-        "message": "我记住了哪些短期偏好？",
-        "clientRequestId": "memory-question",
-        "memoryContext": {
-            "use": True,
-            "valuesIncluded": True,
-            "truncated": False,
-            "temporaryCount": 0,
-            "shortTermCount": 1,
-            "longTermCount": 1,
-            "permanentCount": 0,
-            "candidateCount": 0,
-            "temporary": {},
-            "shortTerm": {
-                "资料分类:会议": {
-                    "key": "资料分类:会议",
-                    "value": "会议资料=会议",
-                    "expiresAt": "2026-12-15T00:00:00+08:00",
-                    "evidenceCount": 2
-                }
-            },
-            "longTerm": {"总笔记目录": "D 盘根目录"},
-            "permanent": {},
-            "candidates": {},
-            "proposalCount": 0,
-            "permanentProposalCount": 0,
-            "permanentLimit": 15
-        },
-        "quickLinks": [
-            {"id": "memory:short", "label": "查看短期记忆", "kind": "MEMORY"}
-        ]
-    }
-
-    response = client.post("/v1/chat", headers=AUTH_HEADERS, json=body)
-    assert response.status_code == 200, response.text
-    assert response.json() == {
-        "conversationId": response.json()["conversationId"],
-        "reply": "可从短期记忆查看。",
-        "quickLinks": [{"id": "memory:short", "label": "查看短期记忆", "kind": "MEMORY"}]
-    }
-    prompt = provider.calls[0].system_prompt
-    assert "本机记忆只读快照" in prompt
-    assert '"资料分类:会议"' in prompt
-    assert "宿主允许引用的快捷入口" in prompt
-    assert '"id":"memory:short"' in prompt
-
-
 @pytest.mark.parametrize("invalidation", [None, "reset", "settings"])
 def test_chat_concurrency_deduplicates_and_invalidates_in_flight_requests(provider, invalidation):
     async def run():

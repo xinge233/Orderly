@@ -3,39 +3,5 @@
   "clientRequestId": "chat-1",
   "temporaryPreferences": {
     "日程范围": "7"
-  },
-  "memoryContext": {
-    "use": true,
-    "valuesIncluded": true,
-    "truncated": false,
-    "temporaryCount": 0,
-    "shortTermCount": 1,
-    "longTermCount": 1,
-    "permanentCount": 0,
-    "candidateCount": 0,
-    "temporary": {},
-    "shortTerm": {
-      "资料分类:会议": {
-        "key": "资料分类:会议",
-        "value": "会议资料=会议",
-        "expiresAt": "2026-12-15T08:00:00+08:00",
-        "evidenceCount": 2
-      }
-    },
-    "longTerm": {
-      "总笔记目录": "D 盘根目录"
-    },
-    "permanent": {},
-    "candidates": {},
-    "proposalCount": 0,
-    "permanentProposalCount": 0,
-    "permanentLimit": 15
-  },
-  "quickLinks": [
-    {
-      "id": "memory:short",
-      "label": "查看短期记忆",
-      "kind": "MEMORY"
-    }
-  ]
+  }
 }
