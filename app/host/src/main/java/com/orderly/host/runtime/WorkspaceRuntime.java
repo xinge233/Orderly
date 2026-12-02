@@ -1633,6 +1633,20 @@ public class WorkspaceRuntime implements ModuleRuntime {
         return anchor;
     }
 
+    /** 用宿主进程的实际权限检查能否在已有目录中新增对应类型的子项。 */
+    public void requireFileBrowserCreationAccess(Path directory, boolean folder) {
+        if (isProtectedMutationPath(directory)
+                || directory.startsWith(directory.getRoot().resolve(PER_VOLUME_TRASH_DIRECTORY))
+                || directory.startsWith(dataRoot)) {
+            throw new IllegalArgumentException("此目录受归序保护，无法在此新建项目");
+        }
+        if (com.sun.jna.Platform.isWindows()) {
+            WindowsDirectoryCreationAccess.check(directory, folder);
+        } else if (!Files.isWritable(directory) || !Files.isExecutable(directory)) {
+            throw new IllegalArgumentException("当前账户没有在此目录新建项目的权限");
+        }
+    }
+
     /** 确定当前目录中的单级名称；默认名称由宿主依次分配。 */
     public String fileBrowserChildPath(String rootId, String directoryPath, String rawName, boolean folder) {
         Path directory = resolveAuthorizedPath(rootId, directoryPath);

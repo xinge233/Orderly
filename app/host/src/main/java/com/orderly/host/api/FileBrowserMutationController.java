@@ -83,6 +83,7 @@ public class FileBrowserMutationController {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "FILE_BROWSER_BUSY", "待确认操作过多");
         }
         Path anchor = runtime.fileBrowserAnchor(request.rootId(), request.path(), trash);
+        requireCreationAccess(request, anchor);
         String token = UUID.randomUUID().toString();
         pending.put(token, new Pending(request, anchor, attributes(anchor), now.plus(LIFETIME)));
         return Map.of("token", token);
@@ -113,6 +114,7 @@ public class FileBrowserMutationController {
                     () -> actions.executeFileBrowserAction(operation.moduleId(), "fs.trash",
                             Map.of("rootId", operation.rootId(), "path", operation.path())));
         }
+        requireCreationAccess(operation, anchor);
         boolean folder = "mkdir".equals(operation.operation());
         String path = runtime.fileBrowserChildPath(operation.rootId(), operation.path(),
                 Objects.requireNonNullElse(request.name(), ""), folder);
@@ -120,6 +122,12 @@ public class FileBrowserMutationController {
                 ? actions.executeFileBrowserAction(operation.moduleId(), "fs.mkdir", Map.of("rootId", operation.rootId(), "path", path))
                 : actions.executeFileBrowserAction(operation.moduleId(), "fs.write",
                         Map.of("rootId", operation.rootId(), "path", path, "content", "", "overwrite", false)));
+    }
+
+    private void requireCreationAccess(Prepare request, Path anchor) {
+        if (!"trash".equals(request.operation())) {
+            runtime.requireFileBrowserCreationAccess(anchor, "mkdir".equals(request.operation()));
+        }
     }
 
     private static boolean sameObject(BasicFileAttributes before, BasicFileAttributes after, boolean trash) {

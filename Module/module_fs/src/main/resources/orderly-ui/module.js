@@ -108,6 +108,7 @@ export default async function mount(root, context) {
         entries: [],
         selectedPath: "",
         draft: null,
+        checkingCreation: false,
         search: "",
         mode: "files",
         trash: [],
@@ -639,14 +640,15 @@ export default async function mount(root, context) {
             state.selectedPath = "";
             loadDirectory();
         });
+        const directoryVersion = state.requestVersion;
         const newFolder = button("新建目录", "folder", "fs-ui-button--secondary");
         newFolder.disabled = !activeRoot() || state.mode === "trash";
         newFolder.title = "在当前文件夹创建目录，点击其他位置时使用默认名称";
-        newFolder.addEventListener("click", () => startCreation("mkdir"));
+        newFolder.addEventListener("click", () => startCreation("mkdir", directoryVersion));
         const newText = button("新建文本", "file", "fs-ui-button--secondary");
         newText.disabled = !activeRoot() || state.mode === "trash";
         newText.title = "在当前文件夹创建空文本，点击其他位置时使用默认名称";
-        newText.addEventListener("click", () => startCreation("text"));
+        newText.addEventListener("click", () => startCreation("text", directoryVersion));
         const upload = button("上传", "download", "fs-ui-button--secondary");
         upload.disabled = state.mode === "trash" || !activeRoot();
         upload.addEventListener("click", () => uploadInput.click());
@@ -1234,8 +1236,23 @@ export default async function mount(root, context) {
         return requireCompleted(await context.executeAction(action, argumentsValue, true, manualActionOptions));
     }
 
-    function startCreation(operation) {
-        if (!activeRoot() || state.mode !== "files" || state.draft) return;
+    async function startCreation(operation, directoryVersion) {
+        if (!activeRoot() || state.mode !== "files" || state.draft || state.checkingCreation
+                || state.requestVersion !== directoryVersion) return;
+        const request = { rootId: state.activeRootId, path: state.path, operation };
+        const isCurrentDirectory = () => browser.isConnected && state.mode === "files"
+            && state.requestVersion === directoryVersion && state.activeRootId === request.rootId && state.path === request.path;
+        state.checkingCreation = true;
+        let token;
+        try {
+            ({ token } = await context.fileBrowser.prepareMutation(request));
+        } catch (error) {
+            if (isCurrentDirectory()) fail(error);
+            return;
+        } finally {
+            state.checkingCreation = false;
+        }
+        if (!isCurrentDirectory()) return;
         const table = browser.querySelector(".fs-ui-table tbody");
         if (!table) return;
 
@@ -1258,11 +1275,9 @@ export default async function mount(root, context) {
         table.prepend(row);
 
         const draft = {
-            request: { rootId: state.activeRootId, path: state.path, operation },
-            row, input, hint, pending: false, grant: null, events: new AbortController()
+            request, row, input, hint, pending: false, token, events: new AbortController()
         };
         state.draft = draft;
-        draft.grant = prepareCreation(draft);
         input.addEventListener("keydown", (event) => {
             if (event.isComposing || draft.pending) return;
             if (event.key === "Escape") {
@@ -1293,19 +1308,13 @@ export default async function mount(root, context) {
         draft.row.remove();
     }
 
-    function prepareCreation(draft) {
-        return context.fileBrowser.prepareMutation(draft.request)
-            .then((grant) => ({ token: grant.token }), (error) => ({ error }));
-    }
-
     async function commitCreation(draft, name) {
         if (state.draft !== draft || draft.pending) return;
         draft.pending = true;
         draft.input.readOnly = true;
         try {
-            const { token, error } = await (draft.grant ??= prepareCreation(draft));
+            const token = draft.token ?? (await context.fileBrowser.prepareMutation(draft.request)).token;
             if (state.draft !== draft) return;
-            if (error) throw error;
             const output = requireCompleted(await context.fileBrowser.commitMutation(token, name));
             removeCreationDraft(draft);
             notify(draft.request.operation === "mkdir" ? "目录已创建" : "文本文件已创建");
@@ -1315,7 +1324,7 @@ export default async function mount(root, context) {
                 await loadDirectory();
             }
         } catch (error) {
-            draft.grant = null;
+            draft.token = null;
             draft.pending = false;
             draft.input.readOnly = false;
             draft.input.setAttribute("aria-invalid", "true");
