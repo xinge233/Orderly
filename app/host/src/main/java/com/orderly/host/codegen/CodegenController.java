@@ -127,6 +127,27 @@ public class CodegenController {
         service.closeInlinePreview(sessionId, owner);
     }
 
+    @PostMapping("/modules/{moduleId}/preview/inline")
+    public CodegenService.InstalledPreviewView openInstalledPreview(
+            @PathVariable String moduleId,
+            @RequestHeader("X-Orderly-Preview-Owner") UUID owner,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action
+    ) {
+        requireAction(action, "open-inline-codegen-preview");
+        return service.openInstalledPreview(moduleId, owner);
+    }
+
+    @PostMapping("/modules/{moduleId}/preview/inline/close")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void closeInstalledPreview(
+            @PathVariable String moduleId,
+            @RequestHeader("X-Orderly-Preview-Owner") UUID owner,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action
+    ) {
+        requireAction(action, "close-inline-codegen-preview");
+        service.closeInstalledPreview(moduleId, owner);
+    }
+
     @PostMapping("/sessions/{sessionId}/apply")
     public CodegenService.SessionView apply(
             @PathVariable String sessionId,

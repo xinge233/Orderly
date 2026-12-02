@@ -2,6 +2,7 @@ package com.orderly.host.codegen;
 
 import com.orderly.host.api.ApiException;
 import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
@@ -39,6 +40,9 @@ public class CodegenPreviewService {
     );
 
     private final Map<String, Process> processes = new ConcurrentHashMap<>();
+
+    @Value("${orderly.preview-host:false}")
+    private boolean previewHost;
     private final HttpClient healthClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(1))
             .followRedirects(HttpClient.Redirect.NEVER)
@@ -51,6 +55,10 @@ public class CodegenPreviewService {
             Path themesDirectory,
             Path previewDataDirectory
     ) {
+        if (previewHost) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "CODEGEN_NESTED_PREVIEW",
+                    "镜像宿主不能启动新的镜像");
+        }
         stop(sessionId);
         Path hostJar = currentHostJar();
         Path javaExecutable = Path.of(
@@ -83,6 +91,7 @@ public class CodegenPreviewService {
         command.add("-Dorderly.module-source-dir=" + modulesDirectory.toAbsolutePath());
         command.add("-Dorderly.data-dir=" + previewDataDirectory.toAbsolutePath());
         command.add("-Dorderly.ai-service.disabled=true");
+        command.add("-Dorderly.preview-host=true");
         command.add("-Dorderly.background-modules-enabled=false");
         command.add("-jar");
         command.add(hostJar.toString());

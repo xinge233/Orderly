@@ -8,6 +8,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.orderly.host.api.ApiException;
 import com.orderly.host.contract.ContractCatalog;
 import com.orderly.host.contract.SystemModulePolicy;
+import com.orderly.host.modulecontrol.ModuleControlInterfaces;
+import com.orderly.host.modulecontrol.ModulePreferencesService;
+import com.orderly.host.modulecontrol.ModuleRefreshService;
 import com.orderly.host.event.ExecutionJournal;
 import com.orderly.host.runtime.WorkspaceRuntime;
 import com.orderly.host.theme.ThemeCatalog;
@@ -115,6 +118,8 @@ public class CodegenService {
     private final ObjectMapper objectMapper;
     private final WorkspaceRuntime runtime;
     private final ContractCatalog catalog;
+    private final ModulePreferencesService preferences;
+    private final ModuleRefreshService moduleRefresh;
     private final ThemeCatalog themeCatalog;
     private final ExecutionJournal journal;
     private final CodegenProposalRunner proposalRunner;
@@ -136,12 +141,15 @@ public class CodegenService {
     private final Map<String, Object> sessionLocks = new ConcurrentHashMap<>();
     private final Map<String, Set<UUID>> inlinePreviewOwners = new ConcurrentHashMap<>();
     private final Set<String> standalonePreviews = ConcurrentHashMap.newKeySet();
+    private final Map<String, InstalledMirror> installedMirrors = new ConcurrentHashMap<>();
     private final Map<String, GenerationTask> generationTasks = new LinkedHashMap<>();
 
     public CodegenService(
             ObjectMapper objectMapper,
             WorkspaceRuntime runtime,
             ContractCatalog catalog,
+            ModulePreferencesService preferences,
+            ModuleRefreshService moduleRefresh,
             ThemeCatalog themeCatalog,
             ExecutionJournal journal,
             CodegenProposalRunner proposalRunner,
@@ -153,6 +161,8 @@ public class CodegenService {
         this.objectMapper = objectMapper;
         this.runtime = runtime;
         this.catalog = catalog;
+        this.preferences = preferences;
+        this.moduleRefresh = moduleRefresh;
         this.themeCatalog = themeCatalog;
         this.journal = journal;
         this.proposalRunner = proposalRunner;
@@ -734,6 +744,85 @@ public class CodegenService {
             CodegenSession session = requireSession(sessionId);
             saveSession(session.withPreview(new PreviewState("STOPPED", "", "")));
         }
+    }
+
+    /** Open the running version of an enabled module without creating a candidate session. */
+    public InstalledPreviewView openInstalledPreview(String moduleId, UUID owner) {
+        String key = installedPreviewKey(moduleId);
+        synchronized (lockFor(key)) {
+            if (!preferences.isEnabled(moduleId)) {
+                throw new ApiException(HttpStatus.NOT_FOUND, "CODEGEN_INSTALLED_PREVIEW_UNAVAILABLE",
+                        "当前没有可预览的已启用模块。");
+            }
+            ContractCatalog.ModuleArtifact artifact = catalog.moduleArtifact(moduleId)
+                    .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "CODEGEN_INSTALLED_PREVIEW_UNAVAILABLE",
+                            "当前运行实例尚未加载此模块。"));
+            if (catalog.readUiAsset(moduleId, "module.json").isEmpty()) {
+                throw new ApiException(HttpStatus.NOT_FOUND, "CODEGEN_INSTALLED_PREVIEW_NO_UI",
+                        "此模块无可预览界面。");
+            }
+            InstalledMirror mirror = installedMirrors.get(key);
+            if (mirror == null || !mirror.artifact().equals(artifact) || !previewService.isRunning(key)) {
+                installedMirrors.remove(key);
+                if (mirror != null) previewService.stop(key);
+                Path previewRoot = buildsDirectory.resolve(key);
+                Path previewModules = previewRoot.resolve("modules");
+                Path previewThemes = previewRoot.resolve("themes");
+                try {
+                    Files.createDirectories(previewModules);
+                    copyLoadedPreviewArtifact(artifact, previewModules);
+                    ContractCatalog.ModuleArtifact control = catalog.moduleArtifact(ModuleControlInterfaces.MODULE_ID)
+                            .orElseThrow(() -> new ApiException(HttpStatus.SERVICE_UNAVAILABLE,
+                                    "CODEGEN_INSTALLED_PREVIEW_FAILED", "无法找到镜像宿主必需的模块控制组件。"));
+                    copyLoadedPreviewArtifact(control, previewModules);
+                    copyDirectory(themesDirectory, previewThemes);
+                } catch (IOException exception) {
+                    throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "CODEGEN_INSTALLED_PREVIEW_FAILED",
+                            "无法准备当前模块的镜像。");
+                }
+                var handle = previewService.start(key, previewModules, previewThemes, previewRoot.resolve("data"));
+                mirror = new InstalledMirror(artifact, new InstalledPreviewView(key, moduleId, handle.url()), new LinkedHashSet<>());
+                installedMirrors.put(key, mirror);
+            }
+            mirror.owners().add(owner);
+            return mirror.view();
+        }
+    }
+
+    private void copyLoadedPreviewArtifact(ContractCatalog.ModuleArtifact artifact, Path directory) throws IOException {
+        String moduleId = artifact.moduleId();
+        Path snapshot = directory.resolve(moduleId + ".jar");
+        Files.copy(artifact.path(), snapshot, LinkOption.NOFOLLOW_LINKS, StandardCopyOption.REPLACE_EXISTING);
+        if (!Files.isRegularFile(snapshot, LinkOption.NOFOLLOW_LINKS)
+                || !moduleRefresh.matchesLoadedArtifact(moduleId, snapshot)) {
+            throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_INSTALLED_PREVIEW_CHANGED",
+                    "模块 JAR 与当前加载版本不一致，请重启后再预览。");
+        }
+    }
+
+    public void closeInstalledPreview(String moduleId, UUID owner) {
+        String key = installedPreviewKey(moduleId);
+        synchronized (lockFor(key)) {
+            InstalledMirror mirror = installedMirrors.get(key);
+            if (mirror != null && mirror.owners().remove(owner) && mirror.owners().isEmpty()) {
+                installedMirrors.remove(key);
+                previewService.stop(key);
+            }
+        }
+    }
+
+    private String installedPreviewKey(String moduleId) {
+        if (!MODULE_ID.matcher(moduleId).matches() || SystemModulePolicy.hasReservedPrefix(moduleId)) {
+            throw invalidRequest("当前版本镜像仅用于业务模块");
+        }
+        // The colon-free prefix also keeps these handles separate from candidate UUIDs.
+        return "installed-" + moduleId;
+    }
+
+    private record InstalledMirror(ContractCatalog.ModuleArtifact artifact, InstalledPreviewView view, Set<UUID> owners) {
+    }
+
+    public record InstalledPreviewView(String sessionId, String moduleId, String previewUrl) {
     }
 
     private SessionView startPreview(String sessionId) {

@@ -47,7 +47,7 @@ public class ModuleRefreshService {
     private final Path modulesDirectory;
 
     private Map<String, String> baselineSourceFingerprints = Map.of();
-    private Map<String, ArtifactFingerprint> baselineArtifacts = Map.of();
+    private volatile Map<String, ArtifactFingerprint> baselineArtifacts = Map.of();
 
     public ModuleRefreshService(
             ContractCatalog catalog,
@@ -96,6 +96,12 @@ public class ModuleRefreshService {
             );
         }
         baselineArtifacts = Map.copyOf(fingerprints);
+    }
+
+    /** 校验镜像中的副本与当前运行实例登记的 JAR 内容一致。 */
+    public boolean matchesLoadedArtifact(String moduleId, Path copy) {
+        ArtifactFingerprint loaded = baselineArtifacts.get(moduleId);
+        return loaded != null && loaded.contentHash().equals(fileDigest(copy));
     }
 
     /**

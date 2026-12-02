@@ -540,7 +540,7 @@ export default async function mount(root, context) {
     };
 
     const mirror = {
-        enabled: false, skippedSessionId: "", requested: null, loading: null, current: null, failed: null
+        requested: null, loading: null, current: null, failed: null
     };
 
     function icon(name, size = 17) {
@@ -737,7 +737,6 @@ export default async function mount(root, context) {
         if (state.session?.previewStatus === "STOPPED"
                 && (previewChanged || mirror.current?.sessionId === state.session.sessionId)) {
             invalidateModuleMirror(state.session.sessionId);
-            if (state.session.status === "APPLIED") mirror.skippedSessionId = state.session.sessionId;
         }
         if (state.session) {
             if (state.generation?.sessionId === state.session.sessionId) {
@@ -1032,7 +1031,7 @@ export default async function mount(root, context) {
                     prompt,
                     ...(kind === "module" ? {
                         ...(sourceSessionId ? { sourceSessionId } : {}),
-                        ...(mirror.enabled ? { interactivePreview: true } : {}),
+                        interactivePreview: true,
                         ...(model ? { model } : {}),
                         ...(reasoningEffort ? { reasoningEffort } : {}),
                         ...(attachments.length ? { attachments, attachmentsConfirmed: true } : {}),
@@ -1138,12 +1137,7 @@ export default async function mount(root, context) {
     }
 
     async function startPreview({ restart = false } = {}) {
-        if (state.mode === "module") {
-            if (restart) closeModuleMirror();
-            showModuleMirror();
-            render();
-            return;
-        }
+        if (state.mode === "module") return;
         if (!state.session?.sessionId || state.busy) return;
         const action = codegenPreviewAction(state.session);
         if (!restart && action.kind !== "start") return;
@@ -1405,10 +1399,7 @@ export default async function mount(root, context) {
             );
             item.append(iconNode, copy);
             item.addEventListener("click", () => {
-                if (mirror.enabled) {
-                    closeModuleMirror();
-                    showModuleMirror();
-                }
+                closeModuleMirror();
                 if (state.generation?.mode === "module") latestGeneration = state.generation = null;
                 rememberRollbackSession(null);
                 state.moduleTarget = id;
@@ -1559,7 +1550,9 @@ export default async function mount(root, context) {
     }
 
     function mirrorEndpoint(entry, close = false) {
-        return `/api/codegen/sessions/${encodeURIComponent(entry.sessionId)}/preview/inline${close ? "/close" : ""}`;
+        const path = entry.kind === "installed" ? "modules/" + encodeURIComponent(entry.moduleId)
+            : "sessions/" + encodeURIComponent(entry.sessionId);
+        return "/api/codegen/" + path + "/preview/inline" + (close ? "/close" : "");
     }
 
     function releaseMirror(entry) {
@@ -1579,20 +1572,13 @@ export default async function mount(root, context) {
         }
     }
 
-    function showModuleMirror() {
-        if (mirror.enabled) return;
-        mirror.enabled = true;
-    }
-
     function closeModuleMirror() {
-        if (mirror.current?.sessionId === state.session?.sessionId && state.session) {
+        if (mirror.current?.kind === "candidate" && mirror.current.sessionId === state.session?.sessionId) {
             state.session = { ...state.session, previewStatus: "STOPPED", previewUrl: "" };
             if (state.generation?.sessionId === state.session.sessionId) state.generation.session = state.session;
         }
-        for (const entry of [mirror.requested, mirror.loading, mirror.current]) releaseMirror(entry);
-        Object.assign(mirror, {
-            enabled: false, skippedSessionId: "", requested: null, loading: null, current: null, failed: null
-        });
+        for (const entry of new Set([mirror.requested, mirror.loading, mirror.current])) releaseMirror(entry);
+        Object.assign(mirror, { requested: null, loading: null, current: null, failed: null });
     }
 
     function mirrorUrl(payload) {
@@ -1610,17 +1596,39 @@ export default async function mount(root, context) {
         return url;
     }
 
-    function ensureModuleMirror() {
+    function moduleMirrorTarget() {
+        if (state.mode !== "module") return null;
         const session = state.session;
-        if (!mirror.enabled || state.mode !== "module" || session?.mode !== "module"
-                || session.buildStatus !== "READY" || session.status === "ROLLED_BACK"
-                || mirror.skippedSessionId === session.sessionId
-                || mirror.requested || mirror.loading || mirror.current?.sessionId === session.sessionId
-                || mirror.failed?.sessionId === session.sessionId) return;
-        const entry = { sessionId: session.sessionId, owner: globalThis.crypto.randomUUID() };
+        const task = state.generation?.mode === "module" ? state.generation : null;
+        if (session?.mode === "module" && session.status === "GENERATED" && session.buildStatus === "READY"
+                && (session.sessionId === state.sourceSessionId || session.sessionId === task?.sessionId)) {
+            return { key: session.sessionId, kind: "candidate", moduleId: session.moduleId, sessionId: session.sessionId };
+        }
+        const module = selectedModule();
+        if (module?.enabled) {
+            return { key: "installed-" + module.moduleId, kind: "installed", moduleId: module.moduleId };
+        }
+        return null;
+    }
+
+    function ensureModuleMirror() {
+        const target = moduleMirrorTarget();
+        for (const entry of new Set([mirror.requested, mirror.loading])) {
+            if (!entry || entry.key === target?.key) continue;
+            if (mirror.requested === entry) mirror.requested = null;
+            if (mirror.loading === entry) mirror.loading = null;
+            releaseMirror(entry);
+        }
+        if (mirror.current && (mirror.current.moduleId !== target?.moduleId
+                || (target?.kind === "installed" && mirror.current.kind !== "installed"))) {
+            releaseMirror(mirror.current);
+            mirror.current = null;
+        }
+        if (mirror.failed?.key !== target?.key) mirror.failed = null;
+        if (!target || mirror.requested || mirror.loading || mirror.current?.key === target.key
+                || mirror.failed?.key === target.key) return;
+        const entry = { ...target, owner: globalThis.crypto.randomUUID() };
         mirror.requested = entry;
-        mirror.failed = null;
-        // Start on a separate microtask after the panel has been rendered.
         queueMicrotask(async () => {
             if (mirror.requested !== entry || !root.isConnected) return;
             render();
@@ -1632,13 +1640,16 @@ export default async function mount(root, context) {
                     releaseMirror(entry);
                     return;
                 }
+                if (payload.moduleId !== target.moduleId || payload.sessionId !== target.key) {
+                    throw new Error("镜像地址与当前目标不匹配。");
+                }
                 entry.url = mirrorUrl(payload);
-                entry.moduleId = payload.moduleId;
-                entry.session = normalizeCodegenSession(payload);
+                entry.sessionId = payload.sessionId;
+                if (entry.kind === "candidate") entry.session = normalizeCodegenSession(payload);
                 mirror.loading = entry;
                 entry.timer = setTimeout(() => failModuleMirror(entry, "镜像页面未在时限内就绪。"), 12000);
             } catch (error) {
-                if (mirror.requested === entry) failModuleMirror(entry, error.message);
+                if (mirror.requested === entry) failModuleMirror(entry, error.message, error.status !== 404);
             } finally {
                 if (mirror.requested === entry) {
                     mirror.requested = null;
@@ -1648,9 +1659,9 @@ export default async function mount(root, context) {
         });
     }
 
-    function failModuleMirror(entry, message) {
+    function failModuleMirror(entry, message, retryable = true) {
         if (mirror.loading === entry) mirror.loading = null;
-        mirror.failed = { sessionId: entry.sessionId, message };
+        mirror.failed = { key: entry.key, message, retryable };
         releaseMirror(entry);
         if (root.isConnected) render();
     }
@@ -1662,13 +1673,13 @@ export default async function mount(root, context) {
                 || payload?.channel !== MODULE_MIRROR_CHANNEL || payload.sessionId !== entry.sessionId
                 || payload.moduleId !== entry.moduleId) return;
         if (payload.type === "unavailable") {
-            failModuleMirror(entry, "候选镜像没有可显示的模块页面。");
+            failModuleMirror(entry, "此模块无可预览界面。", false);
         } else if (payload.type === "ready") {
             clearTimeout(entry.timer);
             releaseMirror(mirror.current);
             mirror.current = entry;
             mirror.loading = null;
-            if (state.session?.sessionId === entry.sessionId) {
+            if (entry.kind === "candidate" && state.session?.sessionId === entry.sessionId) {
                 state.session = { ...state.session, previewStatus: entry.session.previewStatus,
                     previewUrl: entry.session.previewUrl };
                 if (state.generation?.sessionId === entry.sessionId) state.generation.session = state.session;
@@ -1700,6 +1711,8 @@ export default async function mount(root, context) {
 
     function modulePreviewDraft() {
         const task = state.generation?.mode === "module" ? state.generation : null;
+        if (task?.sessionId && (state.session?.sessionId !== task.sessionId
+                || state.session.status !== "GENERATED")) return null;
         const frame = task?.previewFrame;
         return frame && (!task.sessionId || mirror.current?.sessionId !== task.sessionId) ? frame : null;
     }
@@ -1736,7 +1749,7 @@ export default async function mount(root, context) {
             if (!entry) continue;
             if (!entry.frame) {
                 const frame = make("iframe", "module-codegen-ui-module-mirror");
-                frame.title = "模块候选镜像";
+                frame.title = entry.kind === "installed" ? "当前模块镜像" : "模块候选镜像";
                 frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
                 frame.referrerPolicy = "no-referrer";
                 frame.src = entry.url.href;
@@ -1783,28 +1796,9 @@ export default async function mount(root, context) {
             body.append(summary);
 
             const actions = make("div", "module-codegen-ui-inline-actions");
-            const previewAction = codegenPreviewAction(session);
-            if (previewAction.kind === "open") {
-                actions.append(previewLink(previewAction.url, previewAction.label));
-                const restartPreview = button(
-                    "重启预览",
-                    "route",
-                    "module-codegen-ui-button is-small"
-                );
-                restartPreview.disabled = state.busy;
-                restartPreview.addEventListener("click", () => startPreview({ restart: true }));
-                actions.append(restartPreview);
-            } else {
-                const startPreviewButton = button(
-                    state.busy && previewAction.kind === "start"
-                        ? "正在启动镜像…"
-                        : previewAction.label,
-                    "route",
-                    "module-codegen-ui-button is-small"
-                );
-                startPreviewButton.disabled = state.busy || previewAction.kind !== "start";
-                startPreviewButton.addEventListener("click", () => startPreview());
-                actions.append(startPreviewButton);
+            if (session.status === "GENERATED") {
+                const previewAction = codegenPreviewAction(session);
+                if (previewAction.kind === "open") actions.append(previewLink(previewAction.url, previewAction.label));
             }
             const rebuildButton = button(
                 "重新构建",
@@ -1877,44 +1871,44 @@ export default async function mount(root, context) {
     function buildModulePreviewPanel() {
         const panel = make("section", "module-codegen-ui-preview-panel");
         const head = make("header", "module-codegen-ui-panel-head");
-        const toggle = make("button", "module-codegen-ui-button is-small",
-            mirror.enabled ? "关闭镜像" : "开启镜像");
-        toggle.type = "button";
-        toggle.setAttribute("aria-pressed", String(mirror.enabled));
-        toggle.addEventListener("click", () => {
-            if (mirror.enabled) closeModuleMirror();
-            else showModuleMirror();
-            render();
-        });
-        head.append(make("strong", "", "预览"), toggle);
+        head.append(make("strong", "", "预览"));
         const body = make("div", "module-codegen-ui-preview-panel-body");
         const draft = make("div", "module-codegen-ui-mirror-draft");
         const frames = make("div", "module-codegen-ui-mirror-frames");
         const status = make("div", "module-codegen-ui-mirror-status");
         const message = make("p", "module-codegen-ui-empty");
         message.setAttribute("role", "status");
-        const frame = mirror.enabled ? modulePreviewDraft() : null;
+        const frame = modulePreviewDraft();
         const task = state.generation?.mode === "module" ? state.generation : null;
-        if (frame) draft.append(buildModuleStagePreview(frame));
-        draft.hidden = !frame;
-        message.textContent = !mirror.enabled ? "开启后将在这里显示模块预览。"
-            : mirror.failed ? mirror.failed.message
-                : mirror.requested || mirror.loading ? "正在加载候选镜像…"
-                    : task?.session && ["PENDING", "QUEUED", "BUILDING"].includes(task.session.buildStatus)
-                        ? "候选构建中"
-                        : frame ? (frame.stage === "STYLE" ? "样式预览" : "布局预览")
-                            : task && !task.finishedAt ? "正在生成，等待阶段预览"
-                                : mirror.current ? "候选镜像" : "预览已开启，等待生成";
-        if (mirror.enabled && (task?.error || task?.session?.buildStatus === "FAILED" || task?.noCandidate)) {
+        const target = moduleMirrorTarget();
+        const failure = mirror.failed?.key === target?.key ? mirror.failed : null;
+        const current = mirror.current?.moduleId === target?.moduleId ? mirror.current : null;
+        const loading = target && current?.key !== target.key && !failure;
+        const uncreated = !state.moduleTarget && !target && !frame;
+        if (frame) {
+            draft.append(buildModuleStagePreview(frame));
+        } else if (uncreated) {
+            const empty = make("div", "module-codegen-ui-uncreated");
+            const symbol = icon("modules", 42);
+            symbol.setAttribute("aria-hidden", "true");
+            empty.append(symbol, make("strong", "", "模块尚未创建"));
+            draft.append(empty);
+        }
+        draft.hidden = !frame && !uncreated;
+        message.textContent = failure?.message
+            || (loading ? (target.kind === "installed" ? "正在加载当前模块…" : "正在加载候选镜像…")
+                : candidateBuilding.has(task?.session?.buildStatus) ? "候选构建中"
+                    : frame ? (frame.stage === "STYLE" ? "样式预览" : "布局预览")
+                        : task && !task.finishedAt ? "正在生成，等待阶段预览"
+                            : current?.kind === "installed" ? "当前运行版本"
+                                : current ? "候选镜像"
+                                    : state.moduleTarget ? "当前目标暂无可预览版本。" : "");
+        if (task?.error || task?.session?.buildStatus === "FAILED" || task?.noCandidate) {
             message.textContent = task.error || task.session?.buildMessage || task.message || "未生成新候选。";
             if (frame) message.textContent += " · 最后可用的阶段预览";
         }
-        if (mirror.enabled && mirror.current && !frame
-                && mirror.current.sessionId !== state.session?.sessionId) {
-            message.textContent += " · 上一版镜像";
-        }
         status.append(message);
-        if (mirror.failed) {
+        if (failure?.retryable) {
             const retry = make("button", "module-codegen-ui-button is-small", "重试镜像");
             retry.type = "button";
             retry.addEventListener("click", () => {
@@ -3588,19 +3582,7 @@ export default async function mount(root, context) {
             );
             details.append(row);
         });
-        if (isMotion) {
-            panel.append(buildMotionCandidateActions(session));
-        } else if (session?.buildStatus === "READY") {
-            const action = codegenPreviewAction(session);
-            if (action.kind === "open") {
-                panel.append(previewLink(action.url, action.label));
-            } else if (action.kind === "start") {
-                const preview = button(action.label, "route", "module-codegen-ui-button is-small");
-                preview.disabled = state.busy;
-                preview.addEventListener("click", () => startPreview());
-                panel.append(preview);
-            }
-        }
+        if (isMotion) panel.append(buildMotionCandidateActions(session));
         if (isMotion && session?.steps?.length) {
             details.append(
                 make(
@@ -3785,8 +3767,8 @@ export default async function mount(root, context) {
         } else {
             root.replaceChildren(shell);
         }
-        syncModuleMirrorFrames();
         ensureModuleMirror();
+        syncModuleMirrorFrames();
     }
 
     root.addEventListener("pointerdown", (event) => {

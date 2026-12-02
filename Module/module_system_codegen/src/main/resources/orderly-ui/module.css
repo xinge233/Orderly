@@ -2838,6 +2838,15 @@
     overflow: auto;
 }
 
+.module-codegen-ui-uncreated {
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: var(--space-3);
+    min-height: 100%;
+    color: var(--color-text-soft);
+}
+
 .module-codegen-ui-mirror-frames {
     position: absolute;
     inset: var(--space-2) 0;

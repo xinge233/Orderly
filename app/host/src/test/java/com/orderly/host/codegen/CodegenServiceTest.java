@@ -3,6 +3,9 @@ package com.orderly.host.codegen;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.orderly.host.api.ApiException;
 import com.orderly.host.contract.ContractCatalog;
+import com.orderly.host.contract.ModuleUiAsset;
+import com.orderly.host.modulecontrol.ModulePreferencesService;
+import com.orderly.host.modulecontrol.ModuleRefreshService;
 import com.orderly.host.event.ExecutionJournal;
 import com.orderly.host.runtime.WorkspaceRuntime;
 import com.orderly.host.theme.ThemeCatalog;
@@ -16,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -24,13 +28,81 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class CodegenServiceTest {
 
     @TempDir
     Path tempDir;
+
+    @Test
+    void installedMirrorUsesOnlyTheSelectedBusinessModuleAndClosesForTheLastOwner() throws Exception {
+        TestContext context = contextWithTheme();
+        String id = "module_example";
+        String key = "installed-" + id;
+        Path jar = Files.writeString(context.modules().resolve("registered-example.jar"), "registered artifact");
+        Files.writeString(context.modules().resolve("another.jar"), "unrelated artifact");
+        String controlId = "module_system_control";
+        Path control = Files.writeString(context.modules().resolve(controlId + ".jar"), "control artifact");
+        ContractCatalog catalog = mock(ContractCatalog.class);
+        ModulePreferencesService preferences = mock(ModulePreferencesService.class);
+        ModuleRefreshService moduleRefresh = mock(ModuleRefreshService.class);
+        CodegenPreviewService preview = mock(CodegenPreviewService.class);
+        when(catalog.moduleArtifact(id)).thenReturn(Optional.of(new ContractCatalog.ModuleArtifact(
+                id, jar, jar.getFileName().toString(), Files.size(jar), Files.getLastModifiedTime(jar).toMillis())));
+        when(catalog.moduleArtifact(controlId)).thenReturn(Optional.of(new ContractCatalog.ModuleArtifact(
+                controlId, control, control.getFileName().toString(), Files.size(control), Files.getLastModifiedTime(control).toMillis())));
+        when(moduleRefresh.matchesLoadedArtifact(eq(controlId), any())).thenReturn(true);
+        when(preview.start(eq(key), any(), any(), any())).thenAnswer(invocation -> {
+            Path modules = invocation.getArgument(1);
+            try (var paths = Files.list(modules)) {
+                assertThat(paths.toList()).containsExactlyInAnyOrder(modules.resolve(id + ".jar"), modules.resolve(controlId + ".jar"));
+            }
+            assertThat(Files.readString(modules.resolve(id + ".jar"))).isEqualTo("registered artifact");
+            assertThat((Path) invocation.getArgument(3)).isEqualTo(
+                    context.runtime().dataRoot().resolve("codegen/builds").resolve(key).resolve("data"));
+            return new CodegenPreviewService.PreviewHandle("http://127.0.0.1:4567/", 4567, 1234);
+        });
+        var service = new CodegenService(context.mapper(), context.runtime(), catalog, preferences, moduleRefresh,
+                mock(ThemeCatalog.class), mock(ExecutionJournal.class), mock(CodegenProposalRunner.class),
+                preview, context.moduleSource().toString(), context.themes().toString(), context.modules().toString());
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        try {
+            assertThatThrownBy(() -> service.openInstalledPreview("module_system_codegen", first))
+                    .isInstanceOf(ApiException.class);
+            assertThatThrownBy(() -> service.openInstalledPreview(id, first))
+                    .isInstanceOfSatisfying(ApiException.class,
+                            error -> assertThat(error.code()).isEqualTo("CODEGEN_INSTALLED_PREVIEW_UNAVAILABLE"));
+            when(preferences.isEnabled(id)).thenReturn(true);
+            assertThatThrownBy(() -> service.openInstalledPreview(id, first))
+                    .isInstanceOfSatisfying(ApiException.class,
+                            error -> assertThat(error.code()).isEqualTo("CODEGEN_INSTALLED_PREVIEW_NO_UI"));
+            when(catalog.readUiAsset(id, "module.json"))
+                    .thenReturn(Optional.of(new ModuleUiAsset("application/json", new byte[]{})));
+            assertThatThrownBy(() -> service.openInstalledPreview(id, first))
+                    .isInstanceOfSatisfying(ApiException.class,
+                            error -> assertThat(error.code()).isEqualTo("CODEGEN_INSTALLED_PREVIEW_CHANGED"));
+            when(moduleRefresh.matchesLoadedArtifact(eq(id), any())).thenReturn(true);
+            var mirror = service.openInstalledPreview(id, first);
+            assertThat(mirror.moduleId()).isEqualTo(id);
+            assertThat(mirror.sessionId()).isEqualTo(key);
+            when(preview.isRunning(key)).thenReturn(true);
+            assertThat(service.openInstalledPreview(id, second)).isEqualTo(mirror);
+            service.closeInstalledPreview(id, UUID.randomUUID());
+            service.closeInstalledPreview(id, first);
+            verify(preview, never()).stop(key);
+            service.closeInstalledPreview(id, second);
+            verify(preview).stop(key);
+            verify(preview).start(eq(key), any(), any(), any());
+        } finally {
+            service.shutdown();
+        }
+    }
 
     @Test
     void generationTaskReportsLiveModelWaitAndHandsOffToCandidate() throws Exception {
@@ -1254,6 +1326,8 @@ class CodegenServiceTest {
                 context.mapper(),
                 context.runtime(),
                 new ContractCatalog(context.mapper(), context.modules().toString()),
+                mock(ModulePreferencesService.class),
+                mock(ModuleRefreshService.class),
                 mock(ThemeCatalog.class),
                 mock(ExecutionJournal.class),
                 runner,
