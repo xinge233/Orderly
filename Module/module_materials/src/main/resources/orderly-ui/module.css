@@ -982,8 +982,244 @@ textarea.materials-ui-field-control {
     outline-offset: 2px;
 }
 
+.materials-ui-body[data-view="relations"] {
+    grid-template-columns: 180px minmax(0, 1fr) minmax(280px, 0.72fr);
+}
+
+.materials-ui-graph-panel {
+    display: flex;
+    min-width: 0;
+    min-height: 520px;
+    flex-direction: column;
+    gap: var(--space-3);
+    overflow: hidden;
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+}
+
+.materials-ui-graph-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-4) var(--space-4) 0;
+}
+
+.materials-ui-graph-heading,
+.materials-ui-graph-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+}
+
+.materials-ui-graph-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+
+.materials-ui-graph-notice {
+    min-height: 22px;
+    margin: 0;
+    padding: 0 var(--space-4);
+    color: var(--color-text-soft);
+    font-size: var(--font-size-caption);
+}
+
+.materials-ui-graph-notice[data-state="error"] {
+    color: var(--color-danger);
+}
+
+.materials-ui-graph-notice[data-state="connecting"] {
+    color: var(--materials-ui-accent);
+    font-weight: 600;
+}
+
+.materials-ui-graph-canvas {
+    position: relative;
+    min-height: 520px;
+    margin: 0 var(--space-4);
+    overflow: auto;
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-sm);
+    background:
+        radial-gradient(circle, color-mix(in srgb, var(--color-line) 60%, transparent) 1px, transparent 1px);
+    background-color: var(--color-surface-raised);
+    background-size: 22px 22px;
+}
+
+.materials-ui-graph-svg {
+    display: block;
+    width: 100%;
+    min-width: 680px;
+    height: 520px;
+}
+
+.materials-ui-graph-canvas > .materials-ui-state {
+    position: absolute;
+    inset: 50% auto auto 50%;
+    transform: translate(-50%, -50%);
+}
+
+.materials-ui-graph-edge {
+    stroke: var(--color-line);
+    stroke-width: 1.5;
+}
+
+.materials-ui-graph-edge.is-local {
+    stroke: var(--color-text-faint);
+    stroke-dasharray: 3 7;
+    opacity: 0.5;
+}
+
+.materials-ui-graph-edge.is-saved {
+    stroke: var(--materials-ui-accent);
+    stroke-width: 2.2;
+}
+
+.materials-ui-graph-edge.is-ai {
+    stroke: var(--color-warning);
+    stroke-width: 1.8;
+    stroke-dasharray: 8 6;
+}
+
+.materials-ui-graph-arrow-path {
+    fill: var(--materials-ui-accent);
+}
+
+.materials-ui-graph-edge-label {
+    fill: var(--color-text-soft);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    paint-order: stroke;
+    pointer-events: none;
+    stroke: var(--color-surface-raised);
+    stroke-width: 4px;
+    text-anchor: middle;
+}
+
+.materials-ui-graph-edge-label.is-ai {
+    fill: var(--color-warning);
+}
+
+.materials-ui-graph-node {
+    cursor: pointer;
+}
+
+.materials-ui-graph-node-circle {
+    fill: var(--color-surface);
+    stroke: var(--color-line-strong);
+    stroke-width: 2;
+}
+
+.materials-ui-graph-node[data-selected="true"] .materials-ui-graph-node-circle,
+.materials-ui-graph-node[data-connecting="true"] .materials-ui-graph-node-circle {
+    fill: var(--materials-ui-accent-soft);
+    stroke: var(--materials-ui-accent);
+    stroke-width: 4;
+}
+
+.materials-ui-graph-node-format,
+.materials-ui-graph-node-label {
+    fill: var(--color-text);
+    font-family: var(--font-sans);
+    pointer-events: none;
+    text-anchor: middle;
+}
+
+.materials-ui-graph-node-format {
+    fill: var(--color-text-faint);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.materials-ui-graph-node-label {
+    font-size: 12px;
+}
+
+.materials-ui-edge-list {
+    display: grid;
+    gap: var(--space-2);
+    max-height: 220px;
+    padding: 0 var(--space-4) var(--space-4);
+    overflow: auto;
+}
+
+.materials-ui-edge-row,
+.materials-ui-relation-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-xs);
+    background: var(--color-surface-raised);
+}
+
+.materials-ui-edge-row[data-source="ai"],
+.materials-ui-relation-row.is-ai {
+    border-style: dashed;
+    border-color: var(--color-warning);
+}
+
+.materials-ui-edge-copy,
+.materials-ui-relation-copy {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.materials-ui-edge-copy span,
+.materials-ui-edge-copy small,
+.materials-ui-relation-copy span,
+.materials-ui-relation-copy small {
+    color: var(--color-text-soft);
+    font-size: var(--font-size-caption);
+}
+
+.materials-ui-edge-copy small,
+.materials-ui-relation-copy small {
+    color: var(--color-text-faint);
+}
+
+.materials-ui-edge-save {
+    padding: var(--space-1) var(--space-3);
+    border: 1px solid var(--materials-ui-accent);
+    border-radius: var(--radius-xs);
+    color: var(--materials-ui-accent);
+    background: transparent;
+    white-space: nowrap;
+}
+
+.materials-ui-edge-empty {
+    margin: 0;
+    color: var(--color-text-faint);
+    font-size: var(--font-size-caption);
+}
+
+.materials-ui-relation-inspector {
+    display: grid;
+    gap: var(--space-2);
+    padding: var(--space-3);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface-raised);
+}
+
+.materials-ui-relation-actions {
+    display: flex;
+    gap: var(--space-1);
+}
+
 @media (max-width: 1120px) {
     .materials-ui-body {
+        grid-template-columns: 160px minmax(0, 1fr);
+    }
+
+    .materials-ui-body[data-view="relations"] {
         grid-template-columns: 160px minmax(0, 1fr);
     }
 
@@ -1018,6 +1254,25 @@ textarea.materials-ui-field-control {
 
     .materials-ui-body {
         grid-template-columns: 1fr;
+    }
+
+    .materials-ui-body[data-view="relations"] {
+        grid-template-columns: 1fr;
+    }
+
+    .materials-ui-graph-header {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+    .materials-ui-graph-canvas,
+    .materials-ui-graph-svg {
+        min-height: 420px;
+        height: 420px;
+    }
+
+    .materials-ui-graph-svg {
+        min-width: 0;
     }
 
     .materials-ui-categories {

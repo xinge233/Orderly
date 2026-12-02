@@ -31,6 +31,7 @@ import com.orderly.host.plan.PlanView;
 import com.orderly.host.reminder.ReminderScheduler;
 import com.orderly.host.runtime.FileBrowserLocationService;
 import com.orderly.host.runtime.LocalVolumeService;
+import com.orderly.host.runtime.ModuleRelationAnalysisService;
 import com.orderly.host.runtime.ModuleSummaryService;
 import com.orderly.host.runtime.WorkspaceRuntime;
 import com.orderly.kernel.AuthorizedFileRoot;
@@ -97,6 +98,7 @@ public class OrderlyController {
     private final ModuleDataService moduleData;
     private final ModuleUploadService moduleUploads;
     private final ModuleSummaryService moduleSummary;
+    private final ModuleRelationAnalysisService moduleRelations;
     private final LocalVolumeService localVolumes;
     private final FileBrowserLocationService fileBrowserLocation;
     private final SystemFeatureService features;
@@ -125,6 +127,7 @@ public class OrderlyController {
             ModuleDataService moduleData,
             ModuleUploadService moduleUploads,
             ModuleSummaryService moduleSummary,
+            ModuleRelationAnalysisService moduleRelations,
             LocalVolumeService localVolumes,
             FileBrowserLocationService fileBrowserLocation,
             SystemFeatureService features,
@@ -152,6 +155,7 @@ public class OrderlyController {
         this.moduleData = moduleData;
         this.moduleUploads = moduleUploads;
         this.moduleSummary = moduleSummary;
+        this.moduleRelations = moduleRelations;
         this.localVolumes = localVolumes;
         this.fileBrowserLocation = fileBrowserLocation;
         this.features = features;
@@ -422,6 +426,28 @@ public class OrderlyController {
                 request.storagePath(),
                 request.forceRegenerate()
         );
+    }
+
+    /**
+     * 为当前分类内的模块资料生成临时 AI 关系候选。
+     *
+     * <p>该入口要求用户明确确认，只接受模块相对资源路径。宿主逐份生成本地抽取后的
+     * 受控摘要，再由模型返回候选关系；结果不写入模块集合、审计或执行记录。</p>
+     */
+    @PostMapping("/modules/{moduleId}/relations/analyze")
+    public ModuleRelationAnalysisService.AnalysisResponse analyzeModuleRelations(
+            @PathVariable String moduleId,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action,
+            @RequestBody ModuleRelationAnalysisService.AnalysisRequest request
+    ) {
+        if (!"analyze-module-relations".equals(action)) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_RELATION_ANALYSIS_REQUEST",
+                    "资料关系分析请求缺少有效的 X-Orderly-Action 请求头"
+            );
+        }
+        return moduleRelations.analyze(moduleId, request);
     }
 
     /** 列出宿主内部的显式文件根授权，不返回绝对路径。 */

@@ -26,6 +26,15 @@ const SUMMARY_FORMATS = new Set([
     "png", "jpg", "jpeg", "webp"
 ]);
 const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
+const MAX_RELATION_NODES = 80;
+const RELATION_TYPES = Object.freeze([
+    { value: "related", label: "相关资料", directed: false },
+    { value: "same_topic", label: "同一主题", directed: false },
+    { value: "references", label: "引用", directed: true },
+    { value: "depends_on", label: "依赖", directed: true },
+    { value: "supports", label: "支撑", directed: true },
+    { value: "derived_from", label: "衍生", directed: true }
+]);
 
 /**
  * 判断拖拽数据是否来自本地文件。
@@ -189,6 +198,121 @@ export function materialFormatGroup(value) {
 }
 
 /**
+ * 为无方向关系生成稳定键，有方向关系保留源到目标顺序。
+ *
+ * @param {string} sourceId 源资料 ID
+ * @param {string} targetId 目标资料 ID
+ * @param {string} relationType 关系类型
+ * @returns {string} 去重键
+ */
+export function materialRelationKey(sourceId, targetId, relationType) {
+    const type = String(relationType ?? "");
+    const definition = RELATION_TYPES.find((item) => item.value === type);
+    const source = String(sourceId ?? "");
+    const target = String(targetId ?? "");
+    if (!definition?.directed && source.localeCompare(target) > 0) {
+        return `${type}\u0000${target}\u0000${source}`;
+    }
+    return `${type}\u0000${source}\u0000${target}`;
+}
+
+/**
+ * 根据分类和标签生成不需要 AI 的本地关系边。
+ *
+ * 同分类资料按名称顺序相邻连接，避免形成完全图；共享标签只连接前两对，
+ * 保证大资料库下仍保持可读性。
+ *
+ * @param {Array<object>} items 当前图中的资料
+ * @param {number} [maxEdges] 最大规则边数量
+ * @returns {Array<object>} 本地规则边
+ */
+export function materialLocalRelations(items, maxEdges = 96) {
+    const visible = (Array.isArray(items) ? items : [])
+        .filter((item) => item && String(item.id ?? ""))
+        .slice(0, MAX_RELATION_NODES);
+    const edges = [];
+    const seen = new Set();
+    function add(source, target, relationType, label, reason) {
+        if (edges.length >= maxEdges || source === target) {
+            return;
+        }
+        const key = materialRelationKey(source, target, relationType);
+        if (seen.has(key)) {
+            return;
+        }
+        seen.add(key);
+        edges.push({
+            id: `local-${edges.length + 1}`,
+            sourceItemId: source,
+            targetItemId: target,
+            relationType,
+            directed: false,
+            label,
+            reason,
+            source: "local",
+            confidence: 1
+        });
+    }
+
+    const categories = new Map();
+    visible.forEach((item) => {
+        const category = String(item.category ?? "").trim();
+        if (!category) {
+            return;
+        }
+        if (!categories.has(category)) {
+            categories.set(category, []);
+        }
+        categories.get(category).push(item);
+    });
+    for (const categoryItems of categories.values()) {
+        categoryItems.sort((left, right) =>
+            String(left.title ?? left.fileName ?? left.id)
+                .localeCompare(String(right.title ?? right.fileName ?? right.id), "zh-CN")
+        );
+        for (let index = 1; index < categoryItems.length; index += 1) {
+            add(
+                categoryItems[index - 1].id,
+                categoryItems[index].id,
+                "related",
+                "同分类",
+                "这些资料属于同一分类。"
+            );
+        }
+    }
+
+    const tags = new Map();
+    visible.forEach((item) => {
+        const values = Array.isArray(item.tags) ? item.tags : [];
+        values.forEach((tagValue) => {
+            const tag = String(tagValue ?? "").trim();
+            if (!tag) {
+                return;
+            }
+            if (!tags.has(tag)) {
+                tags.set(tag, []);
+            }
+            tags.get(tag).push(item);
+        });
+    });
+    for (const [tag, tagged] of tags) {
+        if (tagged.length < 2) {
+            continue;
+        }
+        for (let index = 1; index < Math.min(tagged.length, 3); index += 1) {
+            add(
+                tagged[0].id,
+                tagged[index].id,
+                "same_topic",
+                `标签：${tag}`,
+                `这些资料共享标签“${tag}”。`
+            );
+        }
+    }
+    return edges;
+}
+
+/**
  * 计算自动摘要仍需处理的资料。
  *
  * @param {Array<object>} items 资料库中的有效资料
@@ -266,6 +390,7 @@ export default async function mount(root, context) {
     const state = {
         activeItems: [],
         trashItems: [],
+        relations: [],
         view: "active",
         category: "ALL",
         format: "ALL",
@@ -276,6 +401,9 @@ export default async function mount(root, context) {
         selectedIds: new Set(),
         autoSummarizeAll: settings.autoSummarizeAll === true,
         summaries: MATERIAL_SUMMARY_CACHE,
+        aiRelations: new Map(),
+        aiRelationRuns: new Map(),
+        connectionSourceId: "",
         loading: true,
         error: ""
     };
@@ -349,9 +477,11 @@ export default async function mount(root, context) {
     const viewSwitch = make("div", "materials-ui-view-switch");
     const activeTab = make("button", "materials-ui-tab", "资料库");
     const trashTab = make("button", "materials-ui-tab", "回收站");
+    const relationTab = make("button", "materials-ui-tab", "关系图");
     activeTab.type = "button";
     trashTab.type = "button";
-    viewSwitch.append(activeTab, trashTab);
+    relationTab.type = "button";
+    viewSwitch.append(activeTab, trashTab, relationTab);
     controls.append(searchField, formatSelect, sortSelect, autoSummaryLabel, viewSwitch);
 
     const body = make("div", "materials-ui-body");
@@ -386,8 +516,37 @@ export default async function mount(root, context) {
     listHeader.append(listHeaderCopy, batchToggle);
     listPanel.append(listHeader, list, batchBar);
 
+    const graphPanel = make("section", "materials-ui-graph-panel");
+    const graphHeader = make("header", "materials-ui-graph-header");
+    const graphHeading = make("div", "materials-ui-graph-heading");
+    const graphTitle = make("h2", "materials-ui-list-title", "资料关系图");
+    const graphCount = make("span", "materials-ui-count");
+    graphHeading.append(graphTitle, graphCount);
+    const graphActions = make("div", "materials-ui-graph-actions");
+    const analyzeButton = iconTextButton(
+        context,
+        "spark",
+        "AI 分析当前分类",
+        "materials-ui-secondary materials-ui-analyze"
+    );
+    const clearAnalysisButton = iconButton(context, "close", "清除 AI 分析结果");
+    graphActions.append(analyzeButton, clearAnalysisButton);
+    graphHeader.append(graphHeading, graphActions);
+    const graphNotice = make("p", "materials-ui-graph-notice");
+    const graphCanvas = make("div", "materials-ui-graph-canvas");
+    const graphSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    graphSvg.classList.add("materials-ui-graph-svg");
+    graphSvg.setAttribute("viewBox", "0 0 1000 620");
+    graphSvg.setAttribute("role", "img");
+    graphSvg.setAttribute("aria-label", "资料关系图");
+    const graphEmpty = make("p", "materials-ui-state", "当前分类没有可展示的资料。");
+    graphCanvas.append(graphSvg, graphEmpty);
+    const edgeList = make("div", "materials-ui-edge-list");
+    edgeList.setAttribute("aria-label", "资料关系列表");
+    graphPanel.append(graphHeader, graphNotice, graphCanvas, edgeList);
+
     const detailPanel = make("aside", "materials-ui-detail");
-    body.append(categoryRail, listPanel, detailPanel);
+    body.append(categoryRail, listPanel, graphPanel, detailPanel);
 
     const moreMenu = make("div", "materials-ui-row-menu");
     moreMenu.hidden = true;
@@ -410,7 +569,13 @@ export default async function mount(root, context) {
     const importDialog = createImportDialog();
     const editDialog = createEditDialog();
     const confirmDialog = createConfirmDialog();
-    workspace.append(importDialog.dialog, editDialog.dialog, confirmDialog.dialog);
+    const relationDialog = createRelationDialog();
+    workspace.append(
+        importDialog.dialog,
+        editDialog.dialog,
+        confirmDialog.dialog,
+        relationDialog.dialog
+    );
     root.replaceChildren(workspace);
 
     importButton.addEventListener("click", importDialog.open);
@@ -449,6 +614,9 @@ export default async function mount(root, context) {
     window.addEventListener("resize", closeMoreMenu);
     activeTab.addEventListener("click", () => selectView("active"));
     trashTab.addEventListener("click", () => selectView("trash"));
+    relationTab.addEventListener("click", () => selectView("relations"));
+    analyzeButton.addEventListener("click", () => void analyzeCategoryRelations());
+    clearAnalysisButton.addEventListener("click", clearAiRelations);
 
     renderView();
 
@@ -519,15 +687,17 @@ export default async function mount(root, context) {
 
     async function loadData() {
         try {
-            const [active, trash] = await Promise.all([
+            const [active, trash, relations] = await Promise.all([
                 context.query("materials.list"),
-                context.query("materials.trash.list")
+                context.query("materials.trash.list"),
+                context.query("materials.relations")
             ]);
             if (!workspace.isConnected) {
                 return;
             }
             state.activeItems = Array.isArray(active?.items) ? active.items : [];
             state.trashItems = Array.isArray(trash?.items) ? trash.items : [];
+            state.relations = Array.isArray(relations?.items) ? relations.items : [];
             state.loading = false;
             state.error = "";
             ensureSelection();
@@ -549,6 +719,10 @@ export default async function mount(root, context) {
         state.view = view;
         state.category = "ALL";
         state.selectedId = "";
+        state.connectionSourceId = "";
+        if (view === "relations") {
+            resetBatchSelection();
+        }
         ensureSelection();
         renderView();
     }
@@ -561,7 +735,7 @@ export default async function mount(root, context) {
     }
 
     function sortedFilteredItems() {
-        const source = state.view === "active" ? state.activeItems : state.trashItems;
+        const source = state.view === "trash" ? state.trashItems : state.activeItems;
         const visible = source.filter((item) => materialMatches(item, {
             keyword: state.keyword,
             category: state.category,
@@ -586,17 +760,49 @@ export default async function mount(root, context) {
         if (state.view !== "active") {
             resetBatchSelection();
         }
-        summary.textContent = `${state.activeItems.length} 份资料 · ${state.trashItems.length} 份在回收站`;
+        summary.textContent = `${state.activeItems.length} 份资料 · ${state.relations.length} 条关系 · ${state.trashItems.length} 份在回收站`;
         autoSummaryInput.checked = state.autoSummarizeAll;
         activeTab.textContent = `资料库 ${state.activeItems.length}`;
         trashTab.textContent = `回收站 ${state.trashItems.length}`;
+        relationTab.textContent = `关系图 ${state.relations.length}`;
         activeTab.setAttribute("aria-pressed", String(state.view === "active"));
         trashTab.setAttribute("aria-pressed", String(state.view === "trash"));
-        importButton.hidden = state.view === "trash";
+        relationTab.setAttribute("aria-pressed", String(state.view === "relations"));
+        importButton.hidden = state.view !== "active";
         renderFormatOptions();
         renderCategories();
 
         const visible = sortedFilteredItems();
+        if (state.view === "relations" && !visible.some((item) => item.id === state.selectedId)) {
+            state.selectedId = visible[0]?.id || "";
+            state.connectionSourceId = "";
+        }
+        body.dataset.view = state.view;
+        listPanel.hidden = state.view === "relations";
+        graphPanel.hidden = state.view !== "relations";
+
+        if (state.view === "relations") {
+            graphCount.textContent = `${visible.length} 个节点 · ${state.relations.length} 条已保存关系`;
+            const aiRun = aiRelationRun();
+            analyzeButton.disabled = visible.length < 2 || aiRun.status === "loading";
+            analyzeButton.querySelector("span:last-child").textContent =
+                aiRun.status === "loading" ? "AI 分析中" : "AI 分析当前分类";
+            clearAnalysisButton.disabled = state.aiRelations.size === 0;
+            if (aiRun.error) {
+                graphNotice.dataset.state = "error";
+                graphNotice.textContent = aiRun.error;
+            } else if (state.connectionSourceId) {
+                graphNotice.dataset.state = "connecting";
+                graphNotice.textContent = "已选择起点，请点击另一份资料完成连线。";
+            } else {
+                graphNotice.dataset.state = "idle";
+                graphNotice.textContent = "实线为已保存关系，虚线为本次会话的 AI 推测，浅线为分类或标签规则。";
+            }
+            renderGraph(visible);
+            renderDetail(visible.find((item) => item.id === state.selectedId) || null);
+            return;
+        }
+
         const visibleIds = new Set(visible.map((item) => item.id));
         state.selectedIds = new Set(
             [...state.selectedIds].filter((id) => visibleIds.has(id))
@@ -632,8 +838,298 @@ export default async function mount(root, context) {
         renderDetail(visible.find((item) => item.id === state.selectedId) || null);
     }
 
+    function graphCategoryKey() {
+        return state.category || "ALL";
+    }
+
+    function aiRelationRun(categoryKey = graphCategoryKey()) {
+        return state.aiRelationRuns.get(categoryKey) || { status: "idle", error: "" };
+    }
+
+    function activeSavedRelations(nodes) {
+        const ids = new Set(nodes.map((item) => item.id));
+        return state.relations.filter((relation) =>
+            relation
+            && relation.status === "ACTIVE"
+            && ids.has(relation.sourceItemId)
+            && ids.has(relation.targetItemId)
+        );
+    }
+
+    function activeAiRelations(nodes) {
+        const ids = new Set(nodes.map((item) => item.id));
+        const stored = state.aiRelations.get(graphCategoryKey()) || [];
+        return stored.filter((relation) =>
+            relation
+            && ids.has(relation.sourceItemId)
+            && ids.has(relation.targetItemId)
+        );
+    }
+
+    function graphEdges(nodes) {
+        const local = materialLocalRelations(nodes).map((edge) => ({
+            ...edge,
+            source: "local"
+        }));
+        const saved = activeSavedRelations(nodes).map((edge) => ({
+            ...edge,
+            reason: edge.note || "",
+            confidence: 1,
+            source: "saved"
+        }));
+        const ai = activeAiRelations(nodes).map((edge) => ({
+            ...edge,
+            source: "ai"
+        }));
+        return [...local, ...saved, ...ai];
+    }
+
+    function renderGraph(nodes) {
+        const width = 1000;
+        const height = 620;
+        const centerX = width / 2;
+        const centerY = height / 2;
+        const radius = nodes.length <= 12 ? 210 : 245;
+        const positions = new Map();
+        nodes.forEach((item, index) => {
+            const angle = nodes.length === 1
+                ? -Math.PI / 2
+                : (Math.PI * 2 * index) / nodes.length - Math.PI / 2;
+            const ring = nodes.length > 36 && index % 2 === 1 ? 0.72 : 1;
+            positions.set(item.id, {
+                x: centerX + Math.cos(angle) * radius * ring,
+                y: centerY + Math.sin(angle) * radius * ring
+            });
+        });
+        const edges = graphEdges(nodes);
+        const titleLookup = new Map(nodes.map((item) => [
+            item.id,
+            String(item.title || item.fileName || item.id)
+        ]));
+        const namespace = "http://www.w3.org/2000/svg";
+        const definitions = document.createElementNS(namespace, "defs");
+        const marker = document.createElementNS(namespace, "marker");
+        marker.setAttribute("id", "materials-ui-graph-arrow");
+        marker.setAttribute("viewBox", "0 0 10 10");
+        marker.setAttribute("refX", "8");
+        marker.setAttribute("refY", "5");
+        marker.setAttribute("markerWidth", "7");
+        marker.setAttribute("markerHeight", "7");
+        marker.setAttribute("orient", "auto-start-reverse");
+        const markerPath = document.createElementNS(namespace, "path");
+        markerPath.setAttribute("d", "M 0 0 L 10 5 L 0 10 z");
+        markerPath.classList.add("materials-ui-graph-arrow-path");
+        marker.append(markerPath);
+        definitions.append(marker);
+        graphSvg.replaceChildren(definitions);
+        graphSvg.setAttribute(
+            "aria-label",
+            `资料关系图，${nodes.length} 个节点，${edges.length} 条关系`
+        );
+        graphEmpty.hidden = nodes.length > 0;
+
+        edges.forEach((edge) => {
+            const sourcePosition = positions.get(edge.sourceItemId);
+            const targetPosition = positions.get(edge.targetItemId);
+            if (!sourcePosition || !targetPosition) {
+                return;
+            }
+            const line = document.createElementNS(namespace, "line");
+            line.setAttribute("x1", String(sourcePosition.x));
+            line.setAttribute("y1", String(sourcePosition.y));
+            line.setAttribute("x2", String(targetPosition.x));
+            line.setAttribute("y2", String(targetPosition.y));
+            line.classList.add("materials-ui-graph-edge", `is-${edge.source}`);
+            if (edge.directed) {
+                line.setAttribute("marker-end", "url(#materials-ui-graph-arrow)");
+            }
+            const titleNode = document.createElementNS(namespace, "title");
+            titleNode.textContent = [
+                edge.label || edge.relationType,
+                titleLookup.get(edge.sourceItemId),
+                titleLookup.get(edge.targetItemId),
+                edge.reason
+            ].filter(Boolean).join(" · ");
+            line.append(titleNode);
+            graphSvg.append(line);
+            if (edge.source !== "local" && edge.label) {
+                const label = document.createElementNS(namespace, "text");
+                label.setAttribute(
+                    "x",
+                    String((sourcePosition.x + targetPosition.x) / 2)
+                );
+                label.setAttribute(
+                    "y",
+                    String((sourcePosition.y + targetPosition.y) / 2 - 6)
+                );
+                label.classList.add("materials-ui-graph-edge-label", `is-${edge.source}`);
+                label.textContent = edge.label;
+                graphSvg.append(label);
+            }
+        });
+
+        nodes.forEach((item) => {
+            const position = positions.get(item.id);
+            const group = document.createElementNS(namespace, "g");
+            group.classList.add("materials-ui-graph-node");
+            group.dataset.nodeId = item.id;
+            group.dataset.selected = String(item.id === state.selectedId);
+            group.dataset.connecting = String(item.id === state.connectionSourceId);
+            group.setAttribute("tabindex", "0");
+            group.setAttribute("role", "button");
+            group.setAttribute(
+                "aria-label",
+                `${item.title || item.fileName || item.id}${item.id === state.connectionSourceId ? "，关系起点" : ""}`
+            );
+            group.setAttribute("transform", `translate(${position.x} ${position.y})`);
+            const circle = document.createElementNS(namespace, "circle");
+            circle.setAttribute("r", "45");
+            circle.classList.add("materials-ui-graph-node-circle");
+            const format = document.createElementNS(namespace, "text");
+            format.setAttribute("y", "-4");
+            format.classList.add("materials-ui-graph-node-format");
+            format.textContent = String(item.format || "FILE").toUpperCase();
+            const label = document.createElementNS(namespace, "text");
+            label.setAttribute("y", "16");
+            label.classList.add("materials-ui-graph-node-label");
+            const title = String(item.title || item.fileName || "未命名资料");
+            label.textContent = title.length > 12 ? `${title.slice(0, 12)}…` : title;
+            group.append(circle, format, label);
+            const activate = () => {
+                if (state.connectionSourceId
+                        && state.connectionSourceId !== item.id) {
+                    relationDialog.openCreate(
+                        state.connectionSourceId,
+                        item.id,
+                        nodes
+                    );
+                    return;
+                }
+                state.selectedId = item.id;
+                state.connectionSourceId = "";
+                renderView();
+            };
+            group.addEventListener("click", activate);
+            group.addEventListener("keydown", (event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    activate();
+                }
+            });
+            graphSvg.append(group);
+        });
+        renderEdgeList(edges, titleLookup, nodes);
+    }
+
+    function renderEdgeList(edges, titleLookup, nodes) {
+        if (!edges.length) {
+            edgeList.replaceChildren(make(
+                "p",
+                "materials-ui-edge-empty",
+                "当前分类暂无关系。点击“开始连线”或使用 AI 分析添加关系。"
+            ));
+            return;
+        }
+        const rows = edges.slice(0, 60).map((edge) => {
+            const row = make("div", "materials-ui-edge-row");
+            row.dataset.source = edge.source;
+            const copy = make("div", "materials-ui-edge-copy");
+            const sourceTitle = titleLookup.get(edge.sourceItemId) || edge.sourceItemId;
+            const targetTitle = titleLookup.get(edge.targetItemId) || edge.targetItemId;
+            copy.append(
+                make("strong", "", edge.label || edge.relationType),
+                make("span", "", `${sourceTitle} ${edge.directed ? "→" : "↔"} ${targetTitle}`),
+                edge.reason ? make("small", "", edge.reason) : make("span")
+            );
+            row.append(copy);
+            if (edge.source === "ai") {
+                const save = make("button", "materials-ui-edge-save", "保存");
+                save.type = "button";
+                save.addEventListener("click", () => {
+                    const sourceItem = nodes.find((item) => item.id === edge.sourceItemId);
+                    const targetItem = nodes.find((item) => item.id === edge.targetItemId);
+                    if (sourceItem && targetItem) {
+                        relationDialog.openCreate(
+                            sourceItem.id,
+                            targetItem.id,
+                            nodes,
+                            {
+                                relationType: edge.relationType,
+                                note: edge.reason
+                            }
+                        );
+                    }
+                });
+                row.append(save);
+            }
+            return row;
+        });
+        if (edges.length > rows.length) {
+            rows.push(make(
+                "p",
+                "materials-ui-edge-empty",
+                `仅显示前 ${rows.length} 条关系，可缩小分类范围查看。`
+            ));
+        }
+        edgeList.replaceChildren(...rows);
+    }
+
+    async function analyzeCategoryRelations() {
+        const categoryKey = graphCategoryKey();
+        const analysisCategory = state.category === "ALL" ? null : state.category;
+        const nodes = sortedFilteredItems().slice(0, MAX_RELATION_NODES);
+        if (nodes.length < 2) {
+            context.toast?.("当前分类至少需要两份资料", "error");
+            return;
+        }
+        const scope = categoryKey === "ALL" ? "全部资料" : `“${analysisCategory}”分类`;
+        const confirmed = await confirmDialog.ask(
+            "AI 分析资料关系",
+            `确认分析${scope}中的 ${nodes.length} 份资料？分析会使用标题、分类、标签和受控摘要，不发送原始文件或绝对路径；结果仅在本次会话显示。`,
+            "开始分析"
+        );
+        if (!confirmed) {
+            return;
+        }
+        state.aiRelationRuns.set(categoryKey, { status: "loading", error: "" });
+        renderView();
+        try {
+            const result = await context.analyzeModuleRelations({
+                category: analysisCategory,
+                confirmed: true,
+                itemIds: nodes.map((item) => item.id)
+            });
+            const edges = Array.isArray(result?.edges) ? result.edges : [];
+            state.aiRelations.set(categoryKey, edges);
+            const skipped = Array.isArray(result?.skipped) ? result.skipped.length : 0;
+            state.aiRelationRuns.set(categoryKey, {
+                status: "ready",
+                error: edges.length
+                    ? `AI 返回 ${edges.length} 条候选关系${skipped ? `，跳过 ${skipped} 份资料` : ""}。`
+                    : `AI 未找到可靠关系${skipped ? `，跳过 ${skipped} 份资料` : ""}。`
+            });
+            context.toast?.("AI 关系分析完成", "success");
+        } catch (error) {
+            state.aiRelationRuns.set(categoryKey, {
+                status: "error",
+                error: error?.message || "AI 关系分析失败"
+            });
+            showError(error);
+        } finally {
+            if (workspace.isConnected) {
+                renderView();
+            }
+        }
+    }
+
+    function clearAiRelations() {
+        state.aiRelations.clear();
+        state.aiRelationRuns.clear();
+        renderView();
+    }
+
     function renderFormatOptions() {
-        const source = state.view === "active" ? state.activeItems : state.trashItems;
+        const source = state.view === "trash" ? state.trashItems : state.activeItems;
         const formats = [...new Set(source.map((item) => String(item.format ?? "").toUpperCase()))]
             .filter(Boolean)
             .sort();
@@ -655,7 +1151,7 @@ export default async function mount(root, context) {
     }
 
     function renderCategories() {
-        const source = state.view === "active" ? state.activeItems : state.trashItems;
+        const source = state.view === "trash" ? state.trashItems : state.activeItems;
         const counts = new Map();
         source.forEach((item) => {
             const category = String(item.category ?? "").trim();
@@ -687,6 +1183,7 @@ export default async function mount(root, context) {
         button.addEventListener("click", () => {
             state.category = value;
             state.selectedId = "";
+            state.connectionSourceId = "";
             resetBatchSelection();
             closeMoreMenu();
             ensureSelection();
@@ -941,7 +1438,7 @@ export default async function mount(root, context) {
         const thumbnail = make("span", "materials-ui-thumbnail");
         thumbnail.dataset.format = materialFormatGroup(format);
         thumbnail.setAttribute("aria-hidden", "true");
-        const url = state.view === "active"
+        const url = state.view !== "trash"
             ? context.moduleDataUrl?.(item.storagePath)
             : "";
         if (url && IMAGE_FORMATS.has(format)) {
@@ -1006,7 +1503,23 @@ export default async function mount(root, context) {
         const headerNode = make("header", "materials-ui-detail-header");
         const formatChip = make("span", "materials-ui-format", item.format || "FILE");
         const actions = make("div", "materials-ui-detail-actions");
-        if (state.view === "active") {
+        if (state.view === "relations") {
+            const connect = iconTextButton(
+                context,
+                "route",
+                state.connectionSourceId === item.id ? "选择另一节点" : "开始连线",
+                "materials-ui-secondary"
+            );
+            connect.disabled = state.activeItems.length < 2;
+            connect.addEventListener("click", () => {
+                state.connectionSourceId = state.connectionSourceId === item.id
+                    ? ""
+                    : item.id;
+                state.selectedId = item.id;
+                renderView();
+            });
+            actions.append(connect);
+        } else if (state.view === "active") {
             const supported = materialSummarySupported(item.format);
             const summaryState = state.summaries.get(item.id);
             const summaryLoading = summaryState?.status === "loading";
@@ -1073,8 +1586,101 @@ export default async function mount(root, context) {
             metadata,
             description,
             renderDetailSummary(item),
+            state.view === "relations"
+                ? renderRelationInspector(item)
+                : make("span"),
             renderPreview(item)
         );
+    }
+
+    function renderRelationInspector(item) {
+        const panel = make("section", "materials-ui-relation-inspector");
+        const heading = make("h3", "materials-ui-detail-summary-title");
+        heading.append(iconNode(context, "route", 16), make("span", "", "资料关系"));
+        const nodes = sortedFilteredItems();
+        const nodeIds = new Set(nodes.map((entry) => entry.id));
+        const titleById = new Map(nodes.map((entry) => [
+            entry.id,
+            entry.title || entry.fileName || entry.id
+        ]));
+        const saved = state.relations.filter((relation) =>
+            relation?.status === "ACTIVE"
+            && nodeIds.has(relation.sourceItemId)
+            && nodeIds.has(relation.targetItemId)
+            && (relation.sourceItemId === item.id || relation.targetItemId === item.id)
+        );
+        const ai = activeAiRelations(nodes).filter((relation) =>
+            relation.sourceItemId === item.id || relation.targetItemId === item.id
+        );
+        const rows = [];
+        saved.forEach((relation) => {
+            const peerId = relation.sourceItemId === item.id
+                ? relation.targetItemId
+                : relation.sourceItemId;
+            const row = make("div", "materials-ui-relation-row");
+            const copy = make("div", "materials-ui-relation-copy");
+            copy.append(
+                make("strong", "", relation.label || relation.relationType),
+                make("span", "", titleById.get(peerId) || peerId),
+                relation.note ? make("small", "", relation.note) : make("span")
+            );
+            const actions = make("div", "materials-ui-relation-actions");
+            const edit = iconButton(context, "file", "编辑关系");
+            edit.addEventListener("click", () => relationDialog.openEdit(relation, nodes));
+            const remove = iconButton(context, "trash", "删除关系");
+            remove.addEventListener("click", () => void archiveRelation(relation));
+            actions.append(edit, remove);
+            row.append(copy, actions);
+            rows.push(row);
+        });
+        ai.forEach((relation) => {
+            const peerId = relation.sourceItemId === item.id
+                ? relation.targetItemId
+                : relation.sourceItemId;
+            const row = make("div", "materials-ui-relation-row is-ai");
+            const copy = make("div", "materials-ui-relation-copy");
+            copy.append(
+                make("strong", "", `AI · ${relation.label || relation.relationType}`),
+                make("span", "", titleById.get(peerId) || peerId),
+                make(
+                    "small",
+                    "",
+                    `${Math.round(Number(relation.confidence || 0) * 100)}% · ${relation.reason || "AI 推测"}`
+                )
+            );
+            const save = make("button", "materials-ui-edge-save", "采纳");
+            save.type = "button";
+            save.addEventListener("click", () => {
+                relationDialog.openCreate(
+                    relation.sourceItemId,
+                    relation.targetItemId,
+                    nodes,
+                    {
+                        relationType: relation.relationType,
+                        note: relation.reason || ""
+                    }
+                );
+            });
+            row.append(copy, save);
+            rows.push(row);
+        });
+        if (!rows.length) {
+            rows.push(make("p", "materials-ui-muted", "尚未保存关系。"));
+        }
+        panel.append(heading, ...rows);
+        return panel;
+    }
+
+    async function archiveRelation(relation) {
+        const confirmed = await confirmDialog.ask(
+            "删除资料关系",
+            `确认归档“${relation.label || relation.relationType}”关系？关系记录可恢复，不会删除任何资料文件。`,
+            "归档关系"
+        );
+        if (!confirmed) {
+            return;
+        }
+        await runAction("materials.relation.archive", { id: relation.id }, "资料关系已归档");
     }
 
     function renderDetailSummary(item) {
@@ -1117,7 +1723,7 @@ export default async function mount(root, context) {
         const preview = make("section", "materials-ui-preview");
         const format = String(item.format ?? "").toLowerCase();
         const url = context.moduleDataUrl?.(item.storagePath);
-        if (state.view === "active" && url && IMAGE_FORMATS.has(format)) {
+        if (state.view !== "trash" && url && IMAGE_FORMATS.has(format)) {
             const image = make("img", "materials-ui-preview-image");
             image.src = url;
             image.alt = item.title || item.fileName || "资料图片";
@@ -1125,7 +1731,7 @@ export default async function mount(root, context) {
             preview.append(image);
             return preview;
         }
-        if (state.view === "active" && url && VIDEO_FORMATS.has(format)) {
+        if (state.view !== "trash" && url && VIDEO_FORMATS.has(format)) {
             const video = make("video", "materials-ui-preview-video");
             video.src = url;
             video.controls = true;
@@ -1133,7 +1739,7 @@ export default async function mount(root, context) {
             preview.append(video);
             return preview;
         }
-        if (state.view === "active" && url && format === "pdf") {
+        if (state.view !== "trash" && url && format === "pdf") {
             const frame = make("iframe", "materials-ui-preview-pdf");
             frame.src = url;
             frame.title = `${item.title || "资料"} PDF 预览`;
@@ -1792,6 +2398,131 @@ export default async function mount(root, context) {
                 descriptionInput.value = item.description || "";
                 showDialog(dialog);
                 window.setTimeout(() => titleInput.focus(), 0);
+            }
+        };
+    }
+
+    function createRelationDialog() {
+        const dialog = make("dialog", "materials-ui-dialog materials-ui-relation-dialog");
+        const form = make("form", "materials-ui-dialog-form");
+        const dialogTitle = make("h2", "materials-ui-dialog-title", "新增资料关系");
+        const sourceField = field("起点资料", "select");
+        const targetField = field("目标资料", "select");
+        const typeField = field("关系类型", "select");
+        RELATION_TYPES.forEach((definition) => {
+            const option = make("option", "", definition.label);
+            option.value = definition.value;
+            typeField.control.append(option);
+        });
+        const noteField = field("关系说明", "textarea").control;
+        noteField.maxLength = 400;
+        noteField.placeholder = "可选，说明为何存在关系";
+        const error = make("p", "materials-ui-dialog-error");
+        const footer = make("footer", "materials-ui-dialog-footer");
+        const cancel = make("button", "materials-ui-secondary", "取消");
+        cancel.type = "button";
+        const submit = make("button", "materials-ui-primary", "保存关系");
+        submit.type = "submit";
+        footer.append(cancel, submit);
+        form.append(
+            dialogTitle,
+            sourceField.field,
+            targetField.field,
+            typeField.field,
+            noteField.closest("label"),
+            error,
+            footer
+        );
+        dialog.append(form);
+        let editId = "";
+        cancel.addEventListener("click", closeRelationDialog);
+        dialog.addEventListener("cancel", (event) => {
+            event.preventDefault();
+            closeRelationDialog();
+        });
+        form.addEventListener("submit", async (event) => {
+            event.preventDefault();
+            error.textContent = "";
+            submit.disabled = true;
+            try {
+                if (editId) {
+                    await context.executeAction("materials.relation.update", {
+                        id: editId,
+                        relationType: typeField.control.value,
+                        note: noteField.value.trim()
+                    }, true);
+                    context.toast?.("资料关系已更新", "success");
+                } else {
+                    await context.executeAction("materials.relation.create", {
+                        sourceId: sourceField.control.value,
+                        targetId: targetField.control.value,
+                        relationType: typeField.control.value,
+                        note: noteField.value.trim()
+                    }, true);
+                    context.toast?.("资料关系已保存", "success");
+                }
+                closeRelationDialog();
+                await refreshData();
+            } catch (relationError) {
+                error.textContent = relationError?.message || "资料关系保存失败";
+            } finally {
+                submit.disabled = false;
+            }
+        });
+
+        function closeRelationDialog() {
+            state.connectionSourceId = "";
+            if (dialog.open) {
+                dialog.close();
+            }
+            if (workspace.isConnected) {
+                renderView();
+            }
+        }
+
+        function fillNodes(nodes) {
+            const options = nodes.map((item) => {
+                const option = make(
+                    "option",
+                    "",
+                    item.title || item.fileName || item.id
+                );
+                option.value = item.id;
+                return option;
+            });
+            sourceField.control.replaceChildren(...options.map((option) => option.cloneNode(true)));
+            targetField.control.replaceChildren(...options.map((option) => option.cloneNode(true)));
+        }
+
+        return {
+            dialog,
+            openCreate(sourceId, targetId, nodes, defaults = {}) {
+                editId = "";
+                dialogTitle.textContent = "新增资料关系";
+                submit.textContent = "保存关系";
+                sourceField.control.disabled = false;
+                targetField.control.disabled = false;
+                fillNodes(nodes);
+                sourceField.control.value = sourceId;
+                targetField.control.value = targetId;
+                typeField.control.value = defaults.relationType || "related";
+                noteField.value = defaults.note || "";
+                error.textContent = "";
+                showDialog(dialog);
+            },
+            openEdit(relation, nodes) {
+                editId = relation.id;
+                dialogTitle.textContent = "编辑资料关系";
+                submit.textContent = "保存修改";
+                fillNodes(nodes);
+                sourceField.control.value = relation.sourceItemId;
+                targetField.control.value = relation.targetItemId;
+                sourceField.control.disabled = true;
+                targetField.control.disabled = true;
+                typeField.control.value = relation.relationType || "related";
+                noteField.value = relation.note || "";
+                error.textContent = "";
+                showDialog(dialog);
             }
         };
     }

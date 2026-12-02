@@ -870,6 +870,21 @@ class OrderlyIntegrationTest {
     }
 
     @Test
+    void moduleRelationAnalysisRequiresExplicitLocalActionHeader() throws Exception {
+        mockMvc.perform(post("/api/modules/module_materials/relations/analyze")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "category":"课程",
+                                  "confirmed":true,
+                                  "itemIds":["a","b"]
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_RELATION_ANALYSIS_REQUEST"));
+    }
+
+    @Test
     void executesAiActionsWithStructuredReferenceAndRollsBackRecord() throws Exception {
         int before = runtime.readItems("module_calendar_todos").size();
         MvcResult result = mockMvc.perform(post("/api/ai/actions/execute")

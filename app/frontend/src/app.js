@@ -2934,6 +2934,8 @@ async function mountModule(module, isCurrent = () => true) {
             },
             summarizeModuleData: (storagePath, options) =>
                 api.summarizeModuleData(module.moduleId, storagePath, options),
+            analyzeModuleRelations: (requestValue, options) =>
+                api.analyzeModuleRelations(module.moduleId, requestValue, options),
             moduleDataUrl: (relativePath) => api.moduleDataUrl(module.moduleId, relativePath),
             stageModuleUpload: (requestValue, file, options = {}) =>
                 api.stageModuleUpload(module.moduleId, requestValue, file, options),

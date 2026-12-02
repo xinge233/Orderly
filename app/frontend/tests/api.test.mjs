@@ -330,6 +330,11 @@ test("API client addresses module data and control actions", async () => {
         "files/material-1/file.md",
         { forceRegenerate: true }
     );
+    await api.analyzeModuleRelations("module_materials", {
+        category: "课程",
+        confirmed: true,
+        itemIds: ["material-1", "material-2"]
+    });
 
     assert.equal(
         requests[0].url,
@@ -353,6 +358,15 @@ test("API client addresses module data and control actions", async () => {
         storagePath: "files/material-1/file.md",
         forceRegenerate: true
     });
+    assert.equal(
+        requests[2].url,
+        "/api/modules/module_materials/relations/analyze"
+    );
+    assert.equal(
+        requests[2].options.headers["X-Orderly-Action"],
+        "analyze-module-relations"
+    );
+    assert.equal(JSON.parse(requests[2].options.body).confirmed, true);
 });
 
 test("API client stages cancellable module uploads and cleans them up", async () => {

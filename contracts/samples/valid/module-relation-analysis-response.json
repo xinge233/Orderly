@@ -1,0 +1,16 @@
+{
+  "edges": [
+    {
+      "id": "ai-1",
+      "sourceItemId": "material-a",
+      "targetItemId": "material-b",
+      "relationType": "same_topic",
+      "directed": false,
+      "label": "同一主题",
+      "confidence": 0.87,
+      "reason": "两份资料都围绕系统设计展开。"
+    }
+  ],
+  "skipped": [],
+  "analyzedCount": 2
+}

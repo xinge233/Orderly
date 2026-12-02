@@ -173,6 +173,30 @@ test("module_materials refreshes only on terminal module events", async () => {
     }, moduleId), false);
 });
 
+test("module_materials builds stable local graph edges without duplicates", async () => {
+    const {
+        materialLocalRelations,
+        materialRelationKey
+    } = await import(moduleUrl);
+    const items = [
+        { id: "b", title: "资料 B", category: "课程", tags: ["架构"] },
+        { id: "a", title: "资料 A", category: "课程", tags: ["架构", "设计"] },
+        { id: "c", title: "资料 C", category: "课程", tags: ["设计"] }
+    ];
+    const edges = materialLocalRelations(items, 10);
+
+    assert.equal(materialRelationKey("a", "b", "related"), materialRelationKey("b", "a", "related"));
+    assert.notEqual(materialRelationKey("a", "b", "supports"), materialRelationKey("b", "a", "supports"));
+    assert.ok(edges.some((edge) => edge.relationType === "related"));
+    assert.ok(edges.some((edge) => edge.relationType === "same_topic" && edge.label === "标签：架构"));
+    assert.equal(
+        new Set(edges.map((edge) =>
+            materialRelationKey(edge.sourceItemId, edge.targetItemId, edge.relationType)
+        )).size,
+        edges.length
+    );
+});
+
 test("module_materials exposes guarded import, open, batch trash and cleanup paths", async () => {
     const source = await readFile(moduleUrl, "utf8");
 
@@ -195,6 +219,17 @@ test("module_materials exposes guarded import, open, batch trash and cleanup pat
     assert.match(source, /autoSummarizeAll/);
     assert.match(source, /summaries: MATERIAL_SUMMARY_CACHE/);
     assert.match(source, /context\.summarizeModuleData\(/);
+    assert.match(source, /context\.analyzeModuleRelations\(/);
+    assert.match(source, /materials\.relation\.create/);
+    assert.match(source, /materials\.relation\.update/);
+    assert.match(source, /materials\.relation\.archive/);
+    assert.match(source, /materials-ui-graph-svg/);
+    assert.match(source, /materialLocalRelations/);
+    assert.match(source, /confirmed: true/);
+    assert.match(source, /const categoryKey = graphCategoryKey\(\)/);
+    assert.match(source, /state\.aiRelationRuns\.set\(categoryKey/);
+    assert.match(source, /itemIds: nodes\.map/);
+    assert.match(source, /state\.view === "trash" \? state\.trashItems : state\.activeItems/);
     assert.match(source, /forceRegenerate: manual && current\?\.status === "ready"/);
     assert.match(source, /context\.saveSettings\(/);
     assert.match(source, /new AbortController\(\)/);

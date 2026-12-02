@@ -228,6 +228,69 @@ class MaterialsModuleTest {
     }
 
     @Test
+    void persistsUpdatesArchivesRestoresAndRollsBackMaterialRelations() throws IOException {
+        String sourceId = importTextMaterial("源资料", "同一主题的源资料");
+        String targetId = importTextMaterial("目标资料", "同一主题的目标资料");
+        ModuleInvocation create = invocation("materials.relation.create", Map.of(
+                "sourceId", sourceId,
+                "targetId", targetId,
+                "relationType", "same_topic",
+                "note", "共享主题"
+        ));
+        Map<String, Object> createSnapshot = module.prepareSnapshot(create, runtime);
+        ModuleResult created = module.execute(create, runtime);
+        Map<String, Object> relation = nested(created.output(), "item");
+        String relationId = text(relation.get("id"));
+
+        assertThat(relation)
+                .containsEntry("sourceItemId", sourceId)
+                .containsEntry("targetItemId", targetId)
+                .containsEntry("relationType", "same_topic")
+                .containsEntry("directed", false)
+                .containsEntry("status", "ACTIVE");
+        assertThat(module.query("materials.relations", Map.of(), runtime))
+                .containsEntry("count", 1);
+        assertThatThrownBy(() -> module.execute(create, runtime))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("已经存在");
+
+        ModuleInvocation update = invocation("materials.relation.update", Map.of(
+                "id", relationId,
+                "relationType", "supports",
+                "note", "源资料支撑目标资料"
+        ));
+        Map<String, Object> updateSnapshot = module.prepareSnapshot(update, runtime);
+        ModuleResult updated = module.execute(update, runtime);
+        assertThat(nested(updated.output(), "after"))
+                .containsEntry("relationType", "supports")
+                .containsEntry("directed", true);
+        module.rollback(update, updateSnapshot, updated.output(), runtime);
+        assertThat(runtime.readItems(MaterialsModule.RELATIONS))
+                .singleElement()
+                .satisfies(item -> assertThat(item)
+                        .containsEntry("relationType", "same_topic")
+                        .containsEntry("directed", false));
+
+        ModuleInvocation archive = invocation(
+                "materials.relation.archive",
+                Map.of("id", relationId)
+        );
+        ModuleResult archived = module.execute(archive, runtime);
+        assertThat(nested(archived.output(), "item")).containsEntry("status", "ARCHIVED");
+        assertThat(module.query("materials.relations", Map.of(), runtime))
+                .containsEntry("count", 0);
+
+        ModuleResult restored = module.execute(
+                invocation("materials.relation.restore", Map.of("id", relationId)),
+                runtime
+        );
+        assertThat(nested(restored.output(), "item")).containsEntry("status", "ACTIVE");
+
+        module.rollback(create, createSnapshot, created.output(), runtime);
+        assertThat(runtime.readItems(MaterialsModule.RELATIONS)).isEmpty();
+    }
+
+    @Test
     void rejectsUnsafeUploadPathsFormatsAndMissingActions() throws IOException {
         Path upload = stageUpload("exe", new byte[]{0x4D, 0x5A});
         assertThatThrownBy(() -> module.execute(invocation(
@@ -261,16 +324,20 @@ class MaterialsModuleTest {
     }
 
     private String importTextMaterial() throws IOException {
-        Path upload = stageUpload("txt", "资料正文".getBytes(StandardCharsets.UTF_8));
+        return importTextMaterial("说明资料", "资料正文");
+    }
+
+    private String importTextMaterial(String title, String content) throws IOException {
+        Path upload = stageUpload("txt", content.getBytes(StandardCharsets.UTF_8));
         ModuleResult imported = module.execute(invocation(
                 "materials.import",
                 Map.of(
                         "uploadPath", uploadArgument(upload),
                         "fileName", "说明.txt",
-                        "title", "说明资料",
+                        "title", title,
                         "category", "文档",
                         "tags", "说明",
-                        "description", "测试资料",
+                        "description", content,
                         "contentType", "text/plain"
                 )
         ), runtime);

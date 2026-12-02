@@ -32,7 +32,7 @@
 | `Module/module_system_control/` | 唯一控制模块；模块启停、顺序和设置治理 |
 | `Module/module_system_codegen/` | 受保护模块与动效生成器；UI、模块专属 Python 提案、步骤回滚、镜像预览入口 |
 | `Module/module_fs/` | 显式授权文件根浏览、文本/Office/PDF 读取、默认应用打开、可回滚写入、上传、移动、回收站与资料视图 |
-| `Module/module_materials/` | 本地资料导入、检索、编辑、回收站与恢复 |
+| `Module/module_materials/` | 本地资料导入、检索、编辑、回收站、关系图、关系元数据与恢复 |
 | `Module/module_calendar/` | 日程查询与时间修改 |
 
 模块入口通常从 `pom.xml`、`src/main/java/`、`src/main/resources/orderly-modules/`、`src/main/resources/orderly-ui/` 和模块测试开始定位。模块自有 Java 测试位于 `src/test/java`，模块自有 JavaScript 测试位于 `src/test/js/**/*.test.mjs`，由 Maven 或 `scripts/gate.ps1` 自动发现。
@@ -77,7 +77,7 @@
 | `contracts/ai-query-continuation-request.schema.json` | Query 结果回传 Python 的受控续聊请求 |
 | `contracts/codegen-generate-request.schema.json` | 生成器模块/动效请求、目标与挂点范围 |
 | `contracts/ai-service-decision.schema.json` | Python 到 Java 的受控决策响应 |
-| `contracts/module.schema.json`、`module-ui.schema.json`、`module-catalog.schema.json`、`module-removal.schema.json`、`module-ai-risk-level.schema.json` | 模块 JAR、模块 UI、GitHub 分发、删除生命周期与模块级 Action AI 风险上限契约 |
+| `contracts/module.schema.json`、`module-ui.schema.json`、`module-catalog.schema.json`、`module-removal.schema.json`、`module-ai-risk-level.schema.json`<br>`contracts/module-relation-analysis.schema.json` | 模块 JAR、模块 UI、GitHub 分发、删除生命周期与 Action AI 风险上限契约；资料关系图当前分类 AI 分析的受控请求、候选边与跳过项 |
 | `contracts/theme.schema.json` | 宿主主题加载与主题样例 |
 | `contracts/runtime-release.schema.json`、`full-release.schema.json` | 轻量运行包与 Windows 完整版的清单、工件和启动路径 |
 | `contracts/study-data.schema.json` | 学习数据校验脚本与模块数据 |

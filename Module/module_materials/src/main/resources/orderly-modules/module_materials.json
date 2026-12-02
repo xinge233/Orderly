@@ -134,6 +134,102 @@
       }
     },
     {
+      "id": "materials.relation.create",
+      "title": "新增资料关系",
+      "description": "在资料库中的两份有效资料之间保存一条关系元数据，不修改原文件。",
+      "risk": "WRITE",
+      "confirmationRequired": true,
+      "parameters": [
+        { "name": "sourceId", "type": "string", "required": true, "description": "关系起点资料 ID" },
+        { "name": "targetId", "type": "string", "required": true, "description": "关系终点资料 ID" },
+        { "name": "relationType", "type": "string", "required": true, "description": "related、same_topic、references、depends_on、supports 或 derived_from" },
+        { "name": "note", "type": "string", "required": false, "description": "可选关系说明" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["item"],
+        "properties": {
+          "item": {
+            "type": "object",
+            "required": [
+              "id",
+              "sourceItemId",
+              "targetItemId",
+              "relationType",
+              "directed",
+              "label",
+              "note",
+              "status",
+              "createdAt",
+              "updatedAt"
+            ],
+            "properties": {
+              "id": { "type": "string" },
+              "sourceItemId": { "type": "string" },
+              "targetItemId": { "type": "string" },
+              "relationType": { "type": "string" },
+              "directed": { "type": "boolean" },
+              "label": { "type": "string" },
+              "note": { "type": "string" },
+              "status": { "type": "string" },
+              "createdAt": { "type": "string" },
+              "updatedAt": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "materials.relation.update",
+      "title": "修改资料关系",
+      "description": "修改已有有效资料关系的类型或说明，不改变关系端点。",
+      "risk": "WRITE",
+      "confirmationRequired": true,
+      "parameters": [
+        { "name": "id", "type": "string", "required": true, "description": "关系 ID" },
+        { "name": "relationType", "type": "string", "required": false, "description": "新的关系类型" },
+        { "name": "note", "type": "string", "required": false, "description": "新的关系说明，可留空" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["before", "after"],
+        "properties": {
+          "before": { "type": "object" },
+          "after": { "type": "object" }
+        }
+      }
+    },
+    {
+      "id": "materials.relation.archive",
+      "title": "删除资料关系",
+      "description": "把资料关系标记为归档并从关系图隐藏，记录仍可恢复。",
+      "risk": "DELETE",
+      "confirmationRequired": true,
+      "parameters": [
+        { "name": "id", "type": "string", "required": true, "description": "关系 ID" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["item"],
+        "properties": { "item": { "type": "object" } }
+      }
+    },
+    {
+      "id": "materials.relation.restore",
+      "title": "恢复资料关系",
+      "description": "把已归档的资料关系恢复为有效状态。",
+      "risk": "WRITE",
+      "confirmationRequired": true,
+      "parameters": [
+        { "name": "id", "type": "string", "required": true, "description": "关系 ID" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["item"],
+        "properties": { "item": { "type": "object" } }
+      }
+    },
+    {
       "id": "materials.open",
       "title": "打开资料",
       "description": "使用操作系统默认应用打开资料库中的普通文件。",
@@ -303,6 +399,61 @@
           { "key": "updatedAt", "label": "更新时间", "format": "datetime" }
         ],
         "emptyText": "暂无资料"
+      }
+    },
+    {
+      "id": "materials.relations",
+      "title": "资料关系",
+      "description": "只读读取资料库中已保存的有效关系元数据。",
+      "parameters": [],
+      "outputSchema": {
+        "type": "object",
+        "required": ["items", "count"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "sourceItemId",
+                "targetItemId",
+                "relationType",
+                "directed",
+                "label",
+                "note",
+                "status",
+                "createdAt",
+                "updatedAt"
+              ],
+              "properties": {
+                "id": { "type": "string" },
+                "sourceItemId": { "type": "string" },
+                "targetItemId": { "type": "string" },
+                "relationType": { "type": "string" },
+                "directed": { "type": "boolean" },
+                "label": { "type": "string" },
+                "note": { "type": "string" },
+                "status": { "type": "string" },
+                "createdAt": { "type": "string" },
+                "updatedAt": { "type": "string" }
+              }
+            }
+          },
+          "count": { "type": "integer" }
+        }
+      },
+      "display": {
+        "prompt": "以列表展示资料关系的来源、目标、类型和更新时间。",
+        "fallbackLayout": "table",
+        "rowPath": "items",
+        "fields": [
+          { "key": "sourceItemId", "label": "来源资料", "format": "text" },
+          { "key": "targetItemId", "label": "目标资料", "format": "text" },
+          { "key": "label", "label": "关系", "format": "text" },
+          { "key": "updatedAt", "label": "更新时间", "format": "datetime" }
+        ],
+        "emptyText": "暂无已保存的资料关系"
       }
     },
     {

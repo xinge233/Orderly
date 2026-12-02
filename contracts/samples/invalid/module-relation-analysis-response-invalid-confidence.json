@@ -1,0 +1,16 @@
+{
+  "edges": [
+    {
+      "id": "ai-1",
+      "sourceItemId": "material-a",
+      "targetItemId": "material-b",
+      "relationType": "related",
+      "directed": false,
+      "label": "相关资料",
+      "confidence": 1.8,
+      "reason": "置信度超出允许范围。"
+    }
+  ],
+  "skipped": [],
+  "analyzedCount": 2
+}

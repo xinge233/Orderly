@@ -468,6 +468,27 @@ export class OrderlyApi {
     }
 
     /**
+     * 请求宿主为当前分类中的模块资料生成临时 AI 关系候选。
+     *
+     * 请求只包含模块相对资源路径和当前页面已经可见的元数据；摘要生成、模型调用和
+     * 结构化关系校验由宿主完成。响应不得持久化为资料或模块关系。
+     */
+    analyzeModuleRelations(moduleId, requestValue, options = {}) {
+        return this.request(
+            `/api/modules/${encodeURIComponent(moduleId)}/relations/analyze`,
+            {
+                ...options,
+                method: "POST",
+                headers: {
+                    ...options.headers,
+                    "X-Orderly-Action": "analyze-module-relations"
+                },
+                body: requestValue
+            }
+        );
+    }
+
+    /**
      * 暂存拖拽文件但不执行模块 Action。
      *
      * @param {string} moduleId 模块 ID
