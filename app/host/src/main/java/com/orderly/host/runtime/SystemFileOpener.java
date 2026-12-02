@@ -13,4 +13,9 @@ public interface SystemFileOpener {
 
     /** 使用当前操作系统的默认程序打开文件。 */
     void open(Path file);
+
+    /** 没有默认关联时，请求系统显示打开方式选择器。 */
+    default void openOrChooseApplication(Path file) {
+        open(file);
+    }
 }

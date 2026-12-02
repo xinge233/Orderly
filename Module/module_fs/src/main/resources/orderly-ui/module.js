@@ -1292,7 +1292,7 @@ export default async function mount(root, context) {
                 throw new Error(record?.steps?.find((step) => step.status === "FAILED")?.message ||
                     "默认应用打开失败");
             }
-            notify("已请求默认应用打开只读副本");
+            notify("已请求系统打开只读副本");
         } catch (error) {
             fail(error);
         } finally {

@@ -643,7 +643,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
             if (!copy.toFile().setReadOnly()) {
                 throw new IOException("无法设置临时副本的只读属性");
             }
-            fileOpener.open(copy);
+            fileOpener.openOrChooseApplication(copy);
             opened = true;
         } catch (IOException exception) {
             throw new IllegalStateException("创建只读临时副本失败", exception);
@@ -703,11 +703,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
     public void openFileWithDialog(Path file) {
         validateFileForOpening(file);
         try {
-            new ProcessBuilder(
-                    "rundll32.exe",
-                    "shell32.dll,OpenAs_RunDLL",
-                    file.toAbsolutePath().normalize().toString()
-            ).start();
+            WindowsShellFileOpener.requestApplicationChooser(file.toAbsolutePath().normalize());
         } catch (IOException exception) {
             throw new IllegalStateException("打开应用选择器失败", exception);
         }

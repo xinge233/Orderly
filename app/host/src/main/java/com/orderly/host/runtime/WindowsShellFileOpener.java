@@ -1,7 +1,9 @@
 package com.orderly.host.runtime;
 
+import com.sun.jna.platform.win32.Kernel32;
 import com.sun.jna.platform.win32.Shell32;
-import com.sun.jna.platform.win32.WinDef;
+import com.sun.jna.platform.win32.ShellAPI;
+import com.sun.jna.platform.win32.WinError;
 import com.sun.jna.platform.win32.WinUser;
 import org.springframework.stereotype.Component;
 
@@ -14,57 +16,85 @@ import java.util.Locale;
  * 使用 Windows Shell 打开文件，非 Windows 环境回退到 AWT Desktop。
  *
  * <p>Spring Boot 默认把宿主进程设为 headless，因此 Windows 主路径不能依赖
- * {@link Desktop#isDesktopSupported()}。这里直接调用 ShellExecuteW，让 Windows
+ * {@link Desktop#isDesktopSupported()}。这里调用 ShellExecuteEx，让 Windows
  * 使用用户配置的文件关联；文件路径仍由调用方先行完成授权和边界校验。</p>
  */
 @Component
 public final class WindowsShellFileOpener implements SystemFileOpener {
 
-    private static final long SHELL_EXECUTE_MIN_SUCCESS = 32L;
+    private static final int SEE_MASK_FLAG_NO_UI = 0x00000400;
 
     @FunctionalInterface
     interface ShellExecuteInvoker {
-        long open(String path);
+        int open(String path);
+    }
+
+    @FunctionalInterface
+    interface ApplicationChooser {
+        void show(Path file) throws IOException;
     }
 
     private final ShellExecuteInvoker shellExecute;
+    private final ApplicationChooser applicationChooser;
     private final boolean windows;
 
     public WindowsShellFileOpener() {
-        this(WindowsShellFileOpener::invokeShellExecute, isWindows());
+        this(WindowsShellFileOpener::invokeShellExecute, WindowsShellFileOpener::requestApplicationChooser, isWindows());
     }
 
-    WindowsShellFileOpener(ShellExecuteInvoker shellExecute, boolean windows) {
+    WindowsShellFileOpener(ShellExecuteInvoker shellExecute, ApplicationChooser applicationChooser, boolean windows) {
         this.shellExecute = shellExecute;
+        this.applicationChooser = applicationChooser;
         this.windows = windows;
     }
 
     @Override
     public void open(Path file) {
-        Path normalized = file.toAbsolutePath().normalize();
-        if (windows) {
-            openWithWindowsShell(normalized);
-            return;
-        }
-        openWithDesktop(normalized);
+        open(file, false);
     }
 
-    private void openWithWindowsShell(Path file) {
-        long result;
-        try {
-            result = shellExecute.open(file.toString());
-        } catch (RuntimeException | LinkageError exception) {
-            throw new IllegalStateException("Windows ShellExecute 调用失败", exception);
+    @Override
+    public void openOrChooseApplication(Path file) {
+        open(file, true);
+    }
+
+    private void open(Path file, boolean chooseIfUnassociated) {
+        Path normalized = file.toAbsolutePath().normalize();
+        if (!windows) {
+            openWithDesktop(normalized);
+            return;
         }
-        if (result <= SHELL_EXECUTE_MIN_SUCCESS) {
+        int result = execute(normalized);
+        boolean noAssociation = result == WinError.ERROR_NO_ASSOCIATION || result == WinError.CO_E_APPNOTFOUND;
+        if (chooseIfUnassociated && noAssociation) {
+            try {
+                applicationChooser.show(normalized);
+            } catch (IOException exception) {
+                throw new IllegalStateException("打开方式选择器请求失败", exception);
+            }
+            return;
+        }
+        if (result != WinError.ERROR_SUCCESS) {
             throw new IllegalStateException(
-                    "Windows 默认应用打开失败（ShellExecute 返回码 "
-                            + result
-                            + "："
-                            + shellError(result)
-                            + "）"
-            );
+                    "Windows 默认应用请求失败（错误 " + result + "：" + shellError(result) + "）");
         }
+    }
+
+    private int execute(Path file) {
+        try {
+            return shellExecute.open(file.toString());
+        } catch (RuntimeException | LinkageError exception) {
+            throw new IllegalStateException("Windows ShellExecuteEx 调用失败", exception);
+        }
+    }
+
+    static void requestApplicationChooser(Path file) throws IOException {
+        String systemRoot = System.getenv("SystemRoot");
+        if (systemRoot == null || systemRoot.isBlank()) {
+            throw new IOException("找不到 Windows 系统目录");
+        }
+        Path launcher = Path.of(systemRoot, "System32", "rundll32.exe");
+        new ProcessBuilder(launcher.toString(), "shell32.dll,OpenAs_RunDLL", file.toString()).start();
     }
 
     private void openWithDesktop(Path file) {
@@ -78,32 +108,30 @@ public final class WindowsShellFileOpener implements SystemFileOpener {
         }
     }
 
-    private static long invokeShellExecute(String path) {
-        WinDef.INT_PTR result = Shell32.INSTANCE.ShellExecute(
-                null,
-                "open",
-                path,
-                null,
-                null,
-                WinUser.SW_SHOWNORMAL
-        );
-        return result == null ? 0L : result.longValue();
+    private static int invokeShellExecute(String path) {
+        Shell32 shell = Shell32.INSTANCE;
+        Kernel32 kernel = Kernel32.INSTANCE;
+        var request = new ShellAPI.SHELLEXECUTEINFO();
+        request.fMask = SEE_MASK_FLAG_NO_UI;
+        request.lpVerb = "open";
+        request.lpFile = path;
+        request.nShow = WinUser.SW_SHOWNORMAL;
+        if (shell.ShellExecuteEx(request)) {
+            return WinError.ERROR_SUCCESS;
+        }
+        int error = kernel.GetLastError();
+        return error == WinError.ERROR_SUCCESS ? WinError.ERROR_GEN_FAILURE : error;
     }
 
-    private static String shellError(long code) {
-        return switch ((int) code) {
-            case 0 -> "系统资源不足";
-            case 2 -> "文件不存在";
-            case 3 -> "路径不存在";
-            case 5 -> "访问被拒绝";
-            case 26 -> "文件共享冲突";
-            case 27 -> "文件关联不完整";
-            case 28 -> "操作超时";
-            case 29 -> "文件关联无效";
-            case 30 -> "文件正在使用";
-            case 31 -> "没有可用的文件关联";
-            case 32 -> "未找到 Shell 动态库";
-            default -> "未知 Shell 错误";
+    private static String shellError(int code) {
+        return switch (code) {
+            case WinError.ERROR_FILE_NOT_FOUND -> "文件不存在";
+            case WinError.ERROR_PATH_NOT_FOUND -> "路径不存在";
+            case WinError.ERROR_ACCESS_DENIED -> "访问被拒绝";
+            case WinError.ERROR_SHARING_VIOLATION -> "文件共享冲突";
+            case WinError.ERROR_NO_ASSOCIATION, WinError.CO_E_APPNOTFOUND -> "没有可用的文件关联";
+            case WinError.ERROR_CANCELLED -> "用户已取消操作";
+            default -> "系统无法打开此文件";
         };
     }
 
