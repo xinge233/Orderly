@@ -108,6 +108,7 @@ export default async function mount(root, context) {
     let clockVisibilityHandler = null;
 
     const workspace = make("section", "calendar-workspace calendar-concept");
+    workspace.dataset.moduleLayout = "viewport";
     const rail = make("div", "calendar-concept-rail");
     const miniCalendar = make("section", "calendar-mini");
     const todoPanel = make("section", "calendar-panel calendar-todo-panel");

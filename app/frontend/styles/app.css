@@ -972,6 +972,26 @@ body.is-navigation-dragging * {
     gap: var(--space-4);
 }
 
+/* 需要铺满可视区的模块可显式选择此布局；普通页面保留原有的内容留白。 */
+@media (min-width: 821px) {
+    .main-content:has(> .module-view > .module-view__root > [data-module-layout="viewport"]) {
+        display: flex;
+        flex-direction: column;
+        padding-bottom: var(--space-10);
+    }
+
+    .main-content:has(> .module-view > .module-view__root > [data-module-layout="viewport"]) > .module-view,
+    .module-view__root:has(> [data-module-layout="viewport"]) {
+        display: flex;
+        flex: 1 0 auto;
+        flex-direction: column;
+    }
+
+    .module-view__root > [data-module-layout="viewport"] {
+        flex: 1 0 auto;
+    }
+}
+
 .loading-panel {
     display: grid;
     place-items: center;

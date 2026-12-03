@@ -178,7 +178,7 @@
 }
 
 .calendar-concept .calendar-schedule-panel {
-    gap: 0;
+    row-gap: 0;
     padding-top: 0;
     border: 0;
 }
@@ -592,6 +592,20 @@ textarea.calendar-field {
 .calendar-primary-button:disabled {
     opacity: 0.55;
     cursor: wait;
+}
+
+/* 大屏由宿主分配剩余高度，时段之间均分多余空间，密集日程仍可按内容撑开。 */
+@media (min-width: 821px) {
+    .calendar-concept .calendar-schedule-panel {
+        display: flex;
+        flex-direction: column;
+        align-self: stretch;
+    }
+
+    .calendar-concept .calendar-agenda {
+        flex: 1 0 auto;
+        align-content: stretch;
+    }
 }
 
 /* 平板以下收起左栏并让日程主区优先；手机端进一步压缩内边距和对话框操作。 */

@@ -116,3 +116,17 @@ test("module_calendar publishes the reviewed single-rail agenda layout", async (
     assert.match(style, /\.calendar-agenda-item\s*\{[\s\S]*?background:\s*var\(--color-accent-soft\)/);
     assert.doesNotMatch(style, /calendar-space|calendar-hero|calendar-focus|calendar-clock-block/);
 });
+
+test("module_calendar fills spare desktop workspace height without changing hour minimums", async () => {
+    const root = "../../main/resources/orderly-ui/";
+    const [script, style, frame] = await Promise.all([
+        readFile(new URL(root + "module.js", import.meta.url), "utf8"),
+        readFile(new URL(root + "module.css", import.meta.url), "utf8"),
+        readFile(new URL("../../../../../app/frontend/styles/app.css", import.meta.url), "utf8")
+    ]);
+    assert.match(script, /workspace\.dataset\.moduleLayout = "viewport"/);
+    assert.match(style, /@media \(min-width: 821px\)\s*\{[\s\S]*?\.calendar-schedule-panel\s*\{[^}]*align-self:\s*stretch/);
+    assert.match(style, /\.calendar-concept \.calendar-agenda\s*\{[^}]*flex:\s*1 0 auto;[^}]*align-content:\s*stretch/);
+    assert.match(style, /\.calendar-concept-slot\s*\{[^}]*min-height:\s*44px/);
+    assert.match(frame, /\.main-content:has\([^{}\n]*\[data-module-layout="viewport"\][^{}\n]*\)\s*\{[^}]*padding-bottom:\s*var\(--space-10\)/);
+});
