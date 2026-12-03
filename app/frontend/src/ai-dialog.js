@@ -1814,6 +1814,9 @@ export function mountAiDialog({
         for (const turn of dialog.chatTurns) {
             const user = elementText("li", "ai-chat-message", "");
             user.append(elementText("strong", "", "你"), elementText("p", "", turn.message));
+            if (turn.attachmentNames?.length) {
+                user.append(elementText("small", "", "附件：" + turn.attachmentNames.join("、")));
+            }
             const reply = elementText("li", "ai-chat-message", "");
             reply.append(elementText("strong", "", "AI"), elementText("p", "", turn.reply));
             if (turn.taskGoal) {
@@ -2531,7 +2534,8 @@ export function mountAiDialog({
             dialog.chatConversationId = response.conversationId;
             context.lastResponseAt = performance.now();
             dialog.chatTurns = [...dialog.chatTurns, {
-                message, reply: response.reply, taskGoal: response.taskGoal, submitted: false
+                message, reply: response.reply, taskGoal: response.taskGoal, submitted: false,
+                attachmentNames: attachmentContext?.files.map((file) => file.name) ?? []
             }].slice(-6);
             if (attachmentContext) attachments.clear();
             nodes.composerInput.value = "";
@@ -2733,10 +2737,10 @@ export function mountAiDialog({
             return;
         }
         if (withFiles) {
-            const confirmed = await attachments.confirm();
-            if (!confirmed || dialog.busy || !dialog.enabled || !dialog.chatEnabled) return;
+            const attachmentContext = await attachments.prepareSend();
+            if (!attachmentContext || dialog.busy || !dialog.enabled || !dialog.chatEnabled) return;
             expireChatContext();
-            await submitChatMessage(goal, confirmed);
+            await submitChatMessage(goal, attachmentContext);
             return;
         }
         const memoryMode = chatting ? "chat" : "task";

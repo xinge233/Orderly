@@ -72,7 +72,7 @@ class ChatService:
         version = config.version
         attachment = request.attachment_context
         if attachment is not None and attachment.settings_version != version:
-            raise ServiceError(409, "AI_SETTINGS_CHANGED", "AI 设置已变更，请重新确认附件的发送目标。")
+            raise ServiceError(409, "AI_SETTINGS_CHANGED", "AI 设置已变更，请重新发送消息。")
         attachment_digest = sha256(attachment.model_dump_json().encode()).digest() if attachment else None
         self._prune(version)
         conversation_id = request.conversation_id
