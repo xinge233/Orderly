@@ -2860,6 +2860,26 @@
     background: color-mix(in srgb, var(--color-overlay) 68%, transparent);
 }
 
+.module-codegen-ui-preview-expand {
+    position: absolute;
+    z-index: 1;
+    inset: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: zoom-in;
+}
+
+.module-codegen-ui-preview-expand:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: -3px;
+}
+
+.module-codegen-ui-preview-expand:disabled,
+.module-codegen-ui-preview-viewport:modal > .module-codegen-ui-preview-expand {
+    display: none;
+}
+
 .module-codegen-ui-preview-exit {
     display: none;
 }

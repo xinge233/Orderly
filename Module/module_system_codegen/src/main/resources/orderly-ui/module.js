@@ -1772,7 +1772,7 @@ export default async function mount(root, context) {
         // Changing the existing dialog's mode keeps its iframe connected.
         mirrorViewport.removeAttribute("open");
         mirrorViewport.showModal();
-        root.querySelector(".module-codegen-ui-preview-expand")?.setAttribute("aria-expanded", "true");
+        mirrorViewport.querySelector(".module-codegen-ui-preview-expand").setAttribute("aria-expanded", "true");
         syncModuleMirrorSize();
     }
 
@@ -1780,7 +1780,7 @@ export default async function mount(root, context) {
         if (!mirrorViewport?.matches(":modal")) return;
         mirrorViewport.close();
         mirrorViewport.setAttribute("open", "");
-        const launch = root.querySelector(".module-codegen-ui-preview-expand");
+        const launch = mirrorViewport.querySelector(".module-codegen-ui-preview-expand");
         launch?.setAttribute("aria-expanded", "false");
         syncModuleMirrorSize();
         if (restoreFocus) launch?.focus({ preventScroll: true });
@@ -1936,15 +1936,18 @@ export default async function mount(root, context) {
     function buildModulePreviewPanel() {
         const panel = make("section", "module-codegen-ui-preview-panel");
         const head = make("header", "module-codegen-ui-panel-head");
-        const expand = button("放大预览", "", "module-codegen-ui-button is-small module-codegen-ui-preview-expand");
-        expand.setAttribute("aria-haspopup", "dialog");
-        expand.setAttribute("aria-expanded", String(Boolean(mirrorViewport?.matches(":modal"))));
-        expand.addEventListener("click", openEnlargedPreview);
-        head.append(make("strong", "", "预览"), expand);
+        head.append(make("strong", "", "预览"));
         const body = make("div", "module-codegen-ui-preview-panel-body");
         const viewport = make("dialog", "module-codegen-ui-preview-viewport");
         viewport.setAttribute("open", "");
         viewport.setAttribute("aria-label", "模块预览");
+        const expand = make("button", "module-codegen-ui-preview-expand");
+        expand.type = "button";
+        expand.title = "点击放大预览";
+        expand.setAttribute("aria-label", "放大预览");
+        expand.setAttribute("aria-haspopup", "dialog");
+        expand.setAttribute("aria-expanded", "false");
+        expand.addEventListener("click", openEnlargedPreview);
         viewport.addEventListener("cancel", (event) => {
             event.preventDefault();
             closeEnlargedPreview();
@@ -1997,7 +2000,7 @@ export default async function mount(root, context) {
             });
             status.append(retry);
         }
-        viewport.append(draft, frames, exit);
+        viewport.append(draft, expand, frames, exit);
         body.append(viewport);
         panel.append(head, body, status);
         return panel;
@@ -3838,7 +3841,10 @@ export default async function mount(root, context) {
                     const [head, body, status] = next.children;
                     const viewport = old.querySelector(".module-codegen-ui-preview-viewport");
                     old.children[0].replaceWith(head);
-                    viewport.firstElementChild.replaceWith(body.firstElementChild.firstElementChild);
+                    const nextViewport = body.firstElementChild;
+                    viewport.firstElementChild.replaceWith(nextViewport.firstElementChild);
+                    viewport.querySelector(".module-codegen-ui-preview-expand").disabled =
+                        nextViewport.querySelector(".module-codegen-ui-preview-expand").disabled;
                     old.children[2].replaceWith(status);
                 } else {
                     old.replaceWith(next);
