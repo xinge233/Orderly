@@ -9,6 +9,7 @@
   "model": "vendor/code-model",
   "reasoningEffort": "medium",
   "modelSettingsVersion": 2,
+  "modelSource": "module",
   "attachmentsConfirmed": true,
   "attachments": [
     {

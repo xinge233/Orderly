@@ -264,12 +264,14 @@ def build_proposal(payload: dict[str, Any]) -> dict[str, Any]:
     model = _text(payload.get("model"))
     reasoning_effort = _text(payload.get("reasoningEffort"))
     settings_version = payload.get("modelSettingsVersion")
+    model_source = payload.get("modelSource")
     completion = _complete(
         system_prompt=system_prompt,
         user_content=user_content,
         **({"interactive_preview": True} if interactive_preview else {}),
         **({"model": model} if model else {}),
         **({"settings_version": settings_version} if type(settings_version) is int else {}),
+        **({"model_source": model_source} if model_source in ("global", "module") else {}),
         **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
     )
     proposal = _parse_json_object(completion)
@@ -321,7 +323,7 @@ def _prompt(name: str) -> str:
 
 def _complete(
     *, system_prompt: str, user_content: str, model: str = "", reasoning_effort: str = "",
-    settings_version: int | None = None, interactive_preview: bool = False,
+    settings_version: int | None = None, model_source: str | None = None, interactive_preview: bool = False,
 ) -> str:
     base_url = _text(os.environ.get("ORDERLY_AI_SERVICE_URL"))
     token = _text(os.environ.get("ORDERLY_AI_IPC_TOKEN"))
@@ -339,6 +341,7 @@ def _complete(
             **({"model": model} if model else {}),
             **({"reasoningEffort": reasoning_effort} if reasoning_effort else {}),
             **({"settingsVersion": settings_version} if settings_version is not None else {}),
+            **({"modelSource": model_source} if model_source is not None else {}),
         },
         ensure_ascii=False,
         separators=(",", ":"),

@@ -9,6 +9,7 @@ Base URL 与模型标识；自定义模式默认只允许 HTTPS，只有显式�
 from __future__ import annotations
 
 import os
+import secrets
 import threading
 from urllib.parse import urlsplit, urlunsplit
 
@@ -18,6 +19,8 @@ from .models import ProviderConfig, SettingsPutRequest, SettingsView
 
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 DEEPSEEK_MODEL = "deepseek-flash"
+# A fresh process starts a new version range. Keep the initial value within JavaScript's safe integers.
+INITIAL_SETTINGS_VERSION = secrets.randbits(42) << 10
 
 
 class SettingsStore:
@@ -44,7 +47,7 @@ class SettingsStore:
             model=DEEPSEEK_MODEL,
             api_key=None,
             allow_delete_direct=False,
-            version=0,
+            version=INITIAL_SETTINGS_VERSION,
         )
 
     def snapshot(self) -> ProviderConfig:
@@ -73,7 +76,7 @@ class SettingsStore:
     def configure(self, request: SettingsPutRequest) -> SettingsView:
         """应用局部设置更新并递增安全策略代次。
 
-        空 ``apiKey`` 会被模型归一化为 ``None``，表示保留内存中的旧 Key；
+        未更换 API 地址时，空 apiKey 表示保留内存中的旧 Key；
         只有 ``clear`` 会主动移除 Key。模式固定值和 URL 校验在持锁期间完成，
         避免读取到半更新配置。
         """
@@ -119,6 +122,9 @@ class SettingsStore:
                 model = normalize_model(
                     model_source if model_source else current.model
                 )
+
+            if base_url != current.base_url and request.api_key is None:
+                raise ServiceError(400, "AI_API_KEY_REQUIRED", "更换 API 地址需要重新输入 API Key。")
 
             self._config = ProviderConfig(
                 mode=mode,

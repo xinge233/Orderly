@@ -6,7 +6,7 @@
   "required": ["settingsVersion", "models"],
   "additionalProperties": false,
   "properties": {
-    "settingsVersion": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+    "settingsVersion": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
     "models": {
       "type": "array",
       "maxItems": 256,

@@ -511,20 +511,30 @@
 }
 
 .module-codegen-ui-module-input {
+    --module-codegen-entry-height: 5rem;
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     gap: var(--space-2);
-    align-items: end;
+    align-items: stretch;
     padding: var(--space-2);
     border: 1px solid var(--color-line);
     border-radius: var(--radius-md);
     background: var(--color-surface-raised);
 }
 
-.module-codegen-ui-module-input .module-codegen-ui-textarea {
+.module-codegen-ui-module-input > .module-codegen-ui-module-entry,
+.module-codegen-ui-module-input > .module-codegen-ui-button {
     box-sizing: border-box;
+    min-height: var(--module-codegen-entry-height);
+}
+
+.module-codegen-ui-module-entry {
     min-width: 0;
-    min-height: 5rem;
+    resize: none;
+}
+
+.module-codegen-ui-api-dialog [hidden] {
+    display: none;
 }
 
 .module-codegen-ui-module-metric {
@@ -2718,7 +2728,7 @@
         grid-template-columns: auto minmax(0, 1fr);
     }
 
-    .module-codegen-ui-module-input .module-codegen-ui-textarea {
+    .module-codegen-ui-module-input .module-codegen-ui-module-entry {
         grid-column: 1 / -1;
         grid-row: 1;
     }

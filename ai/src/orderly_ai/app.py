@@ -62,6 +62,7 @@ def create_app(
         if ipc_token is None
         else ipc_token
     )
+    host_token = expected_token.encode("utf-8")
     resolved_provider = provider or OpenAICompatibleProvider()
     ai_service = service or AIService(
         provider=resolved_provider,
@@ -141,10 +142,8 @@ def create_app(
             "服务处理失败。",
         )
 
-    async def require_token(
-        authorization: str | None = Header(default=None),
-    ) -> None:
-        """执行大小写不敏感的 Bearer 校验，并使用常量时间比较秘密。"""
+    def validate_token(authorization: str | None, *, stream_token: bytes | None = None) -> None:
+        """按端点权限执行常量时间 Bearer 校验。"""
         if not expected_token:
             raise ServiceError(
                 503,
@@ -152,17 +151,24 @@ def create_app(
                 "AI IPC 鉴权令牌尚未配置。",
             )
         scheme, separator, supplied = (authorization or "").partition(" ")
+        credential = supplied.encode("utf-8")
         if (
             not separator
             or scheme.lower() != "bearer"
             or not supplied
-            or not hmac.compare_digest(supplied, expected_token)
+            or not (
+                hmac.compare_digest(credential, host_token)
+                or (stream_token is not None and hmac.compare_digest(credential, stream_token))
+            )
         ):
             raise ServiceError(
                 401,
                 "UNAUTHORIZED",
                 "需要有效的 Bearer 鉴权。",
             )
+
+    async def require_token(authorization: str | None = Header(default=None)) -> None:
+        validate_token(authorization)
 
     @app.get("/v1/health")
     async def health() -> dict[str, str]:
@@ -194,6 +200,23 @@ def create_app(
     async def delete_settings() -> SettingsView:
         """清除内存 Key 并恢复 DeepSeek 默认策略。"""
         return ai_service.delete_settings()
+
+    @app.get("/v1/configuration/module/settings", response_model=SettingsView, dependencies=protected)
+    async def get_module_settings() -> SettingsView:
+        return ai_service.get_settings("module")
+
+    @app.put("/v1/configuration/module/settings", response_model=SettingsView, dependencies=protected)
+    async def put_module_settings(request: SettingsPutRequest) -> SettingsView:
+        return ai_service.put_settings(request, "module")
+
+    @app.delete("/v1/configuration/module/settings", response_model=SettingsView, dependencies=protected)
+    async def delete_module_settings() -> SettingsView:
+        return ai_service.delete_settings("module")
+
+    @app.get("/v1/configuration/module/models", response_model=ModelCatalogView, dependencies=protected)
+    async def list_module_models(response: Response) -> ModelCatalogView:
+        response.headers["Cache-Control"] = "no-store"
+        return await ai_service.list_models("module")
 
     @app.post(
         "/v1/settings/test",
@@ -230,11 +253,21 @@ def create_app(
         """执行无状态通用补全；业务提示词与文件能力不在根 AI 内。"""
         return await ai_service.complete_model(request, diagnostic_id)
 
-    @app.post("/v1/model/complete/stream", dependencies=protected, response_class=StreamingResponse)
+    @app.post(
+        "/v1/model/complete/stream",
+        response_class=StreamingResponse,
+    )
     async def complete_model_stream(
         request: ModelStreamRequest,
         diagnostic_id: str | None = Header(default=None, alias="X-Orderly-Diagnostic-Id"),
+        authorization: str | None = Header(default=None),
     ) -> StreamingResponse:
+        stream_token = None
+        if request.settings_version is not None and diagnostic_id and len(diagnostic_id) <= 80 and "\n" not in diagnostic_id:
+            scope = f"orderly:model-stream\n{diagnostic_id}\n{request.model_source}\n{request.settings_version}"
+            stream_token = hmac.new(host_token, scope.encode("utf-8"), "sha256").hexdigest().encode("ascii")
+        validate_token(authorization, stream_token=stream_token)
+
         async def events():
             changed = asyncio.Event()
             output_started = False

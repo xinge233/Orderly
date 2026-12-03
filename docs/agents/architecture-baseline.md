@@ -37,6 +37,7 @@
 - 模型只输出结构化 Action 数组或可选计划，不直接接触文件或业务状态。
 - 真实模型接入使用 Python 3.14 + FastAPI + Uvicorn 本地服务调用 OpenAI 兼容 Chat Completions；DeepSeek 模式固定官方 URL，默认 API 模型标识为 `deepseek-flash`；模块生成器可读取当前配置的官方模型目录并为单次生成覆盖模型及其支持的思考强度。自定义模式使用 HTTPS Base URL 与 Model。
 - API Key 只临时保存在 Python AI 服务进程内，不进入仓库、命令行、日志、响应、浏览器存储或普通配置文件。
+- 模块生成默认复用全局模型配置，也可在模组设置中选择独立 API。模组专用凭据、模型目录和配置版本与全局设置隔离。
 
 ## 3. 首版实现结构
 

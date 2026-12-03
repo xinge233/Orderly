@@ -529,6 +529,7 @@ public class CodegenService {
                 .filter(name -> name.length() <= 128).sorted().limit(512).toList());
         if ("module".equals(mode)) {
             payload.put("moduleSchema", readSchema(MODULE_SCHEMA));
+            if (request.modelSource() != null) payload.put("modelSource", request.modelSource());
             payload.put("moduleUiSchema", readSchema(MODULE_UI_SCHEMA));
             payload.put("moduleJavaApi", Map.of(
                     "ModuleRuntime", publicSignatures(ModuleRuntime.class),
@@ -1380,10 +1381,16 @@ public class CodegenService {
         List<Attachment> attachments = request.attachments();
         if (!"module".equals(mode) && (request.model() != null || request.reasoningEffort() != null
                 || !attachments.isEmpty() || request.attachmentsConfirmed() || request.modelSettingsVersion() != null
-                || request.interactivePreview())) {
+                || request.interactivePreview() || request.modelSource() != null)) {
             throw invalidRequest("模型参数与附件仅用于模块生成");
         }
-        if ((request.model() != null || request.reasoningEffort() != null || !attachments.isEmpty())
+        if (request.modelSource() != null && !Set.of("global", "module").contains(request.modelSource())) {
+            throw invalidRequest("模型来源无效");
+        }
+        if (!attachments.isEmpty() && request.modelSource() == null) {
+            throw invalidRequest("提交附件前需要确认模型来源");
+        }
+        if ((request.modelSource() != null || request.model() != null || request.reasoningEffort() != null)
                 && (request.modelSettingsVersion() == null || request.modelSettingsVersion() < 0)) {
             throw invalidRequest("提交模型参数或附件前需要确认当前 AI 设置");
         }
@@ -3081,8 +3088,20 @@ public class CodegenService {
             boolean attachmentsConfirmed,
             Long modelSettingsVersion,
             boolean interactivePreview,
-            String sourceSessionId
+            String sourceSessionId,
+            String modelSource
     ) {
+        public GenerateRequest(String mode, String prompt, String targetModuleId, String motionTarget,
+                               String themeId, List<Map<String, Object>> moduleCatalog,
+                               List<Map<String, Object>> motionScopes, List<Map<String, Object>> motionNodes,
+                               List<Map<String, Object>> motionAnnotations, String model, String reasoningEffort,
+                               List<Attachment> attachments, boolean attachmentsConfirmed, Long modelSettingsVersion,
+                               boolean interactivePreview, String sourceSessionId) {
+            this(mode, prompt, targetModuleId, motionTarget, themeId, moduleCatalog, motionScopes,
+                    motionNodes, motionAnnotations, model, reasoningEffort, attachments, attachmentsConfirmed,
+                    modelSettingsVersion, interactivePreview, sourceSessionId, null);
+        }
+
         public GenerateRequest(String mode, String prompt, String targetModuleId, String motionTarget,
                                String themeId, List<Map<String, Object>> moduleCatalog,
                                List<Map<String, Object>> motionScopes, List<Map<String, Object>> motionNodes,

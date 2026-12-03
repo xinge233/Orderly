@@ -63,7 +63,7 @@ public final class AiContracts {
             boolean configured,
             boolean allowDeleteDirect,
             boolean allowLocalProvider,
-            int settingsVersion
+            long settingsVersion
     ) {
     }
 
@@ -73,7 +73,7 @@ public final class AiContracts {
         }
     }
 
-    public record ModelCatalog(int settingsVersion, List<AvailableModel> models) {
+    public record ModelCatalog(long settingsVersion, List<AvailableModel> models) {
         public ModelCatalog {
             models = copy(models);
         }

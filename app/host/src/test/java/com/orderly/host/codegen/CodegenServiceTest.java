@@ -212,12 +212,20 @@ class CodegenServiceTest {
         try {
             var unconfirmed = new CodegenService.GenerateRequest("module", "创建模块", "", "", "paper",
                     List.of(), List.of(), List.of(), List.of(),
-                    null, null, List.of(new CodegenService.Attachment("需求.md", "参考内容")), false, 1L);
+                    null, null, List.of(new CodegenService.Attachment("需求.md", "参考内容")), false, 1L,
+                    false, null, "module");
             assertThatThrownBy(() -> service.startGeneration(UUID.randomUUID(), unconfirmed))
                     .isInstanceOfSatisfying(ApiException.class, error -> assertThat(error.status()).isEqualTo(HttpStatus.BAD_REQUEST));
+            var missingSource = new CodegenService.GenerateRequest("module", "创建模块", "", "", "paper",
+                    List.of(), List.of(), List.of(), List.of(),
+                    null, null, List.of(new CodegenService.Attachment("需求.md", "参考内容")), true, 1L);
+            assertThatThrownBy(() -> service.startGeneration(UUID.randomUUID(), missingSource))
+                    .isInstanceOfSatisfying(ApiException.class, error ->
+                            assertThat(error.getMessage()).contains("需要确认模型来源"));
             var badJson = new CodegenService.GenerateRequest("module", "创建模块", "", "", "paper",
                     List.of(), List.of(), List.of(), List.of(),
-                    null, null, List.of(new CodegenService.Attachment("需求.json", "{} {}")), true, 1L);
+                    null, null, List.of(new CodegenService.Attachment("需求.json", "{} {}")), true, 1L,
+                    false, null, "module");
             assertThatThrownBy(() -> service.startGeneration(UUID.randomUUID(), badJson))
                     .isInstanceOfSatisfying(ApiException.class, error -> assertThat(error.status()).isEqualTo(HttpStatus.BAD_REQUEST));
         } finally {

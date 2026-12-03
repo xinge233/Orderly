@@ -131,7 +131,11 @@ class ModelCompletionRequest(CamelModel):
     timeout_seconds: float = Field(default=45.0, ge=5.0, le=90.0)
 
 
+ModelSource = Literal["global", "module"]
+
+
 class ModelStreamRequest(ModelCompletionRequest):
+    model_source: ModelSource = "global"
     model: str | None = Field(default=None, max_length=512)
     reasoning_effort: str | None = None
     include_usage: bool = False

@@ -140,6 +140,22 @@ test("interface rows expose actions, queries and planner rules without a second 
     ]);
 });
 
+test("module model label shows the effective model for either source", () => {
+    const { moduleModelLabel } = codegenModule;
+    assert.equal(moduleModelLabel("global", "deepseek-flash", false), "模型未选择");
+    assert.equal(moduleModelLabel("global", "global-selected-model", true), "全局:global-selected-model");
+    assert.equal(moduleModelLabel("module", "module-selected-model", true), "模组:module-selected-model");
+});
+
+test("module generation requires a valid configuration version before attachment confirmation", async () => {
+    const source = await readFile(moduleUrl, "utf8");
+    const code = source.slice(source.indexOf("async function startGeneration(kind)"), source.indexOf("async function generate(kind)"));
+    assert.match(code, /!Number\.isSafeInteger\(modelSettingsVersion\) \|\| modelSettingsVersion < 0/);
+    assert.match(code, /confirmAttachments\(attachments, settings, modelSource,/);
+    assert.match(code, /modelSource !== state\.modelSource[\s\S]*modelSettingsVersion !== state\.modelSettings\?\.settingsVersion/);
+    assert.match(code, /attachmentsConfirmed: true[\s\S]*modelSource, modelSettingsVersion/);
+});
+
 test("system service delegates generation to the protected host API", async () => {
     const contract = JSON.parse(await readFile(contractUrl, "utf8"));
     const source = await readFile(moduleUrl, "utf8");
@@ -169,7 +185,7 @@ test("system service delegates generation to the protected host API", async () =
     assert.match(source, /function openApiDialog/);
     assert.match(source, /dialog\.showModal\(\)/);
     assert.match(source, /context\.openSettings\("ai"\)/);
-    assert.match(source, /generateButton\.addEventListener\("click", \(\) => generate\("module"\)\)/);
+    assert.match(source, /generateButton\.addEventListener\("click", \(\) => configured \? generate\("module"\) : connectModuleModel\(prompt\)\)/);
     assert.match(source, /module-codegen-ui-motion-studio/);
     assert.match(source, /module-codegen-ui-motion-target-panel/);
     assert.match(source, /module-codegen-ui-hook-card/);

@@ -57,6 +57,10 @@ def test_health_is_public_and_other_endpoints_fail_closed(make_client):
         ),
         ("DELETE", "/v1/settings", None),
         ("POST", "/v1/settings/test", None),
+        ("GET", "/v1/configuration/module/settings", None),
+        ("PUT", "/v1/configuration/module/settings", {"apiKey": "temporary"}),
+        ("DELETE", "/v1/configuration/module/settings", None),
+        ("GET", "/v1/configuration/module/models", None),
         (
             "POST",
             "/v1/model/complete",
@@ -111,6 +115,7 @@ def test_missing_configured_ipc_token_returns_service_unavailable(make_client):
 
 
 def test_settings_fix_deepseek_endpoint_and_never_return_key(make_client):
+    from orderly_ai.settings import INITIAL_SETTINGS_VERSION
     client = make_client()
     secret = "sk-must-never-leak"
 
@@ -121,7 +126,7 @@ def test_settings_fix_deepseek_endpoint_and_never_return_key(make_client):
     assert configured["model"] == "deepseek-flash"
     assert configured["configured"] is True
     assert "allowSendQueryResultsToModel" not in configured
-    assert configured["settingsVersion"] == 1
+    assert configured["settingsVersion"] == INITIAL_SETTINGS_VERSION + 1
     assert "apiKey" not in configured
     assert secret not in str(configured)
 
@@ -139,7 +144,7 @@ def test_settings_fix_deepseek_endpoint_and_never_return_key(make_client):
     assert retained.status_code == 200
     assert retained.json()["configured"] is True
     assert retained.json()["allowDeleteDirect"] is True
-    assert retained.json()["settingsVersion"] == 2
+    assert retained.json()["settingsVersion"] == configured["settingsVersion"] + 1
 
 
 def test_custom_url_requires_https_and_normalizes_path(make_client):
@@ -158,15 +163,12 @@ def test_custom_url_requires_https_and_normalizes_path(make_client):
     assert rejected.status_code == 400
     assert rejected.json()["code"] == "AI_INVALID_BASE_URL"
 
-    accepted = client.put(
-        "/v1/settings",
-        headers=AUTH_HEADERS,
-        json={
-            "mode": "CUSTOM",
-            "baseUrl": "https://example.com/openai/v1/",
-            "model": "custom-model",
-        },
-    )
+    changed = {"mode": "CUSTOM", "baseUrl": "https://example.com/openai/v1/", "model": "custom-model"}
+    missing_key = client.put("/v1/settings", headers=AUTH_HEADERS, json=changed)
+    assert missing_key.status_code == 400
+    assert missing_key.json()["code"] == "AI_API_KEY_REQUIRED"
+    assert client.get("/v1/settings", headers=AUTH_HEADERS).json()["baseUrl"] == "https://api.deepseek.com"
+    accepted = client.put("/v1/settings", headers=AUTH_HEADERS, json=changed | {"apiKey": "new-endpoint-key"})
     assert accepted.status_code == 200
     assert accepted.json()["baseUrl"] == "https://example.com/openai/v1"
     assert accepted.json()["model"] == "custom-model"
@@ -227,7 +229,7 @@ def test_query_result_sharing_setting_cannot_be_overridden(make_client):
 
 def test_delete_resets_settings_without_returning_key(make_client):
     client = make_client()
-    configure_settings(client, api_key="delete-me")
+    before = configure_settings(client, api_key="delete-me")
 
     response = client.delete("/v1/settings", headers=AUTH_HEADERS)
 
@@ -236,7 +238,7 @@ def test_delete_resets_settings_without_returning_key(make_client):
     assert payload["configured"] is False
     assert payload["allowDeleteDirect"] is False
     assert "allowSendQueryResultsToModel" not in payload
-    assert payload["settingsVersion"] == 2
+    assert payload["settingsVersion"] == before["settingsVersion"] + 1
     assert "delete-me" not in response.text
 
 

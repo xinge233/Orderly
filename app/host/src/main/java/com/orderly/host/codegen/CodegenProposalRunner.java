@@ -2,6 +2,7 @@ package com.orderly.host.codegen;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.orderly.host.ai.AiServiceClient;
 import com.orderly.host.api.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,19 +18,26 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.security.GeneralSecurityException;
+
 /**
  * Runs the system module's own Python proposal builder as a bounded child process.
  *
  * <p>The module owns prompts and output normalization. This runner only passes the
- * current text snapshot, loopback AI service address and inherited IPC token, then
+ * current text snapshot, loopback AI service address and a stream-only IPC token, then
  * parses the declarative result. It does not read model keys or write project files.</p>
  */
 @Component
@@ -42,6 +50,22 @@ public class CodegenProposalRunner {
             "ORDERLY_CODEGEN_USAGE=([0-9]{1,9}),([1-9][0-9]{0,9})");
     private static final String STAGE_PREFIX = "ORDERLY_CODEGEN_STAGE=";
     private static final String PREVIEW_PREFIX = "ORDERLY_CODEGEN_PREVIEW=";
+    private static final String IPC_TOKEN = "ORDERLY_AI_IPC_TOKEN";
+
+    private static String streamToken(String token, String diagnosticId, Map<String, Object> request) {
+        if (token.isEmpty()) return "";
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(token.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            String scope = String.join("\n", "orderly:model-stream", diagnosticId,
+                    Objects.toString(request.get("modelSource"), "global"),
+                    Objects.toString(request.get("modelSettingsVersion"), ""));
+            return HexFormat.of().formatHex(mac.doFinal(scope.getBytes(StandardCharsets.UTF_8)));
+        } catch (GeneralSecurityException exception) {
+            throw new IllegalStateException("无法生成模型流 IPC 凭据", exception);
+        }
+    }
+
     private static final String OUTPUT_SIGNAL = "ORDERLY_CODEGEN_OUTPUT";
     private static final String HEARTBEAT_SIGNAL = "ORDERLY_CODEGEN_HEARTBEAT";
     private static final Map<String, String> STAGE_MESSAGES = Map.ofEntries(
@@ -80,15 +104,18 @@ public class CodegenProposalRunner {
     );
 
     private final ObjectMapper objectMapper;
+    private final AiServiceClient aiService;
     private final Path script;
     private final String aiServiceUrl;
 
     public CodegenProposalRunner(
             ObjectMapper objectMapper,
+            AiServiceClient aiService,
             @Value("${orderly.module-source-dir:Module}") String moduleSourceDirectory,
             @Value("${orderly.ai-service.url:http://127.0.0.1:18080}") String aiServiceUrl
     ) {
         this.objectMapper = objectMapper;
+        this.aiService = aiService;
         this.script = Path.of(moduleSourceDirectory)
                 .toAbsolutePath()
                 .normalize()
@@ -96,6 +123,15 @@ public class CodegenProposalRunner {
                 .resolve("ai")
                 .resolve("codegen_agent.py");
         this.aiServiceUrl = aiServiceUrl;
+    }
+
+    private Map<String, Object> withModelVersion(Map<String, Object> request) {
+        if (request.containsKey("modelSettingsVersion")) {
+            return request;
+        }
+        Map<String, Object> modelRequest = new LinkedHashMap<>(request);
+        modelRequest.put("modelSettingsVersion", aiService.settings(Duration.ofSeconds(3)).settingsVersion());
+        return modelRequest;
     }
 
     /**
@@ -116,6 +152,7 @@ public class CodegenProposalRunner {
             throw failure(diagnosticId, started, "agent_setup", HttpStatus.SERVICE_UNAVAILABLE,
                     "CODEGEN_AGENT_MISSING", "模块生成器 Python AI 文件缺失");
         }
+        Map<String, Object> modelRequest = withModelVersion(request);
         List<String> command = runnerCommand();
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.directory(
@@ -123,6 +160,7 @@ public class CodegenProposalRunner {
         );
         builder.redirectErrorStream(false);
         Map<String, String> environment = builder.environment();
+        environment.computeIfPresent(IPC_TOKEN, (name, token) -> streamToken(token, diagnosticId, modelRequest));
         environment.put("ORDERLY_AI_SERVICE_URL", aiServiceUrl);
         environment.put("ORDERLY_CODEGEN_DIAGNOSTIC_ID", diagnosticId);
         environment.put("PYTHONIOENCODING", "utf-8");
@@ -140,7 +178,7 @@ public class CodegenProposalRunner {
         AtomicLong lastSignal = new AtomicLong(System.nanoTime());
         CompletableFuture<String> stderr = readSignals(process.getErrorStream(), lastSignal, onOutput, onUsage, onPreview);
         try {
-            byte[] input = objectMapper.writeValueAsBytes(request);
+            byte[] input = objectMapper.writeValueAsBytes(modelRequest);
             process.getOutputStream().write(input);
             process.getOutputStream().close();
             while (!process.waitFor(1, TimeUnit.SECONDS)) {

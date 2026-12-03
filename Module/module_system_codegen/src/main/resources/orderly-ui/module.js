@@ -20,6 +20,28 @@ const ROLLBACK_SESSION_KEY = "orderly.codegen.rollback";
 const candidateBuilding = new Set(["PENDING", "QUEUED", "BUILDING"]);
 let latestGeneration = null;
 const registeredModels = new Map();
+const MODEL_SOURCE_KEY = "orderly.codegen.model-source";
+
+export function moduleModelLabel(source, model, configured) {
+    if (!configured || !model) return "模型未选择";
+    return (source === "module" ? "模组:" : "全局:") + model;
+}
+
+function rememberedModelSource() {
+    try {
+        return globalThis.sessionStorage.getItem(MODEL_SOURCE_KEY) === "module" ? "module" : "global";
+    } catch {
+        return "global";
+    }
+}
+
+function modelSettingsPath(source) {
+    return source === "module" ? "/api/codegen/model/settings" : "/api/ai/settings";
+}
+
+function modelCatalogPath(source) {
+    return source === "module" ? "/api/codegen/model/models" : "/api/ai/models";
+}
 const effortLabels = new Map([["", "服务默认"], ["low", "低"], ["medium", "中"], ["high", "高"], ["max", "最高"]]);
 const modelIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
@@ -529,7 +551,8 @@ export default async function mount(root, context) {
         interfaceSearch: "",
         interfaceKind: "",
         busy: Boolean(latestGeneration && !latestGeneration.finishedAt),
-        modelConfigured: false,
+        globalModelConfigured: false,
+        modelSource: rememberedModelSource(),
         modelSettings: null,
         selectedModel: "",
         reasoningEffort: "",
@@ -658,24 +681,71 @@ export default async function mount(root, context) {
             state.modelCatalog = null;
         }
         state.modelSettings = settings;
-        state.modelConfigured = settings?.configured === true;
     }
 
-    async function refreshModelState() {
-        try {
-            const settings = await request("/api/ai/settings");
-            updateModelSettings(settings);
-        } catch {
-            updateModelSettings(null);
-        } finally {
-            if (root.isConnected) render();
+    const modelSettingsReads = new Map();
+
+    function applyModelSettings(source, settings) {
+        modelSettingsReads.delete(source);
+        if (source === "global") state.globalModelConfigured = settings?.configured === true;
+        if (state.modelSource === source) updateModelSettings(settings);
+    }
+
+    async function refreshModelState(source = state.mode === "motion" ? "global" : state.modelSource) {
+        const pending = request(modelSettingsPath(source)).catch(() => null);
+        modelSettingsReads.set(source, pending);
+        const settings = await pending;
+        if (modelSettingsReads.get(source) !== pending) {
+            return state.modelSource === source ? state.modelSettings : null;
         }
+        applyModelSettings(source, settings);
+        if (root.isConnected && (state.mode === "motion" || state.modelSource === source)) render();
+        return settings;
     }
 
-    async function ensureModelConfigured() {
-        const settings = await request("/api/ai/settings");
-        updateModelSettings(settings);
-        return state.modelConfigured;
+    async function ensureModelConfigured(kind) {
+        const source = kind === "module" ? state.modelSource : "global";
+        const settings = await request(modelSettingsPath(source));
+        applyModelSettings(source, settings);
+        return settings?.configured === true && (kind !== "module" || state.modelSource === source);
+    }
+
+    function selectModelSource(source) {
+        if (source === state.modelSource) return;
+        state.modelSource = source;
+        updateModelSettings(null);
+        try {
+            globalThis.sessionStorage.setItem(MODEL_SOURCE_KEY, source);
+        } catch {
+            // Selection remains available until this view is remounted.
+        }
+        render();
+    }
+
+    async function connectModuleModel(input) {
+        const apiKey = input.value.trim();
+        if (!apiKey || state.busy) return;
+        const source = state.modelSource;
+        input.value = "";
+        state.busy = true;
+        state.status = "正在接入模型…";
+        render();
+        try {
+            const path = modelSettingsPath(source);
+            const existing = await request(path);
+            const settings = existing?.configured ? existing : await request(path, {
+                method: "PUT", action: "configure-codegen-model", body: { mode: "DEEPSEEK", apiKey }
+            });
+            applyModelSettings(source, settings);
+            if (!settings?.configured) throw new Error("模型服务未返回已接入状态。");
+            if (source === "global") void context.refreshAiSettings?.();
+            notify("模型已接入。");
+        } catch (error) {
+            notify(error.message, { error: true });
+        } finally {
+            state.busy = false;
+            render();
+        }
     }
 
     function openApiDialog(kind) {
@@ -738,7 +808,8 @@ export default async function mount(root, context) {
                     body: { mode: "DEEPSEEK", apiKey }
                 });
                 input.value = "";
-                updateModelSettings(settings);
+                applyModelSettings("global", settings);
+                void context.refreshAiSettings?.();
                 const pendingKind = state.pendingGenerationKind;
                 state.pendingGenerationKind = "";
                 dialog.close();
@@ -1013,14 +1084,27 @@ export default async function mount(root, context) {
         const sourceSessionId = kind === "module" ? state.sourceSessionId : "";
         const attachments = kind === "module" ? state.attachments : [];
         const settings = state.modelSettings;
+        const modelSource = state.modelSource;
+        const modelSettingsVersion = settings?.settingsVersion;
+        if (kind === "module" && (settings?.configured !== true
+                || !Number.isSafeInteger(modelSettingsVersion) || modelSettingsVersion < 0)) {
+            notify("无法确认当前模型配置，请重新接入或刷新后再试。", { error: true });
+            return;
+        }
         const listedDefault = settings?.mode === "DEEPSEEK"
             && state.modelCatalog?.models?.some(({ id }) => id === settings.model);
         const model = state.selectedModel || (listedDefault ? settings.model : "");
         const reasoningEffort = state.reasoningEffort;
-        if (attachments.length && !await confirmAttachments(attachments, settings)) return;
+        if (attachments.length && !await confirmAttachments(attachments, settings, modelSource, model || settings?.model)) return;
         if (!root.isConnected || state.mode !== kind || state.busy) return;
         if (kind === "module" && (moduleTarget !== state.moduleTarget
                 || sourceSessionId !== state.sourceSessionId)) return;
+        if (kind === "module" && (modelSource !== state.modelSource
+                || modelSettingsVersion !== state.modelSettings?.settingsVersion)) {
+            notify("模型配置已变更，请重新确认后提交。", { error: true });
+            render();
+            return;
+        }
         state.busy = true;
         if (kind === "module") rememberRollbackSession(null);
         if (attachments.length) state.attachments = [];
@@ -1061,8 +1145,7 @@ export default async function mount(root, context) {
                         ...(model ? { model } : {}),
                         ...(reasoningEffort ? { reasoningEffort } : {}),
                         ...(attachments.length ? { attachments, attachmentsConfirmed: true } : {}),
-                        ...(Number.isSafeInteger(settings?.settingsVersion)
-                            ? { modelSettingsVersion: settings.settingsVersion } : {})
+                        modelSource, modelSettingsVersion
                     } : {}),
                     targetModuleId: kind === "module"
                         ? task.moduleTarget
@@ -1122,12 +1205,12 @@ export default async function mount(root, context) {
         state.status = "正在检查模型配置…";
         render();
         try {
-            const configured = await ensureModelConfigured();
+            const configured = await ensureModelConfigured(kind);
             if (!root.isConnected || state.mode !== kind || state.busy) return;
             if (!configured) {
                 state.status = "";
                 render();
-                openApiDialog(kind);
+                if (kind === "motion") openApiDialog(kind);
                 return;
             }
             state.status = "";
@@ -1149,10 +1232,11 @@ export default async function mount(root, context) {
                 method: "PUT",
                 body: { mode: "DEEPSEEK", apiKey: value }
             });
-            updateModelSettings(settings);
-            if (!state.modelConfigured) {
+            applyModelSettings("global", settings);
+            if (!state.globalModelConfigured) {
                 throw new Error("模型服务未返回已连接状态");
             }
+            void context.refreshAiSettings?.();
             notify("AI 连接成功");
         } catch (error) {
             notify(error.message, { error: true });
@@ -1367,6 +1451,7 @@ export default async function mount(root, context) {
                 if (state.mode === mode) return;
                 if (state.mode === "module") closeModuleMirror();
                 state.mode = mode;
+                void refreshModelState();
                 ++state.sessionRequestId;
                 state.sessionLoading = false;
                 state.session = null;
@@ -2050,12 +2135,17 @@ export default async function mount(root, context) {
     function buildModuleModelOptions() {
         const settings = state.modelSettings;
         const options = make("div", "module-codegen-ui-module-toolbar module-codegen-ui-module-options");
-        const registered = registeredModels.get(settings?.baseUrl) ?? new Map();
+        const source = state.modelSource;
+        const registeredKey = source + ":" + (settings?.baseUrl ?? "");
+        const registered = registeredModels.get(registeredKey) ?? new Map();
         const selectedId = () => state.selectedModel || settings?.model;
-        const model = modelPopover("模型选择", selectedId() || "选择模型", "models");
-        const effort = modelPopover(
-            "思考强度", "思考强度 · " + effortLabels.get(state.reasoningEffort), "effort"
-        );
+        const model = modelPopover("模型选择", moduleModelLabel(source, selectedId(), settings?.configured), "models");
+        const effort = modelPopover("思考强度", settings?.configured
+            ? "思考强度 · " + effortLabels.get(state.reasoningEffort) : "未接入模型", "effort");
+        if (!settings?.configured) {
+            model.trigger.disabled = true;
+            effort.trigger.disabled = true;
+        }
         options.append(model.trigger, model.panel, effort.trigger, effort.panel);
 
         function action(label, callback, selected) {
@@ -2095,7 +2185,7 @@ export default async function mount(root, context) {
                 }
                 model.panel.append(action("登记模型", () => {
                     model.panel.hidePopover();
-                    openModelRegistration(settings, registered);
+                    openModelRegistration(settings, registered, registeredKey);
                 }));
                 return;
             }
@@ -2160,14 +2250,14 @@ export default async function mount(root, context) {
         }
 
         async function loadCatalog() {
-            if (state.modelSettings?.settingsVersion !== settings.settingsVersion) return;
+            if (state.modelSource !== source || state.modelSettings?.settingsVersion !== settings.settingsVersion) return;
             if (state.modelCatalog?.loading) return;
             const pending = { loading: true };
             state.modelCatalog = pending;
             fillModels();
             fillEffort();
             try {
-                const catalog = await request("/api/ai/models");
+                const catalog = await request(modelCatalogPath(source));
                 if (state.modelCatalog !== pending) return;
                 if (catalog.settingsVersion !== settings.settingsVersion) {
                     await refreshModelState();
@@ -2184,7 +2274,7 @@ export default async function mount(root, context) {
                     notify("原选项已不可用，已恢复服务默认，请重新确认。");
                 }
                 if (activeId !== (state.selectedModel || settings.model)) {
-                    model.caption.textContent = settings.model;
+                    model.caption.textContent = moduleModelLabel(source, settings.model, true);
                 }
                 effort.caption.textContent = "思考强度 · " + effortLabels.get(state.reasoningEffort);
             } catch (error) {
@@ -2211,7 +2301,7 @@ export default async function mount(root, context) {
         return options;
     }
 
-    function openModelRegistration(settings, models) {
+    function openModelRegistration(settings, models, registeredKey) {
         const dialog = make("dialog", "module-codegen-ui-api-dialog");
         const form = make("form", "module-codegen-ui-api-dialog-form");
         const id = make("input", "module-codegen-ui-input");
@@ -2241,7 +2331,7 @@ export default async function mount(root, context) {
                 return;
             }
             models.set(id.value, supportsEffort.checked);
-            registeredModels.set(settings.baseUrl, models);
+            registeredModels.set(registeredKey, models);
             state.selectedModel = id.value === settings.model ? "" : id.value;
             state.reasoningEffort = "";
             dialog.close();
@@ -2285,12 +2375,12 @@ export default async function mount(root, context) {
         }
     }
 
-    function confirmAttachments(attachments, settings) {
+    function confirmAttachments(attachments, settings, source, model) {
         return new Promise((resolve) => {
             const dialog = make("dialog", "module-codegen-ui-api-dialog");
             const body = make("div", "module-codegen-ui-api-dialog-form module-codegen-ui-attachment-review");
             body.append(make("h2", "", "确认发送附件正文"), make("p", "",
-                `以下正文将发送至 ${settings?.baseUrl ?? ""} 的 ${state.selectedModel || settings?.model || "已配置模型"}。`));
+                `以下正文将发送至 ${settings?.baseUrl ?? ""}（${moduleModelLabel(source, model, true)}）。`));
             for (const file of attachments) {
                 body.append(make("strong", "", file.name), make("pre", "", file.content));
             }
@@ -2364,6 +2454,7 @@ export default async function mount(root, context) {
     }
 
     function buildModulePromptPanel() {
+        const configured = state.modelSettings?.configured === true;
         const panel = make("section", "module-codegen-ui-module-prompt-panel");
         const head = make("header", "module-codegen-ui-composer-head");
         const title = make("div", "module-codegen-ui-composer-title");
@@ -2375,8 +2466,8 @@ export default async function mount(root, context) {
             title,
             make(
                 "span",
-                `module-codegen-ui-badge${state.session?.buildStatus === "READY" ? " is-ready" : ""}`,
-                state.session ? state.session.buildStatus : "等待生成"
+                `module-codegen-ui-badge${configured && state.session?.buildStatus === "READY" ? " is-ready" : ""}`,
+                configured ? state.session?.buildStatus ?? "等待生成" : "待接入"
             )
         );
 
@@ -2385,7 +2476,7 @@ export default async function mount(root, context) {
         const composer = make("div", "module-codegen-ui-module-input");
         const attachment = make("button", "module-codegen-ui-button is-small", "添加附件");
         attachment.type = "button";
-        attachment.disabled = state.busy || state.readingAttachments;
+        attachment.disabled = !configured || state.busy || state.readingAttachments;
         const picker = make("input", "");
         picker.type = "file";
         picker.accept = ".txt,.md,.json";
@@ -2393,14 +2484,26 @@ export default async function mount(root, context) {
         picker.hidden = true;
         attachment.addEventListener("click", () => picker.click());
         picker.addEventListener("change", () => readModuleAttachments([...picker.files]));
-        const prompt = make("textarea", "module-codegen-ui-textarea");
-        prompt.setAttribute("aria-label", "需求描述");
-        prompt.value = state.modulePrompt;
-        prompt.placeholder = "描述模块功能、接口、风险确认和界面要求";
-        prompt.addEventListener("input", () => { state.modulePrompt = prompt.value; });
-        const generateButton = button("生成候选", "spark", "module-codegen-ui-button is-primary");
+        const prompt = configured
+            ? make("textarea", "module-codegen-ui-textarea")
+            : modelKeyInput("请输入 deepseek API key");
+        prompt.classList.add("module-codegen-ui-module-entry");
+        if (configured) {
+            prompt.setAttribute("aria-label", "需求描述");
+            prompt.value = state.modulePrompt;
+            prompt.placeholder = "描述模块功能、接口、风险确认和界面要求";
+            prompt.addEventListener("input", () => { state.modulePrompt = prompt.value; });
+        } else {
+            prompt.setAttribute("aria-label", "DeepSeek API Key");
+            prompt.dataset.modelKeySource = state.modelSource;
+            prompt.disabled = state.busy;
+            prompt.addEventListener("keydown", (event) => {
+                if (event.key === "Enter") void connectModuleModel(prompt);
+            });
+        }
+        const generateButton = button(configured ? "生成候选" : "接入", "spark", "module-codegen-ui-button is-primary");
         generateButton.disabled = state.busy || state.readingAttachments;
-        generateButton.addEventListener("click", () => generate("module"));
+        generateButton.addEventListener("click", () => configured ? generate("module") : connectModuleModel(prompt));
         composer.append(attachment, picker, prompt, generateButton);
         body.append(options, composer);
         if (state.attachments.length) {
@@ -3724,7 +3827,7 @@ export default async function mount(root, context) {
 
     function buildMotionRequestComposer() {
         const mode = motionComposerMode({
-            configured: state.modelConfigured,
+            configured: state.globalModelConfigured,
             generating: state.motionGenerating
         });
         const composer = make("section", "module-codegen-ui-motion-composer");
@@ -3788,6 +3891,131 @@ export default async function mount(root, context) {
         return workspace;
     }
 
+    function modelKeyInput(placeholder) {
+        const input = make("input", "module-codegen-ui-input");
+        input.type = "password";
+        input.autocomplete = "off";
+        input.spellcheck = false;
+        input.placeholder = placeholder;
+        return input;
+    }
+
+    function openModuleModelSettings() {
+        const dialog = make("dialog", "module-codegen-ui-api-dialog");
+        const body = make("div", "module-codegen-ui-api-dialog-form");
+        const title = make("h2", "", "模组设置");
+        title.id = "module-codegen-model-settings-title";
+        dialog.setAttribute("aria-labelledby", title.id);
+        const source = make("select", "module-codegen-ui-select");
+        for (const [value, label] of [["global", "全局 AI"], ["module", "模组专用"]]) {
+            const option = make("option", "", label);
+            option.value = value;
+            source.append(option);
+        }
+        source.value = state.modelSource;
+        const field = (label, input) => {
+            const row = make("label", "module-codegen-ui-field");
+            row.append(make("span", "module-codegen-ui-label", label), input);
+            return row;
+        };
+        const provider = make("form", "module-codegen-ui-api-dialog-form");
+        const baseUrl = make("input", "module-codegen-ui-input");
+        baseUrl.type = "url";
+        baseUrl.required = true;
+        baseUrl.placeholder = "https://provider.example/v1";
+        const model = make("input", "module-codegen-ui-input");
+        model.required = true;
+        model.maxLength = 128;
+        const apiKey = modelKeyInput("请输入模组专用 API Key");
+        apiKey.required = true;
+        const error = make("p", "module-codegen-ui-api-dialog-error");
+        error.setAttribute("role", "alert");
+        const globalSettings = make("button", "module-codegen-ui-button", "打开全局 AI 设置");
+        globalSettings.type = "button";
+        globalSettings.disabled = typeof context.openSettings !== "function";
+        globalSettings.addEventListener("click", () => {
+            dialog.close();
+            context.openSettings("ai");
+        });
+        const save = make("button", "module-codegen-ui-button is-primary", "保存模组 API");
+        save.type = "submit";
+        const clear = make("button", "module-codegen-ui-button", "清除模组凭据");
+        clear.type = "button";
+        const done = make("button", "module-codegen-ui-button", "完成");
+        done.type = "button";
+        done.addEventListener("click", () => dialog.close());
+        const actions = make("footer", "module-codegen-ui-api-dialog-actions");
+        actions.append(clear, save);
+        provider.append(field("Base URL", baseUrl), field("模型", model), field("API Key", apiKey), actions);
+        body.append(title, field("API 来源", source), globalSettings, provider, error, done);
+        dialog.append(body);
+        dialog.addEventListener("close", () => {
+            apiKey.value = "";
+            dialog.remove();
+        }, { once: true });
+
+        function showSource(settings) {
+            const dedicated = source.value === "module";
+            provider.hidden = !dedicated;
+            globalSettings.hidden = dedicated;
+            if (dedicated) {
+                baseUrl.value = settings?.mode === "CUSTOM" ? settings.baseUrl ?? "" : "";
+                model.value = settings?.mode === "CUSTOM" ? settings.model ?? "" : "";
+                clear.disabled = settings?.configured !== true;
+            }
+        }
+
+        source.addEventListener("change", async () => {
+            const selected = source.value;
+            apiKey.value = "";
+            error.textContent = "";
+            selectModelSource(selected);
+            showSource(null);
+            const loadingDedicated = selected === "module";
+            for (const control of [baseUrl, model, apiKey, save]) control.disabled = loadingDedicated;
+            const settings = await refreshModelState(selected);
+            if (source.value !== selected) return;
+            for (const control of [baseUrl, model, apiKey, save]) control.disabled = false;
+            showSource(settings);
+        });
+
+        async function updateDedicated(clearCredentials) {
+            const body = clearCredentials ? undefined : {
+                mode: "CUSTOM", baseUrl: baseUrl.value.trim(), model: model.value.trim(), apiKey: apiKey.value.trim()
+            };
+            if (body && !body.apiKey) return;
+            apiKey.value = "";
+            source.disabled = true;
+            save.disabled = true;
+            clear.disabled = true;
+            error.textContent = "";
+            try {
+                const settings = await request(modelSettingsPath("module"), {
+                    method: clearCredentials ? "DELETE" : "PUT", action: "configure-codegen-model", body
+                });
+                applyModelSettings("module", settings);
+                showSource(settings);
+                notify(clearCredentials ? "模组凭据已清除。" : "模组 API 设置已保存。");
+                render();
+            } catch (failure) {
+                error.textContent = failure.message;
+            } finally {
+                clear.disabled = state.modelSettings?.configured !== true;
+                source.disabled = false;
+                save.disabled = false;
+            }
+        }
+
+        provider.addEventListener("submit", (event) => {
+            event.preventDefault();
+            if (!save.disabled) void updateDedicated(false);
+        });
+        clear.addEventListener("click", () => updateDedicated(true));
+        showSource(state.modelSettings);
+        root.append(dialog);
+        dialog.showModal();
+    }
+
     function buildHeaderActions() {
         const actions = make("div", "module-codegen-ui-header-actions");
         const settings = button(
@@ -3795,9 +4023,10 @@ export default async function mount(root, context) {
             "settings",
             "module-codegen-ui-button is-small"
         );
-        settings.disabled = typeof context.openSettings !== "function";
-        settings.title = "打开 AI 接入设置";
-        settings.addEventListener("click", () => context.openSettings("ai"));
+        settings.disabled = state.mode === "motion"
+            ? typeof context.openSettings !== "function" : state.busy;
+        settings.addEventListener("click", () => state.mode === "module"
+            ? openModuleModelSettings() : context.openSettings("ai"));
         actions.append(settings, buildTabs());
         return actions;
     }
@@ -3829,6 +4058,15 @@ export default async function mount(root, context) {
             status.setAttribute("role", "status");
             shell.append(status);
         }
+        const keySelector = "input[data-model-key-source]";
+        const previousKey = root.querySelector(keySelector);
+        const nextKey = shell.querySelector(keySelector);
+        const restoreKeyFocus = previousKey && document.activeElement === previousKey;
+        if (previousKey && nextKey?.dataset.modelKeySource === previousKey.dataset.modelKeySource) {
+            nextKey.value = previousKey.value;
+        }
+        if (previousKey) previousKey.value = "";
+
         const previous = root.querySelector(".is-module-workspace-shell");
         if (state.mode === "module" && previous) {
             const [previousHeader, previousWorkspace, previousStatus] = previous.children;
@@ -3855,6 +4093,7 @@ export default async function mount(root, context) {
         } else {
             root.replaceChildren(shell);
         }
+        if (restoreKeyFocus && nextKey?.isConnected) nextKey.focus({ preventScroll: true });
         ensureModuleMirror();
         syncModuleMirrorFrames();
     }
@@ -3893,6 +4132,8 @@ export default async function mount(root, context) {
     globalThis.addEventListener("focus", syncPreviewAspectRatio);
     globalThis.addEventListener("message", onModuleMirrorMessage);
     globalThis.addEventListener("pagehide", closeModuleMirror);
+    const refreshGlobalAi = () => { void refreshModelState("global"); };
+    globalThis.addEventListener("orderly-ai-settings-changed", refreshGlobalAi);
     const mirrorLifecycle = new MutationObserver(() => {
         if (root.isConnected) return;
         mirrorLifecycle.disconnect();
@@ -3901,6 +4142,7 @@ export default async function mount(root, context) {
         globalThis.removeEventListener("focus", syncPreviewAspectRatio);
         globalThis.removeEventListener("message", onModuleMirrorMessage);
         globalThis.removeEventListener("pagehide", closeModuleMirror);
+        globalThis.removeEventListener("orderly-ai-settings-changed", refreshGlobalAi);
         closeModuleMirror();
     });
     mirrorLifecycle.observe(document, { childList: true, subtree: true });

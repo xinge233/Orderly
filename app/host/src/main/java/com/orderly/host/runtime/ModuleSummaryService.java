@@ -413,7 +413,7 @@ public class ModuleSummaryService {
             String moduleId,
             String storagePath,
             String contentDigest,
-            int settingsVersion,
+            long settingsVersion,
             String mode,
             String baseUrl,
             String model,

@@ -642,6 +642,7 @@ async function bootstrap() {
         onModuleActivity: applyAiModuleActivity,
         onAiSettingsChanged: (settings) => {
             state.aiSettings = normalizeAiSettings(settings);
+            globalThis.dispatchEvent(new Event("orderly-ai-settings-changed"));
             state.aiSettingsError = "";
         },
         onExecutionFinished: refreshAfterAiExecution,
@@ -2947,6 +2948,13 @@ async function mountModule(module, isCurrent = () => true) {
                 ),
             saveSettings: (values) =>
                 systemAdminApi.saveModuleSettings(module.moduleId, values),
+            refreshAiSettings: async () => {
+                const settings = await api.getAiSettings().catch(() => null);
+                if (!settings) return;
+                state.aiSettings = normalizeAiSettings(settings);
+                state.aiSettingsError = "";
+                aiDialog?.setAiSettings?.(state.aiSettings);
+            },
             isAiConfigured: async () => {
                 const settings = await api.getAiSettings();
                 return settings?.configured === true;
@@ -5818,6 +5826,7 @@ async function persistAiSettings(panel, { test = false } = {}) {
             allowDeleteDirect: deleteInput.checked
         });
         state.aiSettings = normalizeAiSettings(saved);
+        globalThis.dispatchEvent(new Event("orderly-ai-settings-changed"));
         state.aiSettingsError = "";
         aiDialog?.setAiSettings?.(state.aiSettings);
         if (test) {
@@ -5860,6 +5869,7 @@ async function clearAiSettings(panel) {
     try {
         const cleared = await api.clearAiSettings();
         state.aiSettings = normalizeAiSettings(cleared);
+        globalThis.dispatchEvent(new Event("orderly-ai-settings-changed"));
         state.aiSettingsError = "";
         aiDialog?.setAiSettings?.(state.aiSettings);
         setSettingsStatus("AI 临时凭据已清除。");

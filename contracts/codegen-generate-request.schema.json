@@ -29,6 +29,7 @@
     "model": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$" },
     "reasoningEffort": { "enum": ["low", "medium", "high", "max"] },
     "modelSettingsVersion": { "type": "integer", "minimum": 0 },
+    "modelSource": { "enum": ["global", "module"] },
     "attachmentsConfirmed": { "type": "boolean" },
     "attachments": {
       "type": "array",
@@ -152,6 +153,7 @@
     }
   },
   "dependentRequired": {
+    "modelSource": ["modelSettingsVersion"],
     "model": ["modelSettingsVersion"],
     "reasoningEffort": ["modelSettingsVersion"]
   },
@@ -160,14 +162,14 @@
       "if": { "properties": { "mode": { "const": "motion" } } },
       "then": { "properties": { "interactivePreview": { "const": false } }, "not": { "anyOf": [
         { "required": ["model"] }, { "required": ["reasoningEffort"] },
-        { "required": ["modelSettingsVersion"] }, { "required": ["attachments"] },
+        { "required": ["modelSettingsVersion"] }, { "required": ["modelSource"] }, { "required": ["attachments"] },
         { "required": ["attachmentsConfirmed"] }
       ] } }
     },
     {
       "if": { "required": ["attachments"], "properties": { "attachments": { "minItems": 1 } } },
       "then": {
-        "required": ["attachmentsConfirmed", "modelSettingsVersion"],
+        "required": ["attachmentsConfirmed", "modelSettingsVersion", "modelSource"],
         "properties": { "attachmentsConfirmed": { "const": true } }
       }
     },
