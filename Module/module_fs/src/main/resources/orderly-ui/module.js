@@ -1177,7 +1177,7 @@ export default async function mount(root, context) {
                 cancel();
                 return;
             }
-            ({ overlay, ghost } = renderDragBubbles(entry, pointerX, pointerY, view));
+            ({ overlay, ghost } = renderDragBubbles(entry, pointerX, pointerY, view, shortcut));
             row.classList.add("is-dragging");
             panel.classList.add("is-file-dragging");
             positionGhost(pointerX, pointerY);
@@ -1232,16 +1232,20 @@ export default async function mount(root, context) {
         }, options);
     }
 
-    function renderDragBubbles(entry, x, y, view) {
+    function renderDragBubbles(entry, x, y, view, shortcut) {
         const overlay = make("div", "fs-ui-drag");
         overlay.setAttribute("aria-hidden", "true");
         const ring = make("div", "fs-ui-drag-ring");
         const bounds = browser.getBoundingClientRect();
-        const left = Math.max(0, bounds.left);
-        const right = Math.min(view.innerWidth, bounds.right);
-        const radius = Math.max(0, Math.min(96, (right - left - 80) / 2, (view.innerHeight - 80) / 2));
-        const centerX = Math.min(Math.max(x, left + radius + 40), right - radius - 40);
-        const centerY = Math.min(Math.max(y, radius + 40), view.innerHeight - radius - 40);
+        const left = shortcut ? 0 : Math.max(0, bounds.left);
+        const right = shortcut ? view.innerWidth : Math.min(view.innerWidth, bounds.right);
+        const bubbleMargin = 40;
+        const clamp = (value, min, max) => max < min ? (min + max) / 2 : Math.min(Math.max(value, min), max);
+        const radius = Math.max(0, Math.min(96, (right - left - 2 * bubbleMargin) / 2,
+            (view.innerHeight - 2 * bubbleMargin) / 2));
+        const ringMargin = radius + bubbleMargin;
+        const centerX = shortcut ? x : clamp(x, left + ringMargin, right - ringMargin);
+        const centerY = shortcut ? y : clamp(y, ringMargin, view.innerHeight - ringMargin);
         ring.style.left = `${centerX}px`;
         ring.style.top = `${centerY}px`;
         const actions = [
@@ -1255,8 +1259,12 @@ export default async function mount(root, context) {
             const bubble = make("div", "fs-ui-drag-bubble");
             bubble.dataset.action = action;
             const angle = -Math.PI / 2 + index * 2 * Math.PI / actions.length;
-            const offsetX = Math.cos(angle) * radius;
-            const offsetY = Math.sin(angle) * radius;
+            let offsetX = Math.cos(angle) * radius;
+            let offsetY = Math.sin(angle) * radius;
+            if (shortcut) {
+                offsetX = clamp(centerX + offsetX, bubbleMargin, view.innerWidth - bubbleMargin) - centerX;
+                offsetY = clamp(centerY + offsetY, bubbleMargin, view.innerHeight - bubbleMargin) - centerY;
+            }
             bubble.style.left = `${offsetX}px`;
             bubble.style.top = `${offsetY}px`;
             bubble.style.setProperty("--fs-drag-start-x", `${x - centerX - offsetX}px`);
