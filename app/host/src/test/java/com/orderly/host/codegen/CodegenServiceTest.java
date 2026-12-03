@@ -386,6 +386,32 @@ class CodegenServiceTest {
     }
 
     @Test
+    void candidateRejectsSystemMotionPreferenceBeforeCreatingSession() throws Exception {
+        var context = contextWithTheme();
+        var runner = mock(CodegenProposalRunner.class);
+        when(runner.propose(any(), any(), any(), any(), any())).thenReturn(context.mapper().readTree("""
+                {"moduleId":"module_candidate","summary":"candidate","steps":[
+                    {"path":"src/main/resources/orderly-ui/module.css",
+                     "content":"@media (PREFERS-REDUCED-MOTION: reduce) {.timer {animation:none}}"}
+                ]}
+                """));
+        var service = service(context, runner, mock(CodegenPreviewService.class));
+        try {
+            var request = new CodegenService.GenerateRequest("module", "create a timer", "", "", "paper",
+                    List.of(), List.of(), List.of(), List.of());
+            assertThatThrownBy(() -> service.generate(request))
+                    .isInstanceOfSatisfying(ApiException.class, error -> {
+                        assertThat(error.code()).isEqualTo("CODEGEN_INVALID_PROPOSAL");
+                        assertThat(error.getMessage()).contains("候选 CSS 不得使用系统动效偏好",
+                                "src/main/resources/orderly-ui/module.css");
+                    });
+            assertThat(service.sessions()).isEmpty();
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
     void generateRequestKeepsMotionAnnotationsAndNodeCatalog() {
         List<Map<String, Object>> nodes = List.of(Map.of(
                 "node", "motion-node-1",
@@ -1196,6 +1222,12 @@ class CodegenServiceTest {
         when(runner.propose(any(), any(), any(), any(), any())).thenAnswer(invocation -> {
             Map<String, Object> payload = invocation.getArgument(0);
             assertThat(payload.get("moduleSchema").toString()).contains("plannerRules");
+            assertThat(payload.get("moduleUiSchema").toString()).contains("settings", "assets", "view");
+            assertThat(payload.get("moduleJavaApi").toString())
+                    .contains("ModuleResult(java.lang.String, java.util.Map<java.lang.String, java.lang.Object>)",
+                            "com.orderly.kernel.ModuleResult completed(java.lang.String)", " moveToTrash(")
+                    .doesNotContain(" success(");
+            assertThat(payload.get("themeVariables").toString()).contains("--color-surface");
             assertThat(payload.get("moduleSpi").toString())
                     .contains("com.orderly.kernel.ModuleResult execute(",
                             "com.orderly.kernel.ModuleResult rollback(");

@@ -208,12 +208,22 @@ def test_passes_host_references_to_model(monkeypatch):
     schema = {"required": ["plannerRules"], "properties": {"plannerRules": {"type": "array"}}}
     spi = ["com.orderly.kernel.ModuleResult execute(com.orderly.kernel.ModuleInvocation)"]
     variables = ["--duration-fast", "--ease-out"]
+    theme_variables = ["--color-surface"]
+    java_api = {"ModuleResult": ["ModuleResult(java.lang.String, java.util.Map)"]}
+    ui_schema = {"required": ["version", "view"]}
 
     def complete(*, system_prompt, user_content):
         context = json.loads(user_content)
         assert context["moduleSchema"] == schema
         assert context["moduleSpi"] == spi
         assert context["motionVariables"] == variables
+        assert context["themeVariables"] == theme_variables
+        assert context["moduleJavaApi"] == java_api
+        assert context["moduleUiSchema"] == ui_schema
+        assert "不得读取系统 prefers-reduced-motion" in system_prompt
+        assert "existingFiles、referenceAttachments" in system_prompt
+        assert "禁止调用上下文和现有源码中均未证实存在" in system_prompt
+        assert "Query 与 prepareSnapshot(...) 必须只读" in system_prompt
         assert "parameters: []" in system_prompt
         assert "参数类型和返回类型一致" in system_prompt
         return '{"moduleId":"module_demo","summary":"demo","steps":[{"path":"pom.xml","content":"body"}]}'
@@ -225,6 +235,9 @@ def test_passes_host_references_to_model(monkeypatch):
         "moduleSchema": schema,
         "moduleSpi": spi,
         "motionVariables": variables,
+        "themeVariables": theme_variables,
+        "moduleJavaApi": java_api,
+        "moduleUiSchema": ui_schema,
     })["moduleId"] == "module_demo"
 
 

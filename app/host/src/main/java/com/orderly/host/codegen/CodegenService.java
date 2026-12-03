@@ -14,6 +14,9 @@ import com.orderly.host.modulecontrol.ModuleRefreshService;
 import com.orderly.host.event.ExecutionJournal;
 import com.orderly.host.runtime.WorkspaceRuntime;
 import com.orderly.host.theme.ThemeCatalog;
+import com.orderly.kernel.ModuleInvocation;
+import com.orderly.kernel.ModuleResult;
+import com.orderly.kernel.ModuleRuntime;
 import com.orderly.kernel.OrderlyModule;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -26,6 +29,7 @@ import org.springframework.stereotype.Service;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Executable;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Type;
@@ -45,6 +49,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -80,6 +85,7 @@ public class CodegenService {
     private static final String PREVIEW_FRAME_SCHEMA = "contracts/codegen-generation-task.schema.json";
     private static final String PROPOSAL_SCHEMA = "contracts/codegen-proposal-result.schema.json";
     private static final String MODULE_SCHEMA = "contracts/module.schema.json";
+    private static final String MODULE_UI_SCHEMA = "contracts/module-ui.schema.json";
     private static final String FRAMEWORK_TOKENS = "static/styles/tokens.css";
     private static final List<String> THEME_STYLE_FILES = List.of("tokens.css", "motion.css");
     private static final int MAX_TEXT_FILES = 80;
@@ -519,8 +525,17 @@ public class CodegenService {
                     CodegenCssVariables.declared(currentFiles.getOrDefault(path, ""))));
         }
         payload.put("motionVariables", CodegenCssVariables.motionNames(promptVariables));
+        payload.put("themeVariables", sharedVariables.stream()
+                .filter(name -> name.length() <= 128).sorted().limit(512).toList());
         if ("module".equals(mode)) {
             payload.put("moduleSchema", readSchema(MODULE_SCHEMA));
+            payload.put("moduleUiSchema", readSchema(MODULE_UI_SCHEMA));
+            payload.put("moduleJavaApi", Map.of(
+                    "ModuleRuntime", publicSignatures(ModuleRuntime.class),
+                    "ModuleInvocation", publicSignatures(ModuleInvocation.class),
+                    "ModuleResult", publicSignatures(ModuleResult.class),
+                    "OrderlyModule", publicSignatures(OrderlyModule.class)
+            ));
             if (request.modelSettingsVersion() != null) payload.put("modelSettingsVersion", request.modelSettingsVersion());
             if (request.model() != null) payload.put("model", request.model());
             if (request.reasoningEffort() != null) payload.put("reasoningEffort", request.reasoningEffort());
@@ -1900,10 +1915,32 @@ public class CodegenService {
         return Arrays.stream(OrderlyModule.class.getDeclaredMethods())
                 .filter(method -> Modifier.isAbstract(method.getModifiers()) || "query".equals(method.getName()))
                 .sorted(Comparator.comparing(Method::getName))
-                .map(method -> method.getGenericReturnType().getTypeName() + " " + method.getName()
-                        + "(" + String.join(", ", Arrays.stream(method.getGenericParameterTypes())
-                                .map(Type::getTypeName).toList()) + ")")
+                .map(CodegenService::methodSignature)
                 .toList();
+    }
+
+    private static List<String> publicSignatures(Class<?> type) {
+        var signatures = new ArrayList<String>();
+        for (var constructor : type.getConstructors()) {
+            signatures.add(type.getSimpleName() + parameterSignature(constructor));
+        }
+        for (Method method : type.getDeclaredMethods()) {
+            if (Modifier.isPublic(method.getModifiers()) && !method.isSynthetic()) {
+                signatures.add(methodSignature(method));
+            }
+        }
+        return signatures.stream().sorted().toList();
+    }
+
+    private static String methodSignature(Method method) {
+        String prefix = Modifier.isStatic(method.getModifiers()) ? "static " : "";
+        return prefix + method.getGenericReturnType().getTypeName() + " " + method.getName()
+                + parameterSignature(method);
+    }
+
+    private static String parameterSignature(Executable executable) {
+        return "(" + String.join(", ", Arrays.stream(executable.getGenericParameterTypes())
+                .map(Type::getTypeName).toList()) + ")";
     }
 
     private Set<String> sharedMotionVariables(String themeId, boolean frameworkTarget) {
@@ -2923,6 +2960,9 @@ public class CodegenService {
     }
 
     private void validateGeneratedModuleContent(String mode, String path, String content) {
+        if (path.toLowerCase(Locale.ROOT).endsWith(".css") && CodegenCssVariables.usesSystemMotionPreference(content)) {
+            throw invalidProposal("候选 CSS 不得使用系统动效偏好：" + path);
+        }
         if (!"module".equals(mode) || !MODULE_CSS_PATH.equals(path)) {
             return;
         }

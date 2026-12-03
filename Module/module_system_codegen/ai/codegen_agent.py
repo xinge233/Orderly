@@ -212,6 +212,9 @@ def build_proposal(payload: dict[str, Any]) -> dict[str, Any]:
     catalog = payload.get("catalog")
     module_schema = payload.get("moduleSchema")
     module_spi = payload.get("moduleSpi")
+    module_java_api = payload.get("moduleJavaApi")
+    module_ui_schema = payload.get("moduleUiSchema")
+    theme_variables = payload.get("themeVariables")
     motion_variables = payload.get("motionVariables")
     motion_scopes = payload.get("motionScopes")
     motion_nodes = _motion_nodes(payload.get("motionNodes"))
@@ -234,6 +237,7 @@ def build_proposal(payload: dict[str, Any]) -> dict[str, Any]:
         },
         "existingFiles": {},
         "motionVariables": motion_variables if isinstance(motion_variables, list) else [],
+        "themeVariables": theme_variables if isinstance(theme_variables, list) else [],
         "moduleCatalog": catalog if isinstance(catalog, list) else [],
         "motionScopes": motion_scopes if isinstance(motion_scopes, list) else [],
         "motionNodes": motion_nodes,
@@ -247,6 +251,10 @@ def build_proposal(payload: dict[str, Any]) -> dict[str, Any]:
             user_prompt["moduleSchema"] = module_schema
         if isinstance(module_spi, list):
             user_prompt["moduleSpi"] = module_spi
+        if isinstance(module_java_api, dict):
+            user_prompt["moduleJavaApi"] = module_java_api
+        if isinstance(module_ui_schema, dict):
+            user_prompt["moduleUiSchema"] = module_ui_schema
     attachments = _reference_attachments(payload.get("attachments"))
     if attachments:
         user_prompt["referenceAttachments"] = attachments
