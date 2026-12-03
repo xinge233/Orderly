@@ -537,10 +537,48 @@ export default async function mount(root, context) {
     const graphSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     graphSvg.classList.add("materials-ui-graph-svg");
     graphSvg.setAttribute("viewBox", "0 0 1000 620");
-    graphSvg.setAttribute("role", "img");
+    graphSvg.setAttribute("role", "group");
     graphSvg.setAttribute("aria-label", "资料关系图");
+    const graphScope = make("select", "materials-ui-graph-scope");
+    graphScope.setAttribute("aria-label", "关系图搜索范围");
+    for (const [value, label] of [["category", "当前分类"], ["global", "全部资料"]]) {
+        const option = make("option", "", label);
+        option.value = value;
+        graphScope.append(option);
+    }
+    searchField.after(graphScope);
+    const graphTools = make("div", "materials-ui-graph-tools");
+    const overview = make("details", "materials-ui-graph-overview");
+    overview.append(make("summary", "", "全局视图"));
+    const miniSvg = document.createElementNS(graphSvg.namespaceURI, "svg");
+    miniSvg.setAttribute("aria-hidden", "true");
+    overview.append(miniSvg);
+    const categoryResize = make("div", "materials-ui-category-resize");
+    const panelStorageKey = "orderly.materials.graph-category-panel";
+    const defaultPanel = { x: 24, y: 24, width: 230, height: 320 };
+    let panelGeometry = { ...defaultPanel };
+    if (settings.rememberGraphPanel !== false) {
+        try {
+            const saved = JSON.parse(localStorage.getItem(panelStorageKey));
+            if (saved && Object.keys(defaultPanel).every((key) => Number.isFinite(saved[key]))) {
+                panelGeometry = saved;
+            }
+        } catch {
+            // The graph remains usable if storage is unavailable.
+        }
+    }
+    let graphPositions = new Map();
+    let graphBounds = { width: 1000, height: 620 };
+    let graphMatches = [];
+    let searchIndex = 0;
+    let searchCamera = null;
+    let camera = { x: 500, y: 310, scale: 1 };
+    let fitGraph = true;
+    let detailOpen = false;
+    let pendingSearch = false;
+    let connectMode = false;
     const graphEmpty = make("p", "materials-ui-state", "当前分类没有可展示的资料。");
-    graphCanvas.append(graphSvg, graphEmpty);
+    graphCanvas.append(graphSvg, graphEmpty, graphTools, overview);
     const edgeList = make("div", "materials-ui-edge-list");
     edgeList.setAttribute("aria-label", "资料关系列表");
     graphPanel.append(graphHeader, graphNotice, graphCanvas, edgeList);
@@ -577,6 +615,7 @@ export default async function mount(root, context) {
         relationDialog.dialog
     );
     root.replaceChildren(workspace);
+    const graphResizeObserver = setupGraphControls();
 
     importButton.addEventListener("click", importDialog.open);
     refreshButton.addEventListener("click", () => void refreshData());
@@ -588,6 +627,10 @@ export default async function mount(root, context) {
     window.addEventListener("blur", resetMaterialDragState);
     searchInput.addEventListener("input", () => {
         state.keyword = searchInput.value;
+        if (state.view === "relations") {
+            searchIndex = 0;
+            pendingSearch = true;
+        }
         resetBatchSelection();
         closeMoreMenu();
         renderView();
@@ -623,6 +666,7 @@ export default async function mount(root, context) {
     const disconnectObserver = new MutationObserver(() => {
         if (!workspace.isConnected) {
             cleanupRefresh();
+            graphResizeObserver.disconnect();
             disconnectObserver.disconnect();
         }
     });
@@ -717,6 +761,12 @@ export default async function mount(root, context) {
         resetBatchSelection();
         closeMoreMenu();
         state.view = view;
+        detailOpen = false;
+        connectMode = false;
+        if (view === "relations") {
+            fitGraph = true;
+            pendingSearch = Boolean(state.keyword.trim());
+        }
         state.category = "ALL";
         state.selectedId = "";
         state.connectionSourceId = "";
@@ -734,11 +784,13 @@ export default async function mount(root, context) {
         }
     }
 
-    function sortedFilteredItems() {
+    function sortedFilteredItems({
+        keyword = state.keyword, category = state.category
+    } = {}) {
         const source = state.view === "trash" ? state.trashItems : state.activeItems;
         const visible = source.filter((item) => materialMatches(item, {
-            keyword: state.keyword,
-            category: state.category,
+            keyword,
+            category,
             format: state.format
         }));
         return visible.sort((left, right) => {
@@ -772,8 +824,40 @@ export default async function mount(root, context) {
         renderFormatOptions();
         renderCategories();
 
-        const visible = sortedFilteredItems();
-        if (state.view === "relations" && !visible.some((item) => item.id === state.selectedId)) {
+        const isGraph = state.view === "relations";
+        graphScope.hidden = !isGraph;
+        if (isGraph && categoryRail.parentElement !== graphCanvas) {
+            graphCanvas.append(categoryRail, categoryResize, detailPanel);
+        } else if (!isGraph && categoryRail.parentElement === graphCanvas) {
+            body.prepend(categoryRail);
+            body.append(detailPanel);
+        }
+        detailPanel.hidden = isGraph && !detailOpen;
+        const currentCategory = sortedFilteredItems({ keyword: "" });
+        let visible = sortedFilteredItems();
+        if (isGraph) {
+            graphMatches = state.keyword.trim() ? sortedFilteredItems({
+                category: graphScope.value === "global" ? "ALL" : state.category
+            }) : [];
+            searchIndex = Math.min(searchIndex, Math.max(0, graphMatches.length - 1));
+            const match = graphMatches[searchIndex];
+            const linkedIds = new Set(state.relations.flatMap((edge) => {
+                if (edge.sourceItemId === match?.id) return [edge.targetItemId];
+                if (edge.targetItemId === match?.id) return [edge.sourceItemId];
+                return [];
+            }));
+            const nearby = match && graphScope.value === "global"
+                ? state.activeItems.filter((item) => linkedIds.has(item.id))
+                : [];
+            visible = [...new Map([...currentCategory, ...nearby].map((item) => [item.id, item])).values()];
+            const target = match || visible.find((item) => item.id === state.selectedId);
+            const top = visible.slice(0, MAX_RELATION_NODES);
+            if (target && !top.some((item) => item.id === target.id)) {
+                top.splice(Math.min(top.length, MAX_RELATION_NODES - 1), 1, target);
+            }
+            visible = top;
+        }
+        if (isGraph && !visible.some((item) => item.id === state.selectedId)) {
             state.selectedId = visible[0]?.id || "";
             state.connectionSourceId = "";
         }
@@ -784,22 +868,31 @@ export default async function mount(root, context) {
         if (state.view === "relations") {
             graphCount.textContent = `${visible.length} 个节点 · ${state.relations.length} 条已保存关系`;
             const aiRun = aiRelationRun();
-            analyzeButton.disabled = visible.length < 2 || aiRun.status === "loading";
+            analyzeButton.disabled = currentCategory.length < 2 || aiRun.status === "loading";
             analyzeButton.querySelector("span:last-child").textContent =
                 aiRun.status === "loading" ? "AI 分析中" : "AI 分析当前分类";
             clearAnalysisButton.disabled = state.aiRelations.size === 0;
             if (aiRun.error) {
                 graphNotice.dataset.state = "error";
                 graphNotice.textContent = aiRun.error;
+            } else if (connectMode) {
+                graphNotice.dataset.state = "connecting";
+                graphNotice.textContent = "请选择连线起点。";
             } else if (state.connectionSourceId) {
                 graphNotice.dataset.state = "connecting";
                 graphNotice.textContent = "已选择起点，请点击另一份资料完成连线。";
+            } else if (state.keyword.trim()) {
+                graphNotice.dataset.state = "idle";
+                graphNotice.textContent = graphMatches.length
+                    ? `${searchIndex + 1} / ${graphMatches.length} 项匹配，按回车定位下一项`
+                    : "没有匹配资料。";
             } else {
                 graphNotice.dataset.state = "idle";
                 graphNotice.textContent = "实线为已保存关系，虚线为本次会话的 AI 推测，浅线为分类或标签规则。";
             }
             renderGraph(visible);
-            renderDetail(visible.find((item) => item.id === state.selectedId) || null);
+            if (detailOpen) renderDetail(visible.find((item) => item.id === state.selectedId) || null);
+            updateGraphCamera();
             return;
         }
 
@@ -884,24 +977,249 @@ export default async function mount(root, context) {
         return [...local, ...saved, ...ai];
     }
 
-    function renderGraph(nodes) {
-        const width = 1000;
-        const height = 620;
-        const centerX = width / 2;
-        const centerY = height / 2;
-        const radius = nodes.length <= 12 ? 210 : 245;
-        const positions = new Map();
-        nodes.forEach((item, index) => {
-            const angle = nodes.length === 1
-                ? -Math.PI / 2
-                : (Math.PI * 2 * index) / nodes.length - Math.PI / 2;
-            const ring = nodes.length > 36 && index % 2 === 1 ? 0.72 : 1;
-            positions.set(item.id, {
-                x: centerX + Math.cos(angle) * radius * ring,
-                y: centerY + Math.sin(angle) * radius * ring
-            });
+    function setupGraphControls() {
+        const control = (label, text, action) => {
+            const button = make("button", "materials-ui-secondary", text);
+            button.type = "button";
+            button.title = label;
+            button.setAttribute("aria-label", label);
+            button.addEventListener("click", action);
+            return button;
+        };
+        graphTools.append(
+            control("适应全图", "⛶", () => {
+                fitGraph = true;
+                updateGraphCamera();
+            }),
+            control("放大", "+", () => zoomGraph(1.2)),
+            control("缩小", "−", () => zoomGraph(1 / 1.2))
+        );
+        const connect = control("开始连线", "开始连线", () => {
+            connectMode = !connectMode && !state.connectionSourceId;
+            state.connectionSourceId = "";
+            detailOpen = false;
+            renderView();
         });
+        graphActions.append(connect);
+        graphScope.addEventListener("change", () => {
+            searchIndex = 0;
+            pendingSearch = true;
+            if (graphScope.value === "category" && searchCamera) {
+                camera = { ...searchCamera };
+            }
+            renderView();
+        });
+        searchInput.addEventListener("keydown", (event) => {
+            if (state.view !== "relations" || event.key !== "Enter" || !graphMatches.length) return;
+            event.preventDefault();
+            searchIndex = (searchIndex + (event.shiftKey ? -1 : 1) + graphMatches.length)
+                % graphMatches.length;
+            pendingSearch = true;
+            renderView();
+        });
+
+        graphSvg.addEventListener("wheel", (event) => {
+            event.preventDefault();
+            const rect = graphSvg.getBoundingClientRect();
+            zoomGraph(event.deltaY < 0 ? 1.12 : 1 / 1.12,
+                event.clientX - rect.left - rect.width / 2,
+                event.clientY - rect.top - rect.height / 2);
+        }, { passive: false });
+        bindGraphDrag(graphSvg, (event) => {
+            if (event.target.closest("[data-node-id]")) return null;
+            const start = { ...camera };
+            return (dx, dy) => {
+                fitGraph = false;
+                camera.x = start.x - dx / start.scale;
+                camera.y = start.y - dy / start.scale;
+                updateGraphCamera();
+            };
+        });
+        graphSvg.addEventListener("click", (event) => {
+            if (event.target.closest("[data-node-id]") || !detailOpen) return;
+            detailOpen = false;
+            detailPanel.hidden = true;
+        });
+        bindGraphDrag(categoryRail, (event) => {
+            if (!event.target.closest(".materials-ui-category-title")) return null;
+            const start = { ...panelGeometry };
+            return (dx, dy) => {
+                panelGeometry.x = start.x + dx <= 30 ? 8 : start.x + dx;
+                panelGeometry.y = start.y + dy;
+                positionCategoryPanel();
+            };
+        }, saveCategoryPanel);
+        bindGraphDrag(categoryResize, () => {
+            const start = { ...panelGeometry };
+            return (dx, dy) => {
+                panelGeometry.width = start.width + dx;
+                panelGeometry.height = start.height + dy;
+                positionCategoryPanel();
+            };
+        }, saveCategoryPanel);
+        miniSvg.addEventListener("click", (event) => {
+            const transform = miniSvg.getScreenCTM();
+            if (!transform) return;
+            const position = new DOMPoint(event.clientX, event.clientY).matrixTransform(transform.inverse());
+            camera.x = position.x;
+            camera.y = position.y;
+            fitGraph = false;
+            updateGraphCamera();
+        });
+        const observer = new ResizeObserver(() => {
+            if (state.view === "relations") updateGraphCamera();
+        });
+        observer.observe(graphCanvas);
+        return observer;
+    }
+
+    function bindGraphDrag(element, begin, finish) {
+        let drag = null;
+        element.addEventListener("pointerdown", (event) => {
+            if (event.button !== 0 || !event.isPrimary) return;
+            const move = begin(event);
+            if (!move) return;
+            drag = { id: event.pointerId, x: event.clientX, y: event.clientY, move, active: false };
+            element.setPointerCapture(event.pointerId);
+        });
+        element.addEventListener("pointermove", (event) => {
+            if (!drag || event.pointerId !== drag.id) return;
+            const dx = event.clientX - drag.x;
+            const dy = event.clientY - drag.y;
+            if (!drag.active && Math.hypot(dx, dy) < 5) return;
+            drag.active = true;
+            element.dataset.dragging = "true";
+            drag.move(dx, dy);
+        });
+        const end = (event) => {
+            if (!drag || event.pointerId !== drag.id) return;
+            if (drag.active) finish?.();
+            delete element.dataset.dragging;
+            drag = null;
+        };
+        element.addEventListener("pointerup", end);
+        element.addEventListener("lostpointercapture", end);
+    }
+
+    function positionCategoryPanel() {
+        const maxWidth = Math.max(100, graphCanvas.clientWidth - 16);
+        const maxHeight = Math.max(100, graphCanvas.clientHeight - 16);
+        const { x, y, width, height } = panelGeometry;
+        const w = Math.min(maxWidth, Math.min(420, Math.max(175, width)));
+        const h = Math.min(maxHeight, Math.max(120, height));
+        const left = Math.max(8, Math.min(x, graphCanvas.clientWidth - w - 8));
+        const top = Math.max(8, Math.min(y, graphCanvas.clientHeight - h - 8));
+        for (const [property, value] of Object.entries({ left, top, width: w, height: h })) {
+            categoryRail.style.setProperty("--materials-panel-" + property, value + "px");
+        }
+        categoryResize.style.left = (left + w - 15) + "px";
+        categoryResize.style.top = (top + h - 15) + "px";
+    }
+
+    function saveCategoryPanel() {
+        if (settings.rememberGraphPanel === false) return;
+        try {
+            localStorage.setItem(panelStorageKey, JSON.stringify(panelGeometry));
+        } catch {
+            // Storage is optional.
+        }
+    }
+
+    function zoomGraph(factor, offsetX = 0, offsetY = 0) {
+        const previous = camera.scale;
+        camera.scale = Math.max(0.12, Math.min(3, previous * factor));
+        camera.x += offsetX * (1 / previous - 1 / camera.scale);
+        camera.y += offsetY * (1 / previous - 1 / camera.scale);
+        fitGraph = false;
+        updateGraphCamera();
+    }
+
+    function updateGraphCamera() {
+        const width = graphSvg.clientWidth;
+        const height = graphSvg.clientHeight;
+        if (!width || !height) return;
+        if (fitGraph) {
+            const leftSpace = Math.min(250, width * 0.28);
+            camera.scale = Math.min(1.1, (width - leftSpace) / graphBounds.width, height / graphBounds.height);
+            camera.x = graphBounds.width / 2 - leftSpace / (2 * camera.scale);
+            camera.y = graphBounds.height / 2;
+        }
+        const worldWidth = width / camera.scale;
+        const worldHeight = height / camera.scale;
+        const left = camera.x - worldWidth / 2;
+        const top = camera.y - worldHeight / 2;
+        graphSvg.setAttribute("viewBox", [left, top, worldWidth, worldHeight].join(" "));
+        const viewport = miniSvg.lastElementChild;
+        if (viewport) {
+            viewport.setAttribute("x", left);
+            viewport.setAttribute("y", top);
+            viewport.setAttribute("width", worldWidth);
+            viewport.setAttribute("height", worldHeight);
+        }
+        positionCategoryPanel();
+        const position = graphPositions.get(state.selectedId);
+        if (!position || !detailOpen) return;
+        const x = (position.x - left) * camera.scale;
+        const y = (position.y - top) * camera.scale;
+        const gap = 86 * camera.scale + 12;
+        const panelWidth = detailPanel.offsetWidth;
+        const maxLeft = Math.max(8, width - panelWidth - 8);
+        const preferred = x + gap <= maxLeft ? x + gap : x - gap - panelWidth;
+        detailPanel.style.left = Math.max(8, Math.min(preferred, maxLeft)) + "px";
+        detailPanel.style.top = Math.max(8, Math.min(y - 35, height - detailPanel.offsetHeight - 8)) + "px";
+    }
+
+    function updateMinimap(edges) {
+        const ns = graphSvg.namespaceURI;
+        miniSvg.setAttribute("viewBox", [0, 0, graphBounds.width, graphBounds.height].join(" "));
+        const content = [];
+        for (const edge of edges) {
+            const start = graphPositions.get(edge.sourceItemId);
+            const end = graphPositions.get(edge.targetItemId);
+            if (!start || !end) continue;
+            const line = document.createElementNS(ns, "line");
+            for (const [key, value] of Object.entries({ x1: start.x, y1: start.y, x2: end.x, y2: end.y })) {
+                line.setAttribute(key, value);
+            }
+            content.push(line);
+        }
+        for (const { x, y } of graphPositions.values()) {
+            const dot = document.createElementNS(ns, "circle");
+            dot.setAttribute("cx", x);
+            dot.setAttribute("cy", y);
+            dot.setAttribute("r", "13");
+            content.push(dot);
+        }
+        miniSvg.replaceChildren(...content, document.createElementNS(ns, "rect"));
+    }
+
+    function renderGraph(nodes) {
         const edges = graphEdges(nodes);
+        const columns = Math.max(2, Math.min(8, Math.ceil(Math.sqrt(nodes.length))));
+        const width = Math.max(650, columns * 220 + 100);
+        const height = Math.max(560, Math.ceil(nodes.length / columns) * 185 + 120);
+        graphBounds = { width, height };
+        const positions = new Map(nodes.map((item, index) => {
+            const column = index % columns;
+            const row = Math.floor(index / columns);
+            const count = Math.min(columns, nodes.length - row * columns);
+            return [item.id, {
+                x: width / 2 + (column - (count - 1) / 2) * 220,
+                y: 120 + row * 185
+            }];
+        }));
+        if (nodes.length === 3 && edges.length) {
+            const center = [...nodes].sort((left, right) => {
+                const degree = (item) => edges.filter((edge) =>
+                    edge.sourceItemId === item.id || edge.targetItemId === item.id).length;
+                return degree(right) - degree(left);
+            })[0];
+            positions.set(center.id, { x: width / 2, y: 150 });
+            nodes.filter((item) => item.id !== center.id).forEach((item, index) => {
+                positions.set(item.id, { x: width / 2 + (index ? 130 : -130), y: 365 });
+            });
+        }
+        graphPositions = positions;
         const titleLookup = new Map(nodes.map((item) => [
             item.id,
             String(item.title || item.fileName || item.id)
@@ -927,6 +1245,7 @@ export default async function mount(root, context) {
             `资料关系图，${nodes.length} 个节点，${edges.length} 条关系`
         );
         graphEmpty.hidden = nodes.length > 0;
+        graphCanvas.dataset.empty = String(!nodes.length);
 
         edges.forEach((edge) => {
             const sourcePosition = positions.get(edge.sourceItemId);
@@ -934,11 +1253,13 @@ export default async function mount(root, context) {
             if (!sourcePosition || !targetPosition) {
                 return;
             }
-            const line = document.createElementNS(namespace, "line");
-            line.setAttribute("x1", String(sourcePosition.x));
-            line.setAttribute("y1", String(sourcePosition.y));
-            line.setAttribute("x2", String(targetPosition.x));
-            line.setAttribute("y2", String(targetPosition.y));
+            const line = document.createElementNS(namespace, "path");
+            const { x: x1, y: y1 } = sourcePosition;
+            const { x: x2, y: y2 } = targetPosition;
+            const vertical = Math.abs(y2 - y1) >= Math.abs(x2 - x1) / 2;
+            const dx = vertical ? 0 : Math.sign(x2 - x1) * 86;
+            const dy = vertical ? Math.sign(y2 - y1) * 55 : 0;
+            line.setAttribute("d", `M ${x1 + dx} ${y1 + dy} Q ${(x1 + x2) / 2 + (vertical ? 24 : 0)} ${(y1 + y2) / 2 + (vertical ? 0 : -18)} ${x2 - dx} ${y2 - dy}`);
             line.classList.add("materials-ui-graph-edge", `is-${edge.source}`);
             if (edge.directed) {
                 line.setAttribute("marker-end", "url(#materials-ui-graph-arrow)");
@@ -982,19 +1303,27 @@ export default async function mount(root, context) {
                 `${item.title || item.fileName || item.id}${item.id === state.connectionSourceId ? "，关系起点" : ""}`
             );
             group.setAttribute("transform", `translate(${position.x} ${position.y})`);
-            const circle = document.createElementNS(namespace, "circle");
-            circle.setAttribute("r", "45");
-            circle.classList.add("materials-ui-graph-node-circle");
+            const card = document.createElementNS(namespace, "rect");
+            card.setAttribute("x", "-86");
+            card.setAttribute("y", "-55");
+            card.setAttribute("width", "172");
+            card.setAttribute("height", "110");
+            card.setAttribute("rx", "18");
+            card.classList.add("materials-ui-graph-node-circle");
+            group.dataset.match = String(graphMatches.some((match) => match.id === item.id));
+            const file = document.createElementNS(namespace, "path");
+            file.setAttribute("d", "M-10 -33H3L10 -26V-11H-10Z M3 -33V-26H10");
+            file.classList.add("materials-ui-graph-file-icon");
             const format = document.createElementNS(namespace, "text");
-            format.setAttribute("y", "-4");
+            format.setAttribute("y", "10");
             format.classList.add("materials-ui-graph-node-format");
             format.textContent = String(item.format || "FILE").toUpperCase();
             const label = document.createElementNS(namespace, "text");
-            label.setAttribute("y", "16");
+            label.setAttribute("y", "33");
             label.classList.add("materials-ui-graph-node-label");
             const title = String(item.title || item.fileName || "未命名资料");
             label.textContent = title.length > 12 ? `${title.slice(0, 12)}…` : title;
-            group.append(circle, format, label);
+            group.append(card, file, format, label);
             const activate = () => {
                 if (state.connectionSourceId
                         && state.connectionSourceId !== item.id) {
@@ -1006,10 +1335,26 @@ export default async function mount(root, context) {
                     return;
                 }
                 state.selectedId = item.id;
-                state.connectionSourceId = "";
-                renderView();
+                detailOpen = !connectMode;
+                state.connectionSourceId = connectMode ? item.id : "";
+                if (connectMode) {
+                    connectMode = false;
+                    renderView();
+                } else {
+                    for (const node of graphSvg.querySelectorAll("[data-node-id]")) {
+                        node.dataset.selected = String(node.dataset.nodeId === item.id);
+                    }
+                    detailPanel.hidden = false;
+                    renderDetail(item);
+                    updateGraphCamera();
+                }
             };
             group.addEventListener("click", activate);
+            group.addEventListener("dblclick", () => {
+                if (!connectMode && !state.connectionSourceId && !relationDialog.dialog.open) {
+                    void openMaterial(item);
+                }
+            });
             group.addEventListener("keydown", (event) => {
                 if (event.key === "Enter" || event.key === " ") {
                     event.preventDefault();
@@ -1019,6 +1364,22 @@ export default async function mount(root, context) {
             graphSvg.append(group);
         });
         renderEdgeList(edges, titleLookup, nodes);
+        updateMinimap(edges);
+        if (pendingSearch) {
+            pendingSearch = false;
+            if (state.keyword.trim()) {
+                searchCamera ??= { ...camera };
+                const position = positions.get(graphMatches[searchIndex]?.id);
+                if (position) {
+                    Object.assign(camera, position);
+                    fitGraph = false;
+                }
+            } else if (searchCamera) {
+                camera = searchCamera;
+                searchCamera = null;
+                fitGraph = false;
+            }
+        }
     }
 
     function renderEdgeList(edges, titleLookup, nodes) {
@@ -1077,7 +1438,7 @@ export default async function mount(root, context) {
     async function analyzeCategoryRelations() {
         const categoryKey = graphCategoryKey();
         const analysisCategory = state.category === "ALL" ? null : state.category;
-        const nodes = sortedFilteredItems().slice(0, MAX_RELATION_NODES);
+        const nodes = sortedFilteredItems({ keyword: "" }).slice(0, MAX_RELATION_NODES);
         if (nodes.length < 2) {
             context.toast?.("当前分类至少需要两份资料", "error");
             return;
@@ -1166,6 +1527,35 @@ export default async function mount(root, context) {
         categories.forEach(([category, count]) => {
             nodes.push(categoryButton(category, category, count));
         });
+        if (state.view === "relations") {
+            const current = sortedFilteredItems({ keyword: "" }).slice(0, MAX_RELATION_NODES);
+            const files = make("div", "materials-ui-category-files");
+            for (const item of current) {
+                const button = make("button", "materials-ui-category-file");
+                button.type = "button";
+                button.append(iconNode(context, "file", 14), make("span", "", item.title || item.fileName));
+                button.addEventListener("click", () => {
+                    const position = graphPositions.get(item.id);
+                    if (!position) return;
+                    Object.assign(camera, position);
+                    fitGraph = false;
+                    state.selectedId = item.id;
+                    detailOpen = true;
+                    renderView();
+                });
+                files.append(button);
+            }
+            const currentIndex = state.category === "ALL" ? 0
+                : categories.findIndex(([category]) => category === state.category) + 1;
+            nodes.splice(currentIndex + 1, 0, files);
+            const uncategorized = source.filter((item) => !String(item.category ?? "").trim()).length;
+            const uncategorizedButton = categoryButton("", "未分类", uncategorized);
+            nodes.push(uncategorizedButton);
+            if (state.category === "") {
+                nodes.splice(nodes.indexOf(files), 1);
+                nodes.push(files);
+            }
+        }
         categoryRail.replaceChildren(
             make("h2", "materials-ui-category-title", "分类"),
             ...nodes
@@ -1182,6 +1572,11 @@ export default async function mount(root, context) {
         );
         button.addEventListener("click", () => {
             state.category = value;
+            detailOpen = false;
+            fitGraph = true;
+            searchCamera = null;
+            searchIndex = 0;
+            pendingSearch = Boolean(state.keyword.trim());
             state.selectedId = "";
             state.connectionSourceId = "";
             resetBatchSelection();

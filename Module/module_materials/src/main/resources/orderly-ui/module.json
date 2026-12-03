@@ -31,6 +31,12 @@
       "title": "自动生成全部资料摘要",
       "type": "boolean",
       "default": false
+    },
+    {
+      "key": "rememberGraphPanel",
+      "title": "记住分类面板位置和尺寸",
+      "type": "boolean",
+      "default": true
     }
   ],
   "examples": [

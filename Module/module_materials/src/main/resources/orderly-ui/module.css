@@ -1,4 +1,5 @@
 .materials-ui {
+    --materials-ui-accent: var(--color-accent);
     --materials-ui-accent-soft: color-mix(in srgb, var(--color-accent) 12%, transparent);
     display: grid;
     gap: var(--space-5);
@@ -1296,4 +1297,186 @@ textarea.materials-ui-field-control {
     .materials-ui-row-date {
         display: none;
     }
+}
+
+/* The relationship graph owns its canvas and overlays. */
+.materials-ui-body[data-view="relations"] {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.materials-ui-graph-canvas {
+    height: clamp(520px, 68vh, 920px);
+    overflow: hidden;
+    isolation: isolate;
+}
+
+.materials-ui-graph-canvas > .materials-ui-graph-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    min-width: 0;
+    height: 100%;
+    min-height: 0;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+}
+
+.materials-ui-graph-svg[data-dragging] {
+    cursor: grabbing;
+}
+
+.materials-ui-graph-canvas > .materials-ui-categories,
+.materials-ui-graph-canvas > .materials-ui-detail,
+.materials-ui-graph-overview {
+    position: absolute;
+    z-index: 1;
+    box-sizing: border-box;
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    box-shadow: var(--shadow-soft);
+}
+
+.materials-ui-graph-canvas > .materials-ui-categories {
+    left: var(--materials-panel-left, 24px);
+    top: var(--materials-panel-top, 24px);
+    width: var(--materials-panel-width, 230px);
+    height: var(--materials-panel-height, 320px);
+    max-height: none;
+    overflow: auto;
+}
+
+.materials-ui-graph-canvas .materials-ui-category-title {
+    cursor: move;
+    touch-action: none;
+    user-select: none;
+}
+
+.materials-ui-category-resize {
+    position: absolute;
+    z-index: 2;
+    width: 15px;
+    height: 15px;
+    border-right: 2px solid var(--color-line);
+    border-bottom: 2px solid var(--color-line);
+    cursor: nwse-resize;
+    touch-action: none;
+}
+
+.materials-ui-graph-canvas > .materials-ui-detail {
+    z-index: 3;
+    width: min(340px, calc(100% - 16px));
+    max-height: calc(100% - 16px);
+    overflow: auto;
+}
+
+.materials-ui-graph-canvas > .materials-ui-detail[hidden],
+.materials-ui-graph-scope[hidden] {
+    display: none;
+}
+
+.materials-ui-graph-scope {
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-sm);
+    padding: var(--space-2);
+    color: var(--color-text);
+    background: var(--color-surface);
+    font: inherit;
+}
+
+.materials-ui-graph-tools {
+    position: absolute;
+    z-index: 2;
+    top: var(--space-3);
+    right: var(--space-3);
+    display: grid;
+    gap: var(--space-1);
+}
+
+.materials-ui-graph-tools > button {
+    min-width: 40px;
+    justify-content: center;
+}
+
+.materials-ui-graph-overview {
+    right: var(--space-3);
+    bottom: var(--space-3);
+    z-index: 2;
+    padding: var(--space-2);
+}
+
+.materials-ui-graph-overview > summary {
+    cursor: pointer;
+}
+
+.materials-ui-graph-overview > svg {
+    display: block;
+    width: 140px;
+    height: 90px;
+    cursor: crosshair;
+}
+
+.materials-ui-graph-overview line {
+    stroke: var(--color-text-soft);
+    stroke-width: 4;
+}
+
+.materials-ui-graph-overview circle {
+    fill: var(--color-text-soft);
+}
+
+.materials-ui-graph-overview rect {
+    fill: none;
+    stroke: var(--materials-ui-accent);
+    stroke-width: 6;
+}
+
+.materials-ui-graph-edge {
+    fill: none;
+}
+
+.materials-ui-graph-node[data-match="true"] .materials-ui-graph-node-circle {
+    stroke: var(--materials-ui-accent);
+    stroke-width: 3;
+}
+
+.materials-ui-graph-file-icon {
+    fill: none;
+    stroke: var(--color-text);
+    stroke-width: 2;
+    stroke-linejoin: round;
+}
+
+.materials-ui-graph-canvas[data-empty="true"] .materials-ui-graph-overview {
+    display: none;
+}
+
+.materials-ui-graph-canvas > .materials-ui-state {
+    pointer-events: none;
+}
+
+.materials-ui-category-files {
+    display: grid;
+    margin-inline-start: var(--space-3);
+    border-inline-start: 1px solid var(--color-line);
+}
+
+.materials-ui-category-file {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+    padding: var(--space-2);
+    border: 0;
+    background: transparent;
+    color: var(--color-text);
+    text-align: start;
+    cursor: pointer;
+}
+
+.materials-ui-category-file > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
