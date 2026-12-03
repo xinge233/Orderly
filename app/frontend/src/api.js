@@ -345,6 +345,22 @@ export class OrderlyApi {
         return this.request("/api/file-browser-location", options);
     }
 
+    getFileBrowserShortcuts(options) {
+        return this.request("/api/file-browser-shortcuts", options);
+    }
+
+    saveFileBrowserShortcuts(shortcuts, options = {}) {
+        return this.request("/api/file-browser-shortcuts", {
+            ...options,
+            method: "PUT",
+            headers: {
+                ...options.headers,
+                "X-Orderly-Action": "save-file-browser-shortcuts"
+            },
+            body: { shortcuts }
+        });
+    }
+
     prepareFileBrowserMutation(request) {
         return this.request("/api/file-browser-mutations", {
             method: "POST",

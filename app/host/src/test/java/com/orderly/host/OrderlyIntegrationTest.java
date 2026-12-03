@@ -13,6 +13,7 @@ import com.orderly.host.plan.PlanService;
 import com.orderly.host.plan.PlanStatus;
 import com.orderly.host.plan.PlanView;
 import com.orderly.host.reminder.ReminderScheduler;
+import com.orderly.host.runtime.FileBrowserShortcutsService;
 import com.orderly.host.runtime.WorkspaceRuntime;
 import com.orderly.host.system.SystemFeatureService;
 import com.orderly.kernel.ModuleReminder;
@@ -434,6 +435,98 @@ class OrderlyIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.volumeId").value(""))
                 .andExpect(jsonPath("$.path").value(""));
+    }
+
+    @Test
+    void savesFileBrowserShortcutsWithoutAnActiveGrant() throws Exception {
+        String endpoint = "/api/file-browser-shortcuts";
+        String action = "save-file-browser-shortcuts";
+        String unavailableRoot = UUID.randomUUID().toString();
+        var folder = objectMapper.createObjectNode()
+                .put("rootId", unavailableRoot)
+                .put("path", "parent\\child")
+                .put("name", "child")
+                .put("directory", true)
+                .put("side", "left");
+        var file = folder.deepCopy()
+                .put("path", "report.txt")
+                .put("name", "report.txt")
+                .put("directory", false)
+                .put("side", "right");
+        var request = objectMapper.createObjectNode();
+        request.putArray("shortcuts").add(folder).add(file);
+
+        mockMvc.perform(get(endpoint))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.shortcuts").isEmpty());
+        mockMvc.perform(put(endpoint)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(request.toString()))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(put(endpoint).header("X-Orderly-Action", action)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(request.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.shortcuts[0].path").value("parent/child"))
+                .andExpect(jsonPath("$.shortcuts[0].side").value("left"))
+                .andExpect(jsonPath("$.shortcuts[1].directory").value(false))
+                .andExpect(jsonPath("$.shortcuts[1].side").value("right"));
+
+        for (String unsafe : List.of("/root", "\\\\server\\share", "C:folder", "C:\\folder",
+                "../outside", "parent\\..\\outside", "parent/./child")) {
+            folder.put("path", unsafe);
+            mockMvc.perform(put(endpoint).header("X-Orderly-Action", action)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(request.toString()))
+                    .andExpect(status().isBadRequest());
+        }
+
+        folder.put("path", "parent/child").put("side", "center");
+        mockMvc.perform(put(endpoint).header("X-Orderly-Action", action)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(request.toString()))
+                .andExpect(status().isBadRequest());
+        folder.put("side", "left").put("directory", "true");
+        mockMvc.perform(put(endpoint).header("X-Orderly-Action", action)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(request.toString()))
+                .andExpect(status().isBadRequest());
+
+        String tooMany = objectMapper.writeValueAsString(
+                Map.of("shortcuts", java.util.Collections.nCopies(81, file)));
+        mockMvc.perform(put(endpoint).header("X-Orderly-Action", action)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(tooMany))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(get(endpoint))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.shortcuts.length()").value(2))
+                .andExpect(jsonPath("$.shortcuts[0].rootId").value(unavailableRoot))
+                .andExpect(jsonPath("$.shortcuts[0].path").value("parent/child"));
+
+        var reloaded = new FileBrowserShortcutsService(TEST_DATA, objectMapper);
+        assertThat(reloaded.current().shortcuts())
+                .containsExactly(
+                        new FileBrowserShortcutsService.Shortcut(
+                                unavailableRoot, "parent/child", "child", true, "left"),
+                        new FileBrowserShortcutsService.Shortcut(
+                                unavailableRoot, "report.txt", "report.txt", false, "right")
+                );
+
+        Path stateFile = Path.of(TEST_DATA, "file-browser-shortcuts.json");
+        Files.writeString(stateFile, "malformed json");
+        mockMvc.perform(get(endpoint)).andExpect(status().isInternalServerError());
+        Files.writeString(stateFile, "{\"shortcuts\":[{}]}");
+        mockMvc.perform(get(endpoint)).andExpect(status().isInternalServerError());
+        mockMvc.perform(get("/api/health")).andExpect(status().isOk());
+
+        mockMvc.perform(put(endpoint).header("X-Orderly-Action", action)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"shortcuts\":[]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.shortcuts").isEmpty());
+        assertThat(reloaded.current().shortcuts()).isEmpty();
     }
 
     @Test
