@@ -27,6 +27,7 @@ const SUMMARY_FORMATS = new Set([
 ]);
 const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
 const MAX_RELATION_NODES = 80;
+const GRAPH_ICON_HALF_SIZE = 24;
 const RELATION_TYPES = Object.freeze([
     { value: "related", label: "相关资料", directed: false },
     { value: "same_topic", label: "同一主题", directed: false },
@@ -428,10 +429,9 @@ export default async function mount(root, context) {
 
     const header = make("header", "materials-ui-header");
     const heading = make("div", "materials-ui-heading");
-    const eyebrow = make("p", "materials-ui-eyebrow", "LOCAL MATERIALS");
     const title = make("h1", "materials-ui-title", context.module?.title || "资料管理");
     const summary = make("p", "materials-ui-summary");
-    heading.append(eyebrow, title, summary);
+    heading.append(title, summary);
 
     const headerActions = make("div", "materials-ui-header-actions");
     const importButton = iconTextButton(context, "file", "导入资料", "materials-ui-primary");
@@ -579,9 +579,7 @@ export default async function mount(root, context) {
     let connectMode = false;
     const graphEmpty = make("p", "materials-ui-state", "当前分类没有可展示的资料。");
     graphCanvas.append(graphSvg, graphEmpty, graphTools, overview);
-    const edgeList = make("div", "materials-ui-edge-list");
-    edgeList.setAttribute("aria-label", "资料关系列表");
-    graphPanel.append(graphHeader, graphNotice, graphCanvas, edgeList);
+    graphPanel.append(graphHeader, graphNotice, graphCanvas);
 
     const detailPanel = make("aside", "materials-ui-detail");
     body.append(categoryRail, listPanel, graphPanel, detailPanel);
@@ -827,8 +825,10 @@ export default async function mount(root, context) {
         const isGraph = state.view === "relations";
         graphScope.hidden = !isGraph;
         if (isGraph && categoryRail.parentElement !== graphCanvas) {
+            graphPanel.prepend(controls);
             graphCanvas.append(categoryRail, categoryResize, detailPanel);
         } else if (!isGraph && categoryRail.parentElement === graphCanvas) {
+            workspace.insertBefore(controls, body);
             body.prepend(categoryRail);
             body.append(detailPanel);
         }
@@ -1161,7 +1161,7 @@ export default async function mount(root, context) {
         if (!position || !detailOpen) return;
         const x = (position.x - left) * camera.scale;
         const y = (position.y - top) * camera.scale;
-        const gap = 86 * camera.scale + 12;
+        const gap = GRAPH_ICON_HALF_SIZE * camera.scale + 12;
         const panelWidth = detailPanel.offsetWidth;
         const maxLeft = Math.max(8, width - panelWidth - 8);
         const preferred = x + gap <= maxLeft ? x + gap : x - gap - panelWidth;
@@ -1257,8 +1257,8 @@ export default async function mount(root, context) {
             const { x: x1, y: y1 } = sourcePosition;
             const { x: x2, y: y2 } = targetPosition;
             const vertical = Math.abs(y2 - y1) >= Math.abs(x2 - x1) / 2;
-            const dx = vertical ? 0 : Math.sign(x2 - x1) * 86;
-            const dy = vertical ? Math.sign(y2 - y1) * 55 : 0;
+            const dx = vertical ? 0 : Math.sign(x2 - x1) * GRAPH_ICON_HALF_SIZE;
+            const dy = vertical ? Math.sign(y2 - y1) * GRAPH_ICON_HALF_SIZE : 0;
             line.setAttribute("d", `M ${x1 + dx} ${y1 + dy} Q ${(x1 + x2) / 2 + (vertical ? 24 : 0)} ${(y1 + y2) / 2 + (vertical ? 0 : -18)} ${x2 - dx} ${y2 - dy}`);
             line.classList.add("materials-ui-graph-edge", `is-${edge.source}`);
             if (edge.directed) {
@@ -1304,26 +1304,23 @@ export default async function mount(root, context) {
             );
             group.setAttribute("transform", `translate(${position.x} ${position.y})`);
             const card = document.createElementNS(namespace, "rect");
-            card.setAttribute("x", "-86");
-            card.setAttribute("y", "-55");
-            card.setAttribute("width", "172");
-            card.setAttribute("height", "110");
-            card.setAttribute("rx", "18");
-            card.classList.add("materials-ui-graph-node-circle");
+            card.setAttribute("x", -GRAPH_ICON_HALF_SIZE);
+            card.setAttribute("y", -GRAPH_ICON_HALF_SIZE);
+            card.setAttribute("width", GRAPH_ICON_HALF_SIZE * 2);
+            card.setAttribute("height", GRAPH_ICON_HALF_SIZE * 2);
+            card.setAttribute("rx", "10");
+            card.classList.add("materials-ui-graph-node-icon-box");
             group.dataset.match = String(graphMatches.some((match) => match.id === item.id));
             const file = document.createElementNS(namespace, "path");
-            file.setAttribute("d", "M-10 -33H3L10 -26V-11H-10Z M3 -33V-26H10");
+            file.setAttribute("d", "M-10 -12H3L10 -5V12H-10Z M3 -12V-5H10");
             file.classList.add("materials-ui-graph-file-icon");
-            const format = document.createElementNS(namespace, "text");
-            format.setAttribute("y", "10");
-            format.classList.add("materials-ui-graph-node-format");
-            format.textContent = String(item.format || "FILE").toUpperCase();
             const label = document.createElementNS(namespace, "text");
-            label.setAttribute("y", "33");
+            label.setAttribute("y", String(-GRAPH_ICON_HALF_SIZE - 9));
             label.classList.add("materials-ui-graph-node-label");
             const title = String(item.title || item.fileName || "未命名资料");
-            label.textContent = title.length > 12 ? `${title.slice(0, 12)}…` : title;
-            group.append(card, file, format, label);
+            const characters = Array.from(title);
+            label.textContent = characters.length > 18 ? characters.slice(0, 18).join("") + "…" : title;
+            group.append(card, file, label);
             const activate = () => {
                 if (state.connectionSourceId
                         && state.connectionSourceId !== item.id) {
@@ -1363,7 +1360,6 @@ export default async function mount(root, context) {
             });
             graphSvg.append(group);
         });
-        renderEdgeList(edges, titleLookup, nodes);
         updateMinimap(edges);
         if (pendingSearch) {
             pendingSearch = false;
@@ -1380,59 +1376,6 @@ export default async function mount(root, context) {
                 fitGraph = false;
             }
         }
-    }
-
-    function renderEdgeList(edges, titleLookup, nodes) {
-        if (!edges.length) {
-            edgeList.replaceChildren(make(
-                "p",
-                "materials-ui-edge-empty",
-                "当前分类暂无关系。点击“开始连线”或使用 AI 分析添加关系。"
-            ));
-            return;
-        }
-        const rows = edges.slice(0, 60).map((edge) => {
-            const row = make("div", "materials-ui-edge-row");
-            row.dataset.source = edge.source;
-            const copy = make("div", "materials-ui-edge-copy");
-            const sourceTitle = titleLookup.get(edge.sourceItemId) || edge.sourceItemId;
-            const targetTitle = titleLookup.get(edge.targetItemId) || edge.targetItemId;
-            copy.append(
-                make("strong", "", edge.label || edge.relationType),
-                make("span", "", `${sourceTitle} ${edge.directed ? "→" : "↔"} ${targetTitle}`),
-                edge.reason ? make("small", "", edge.reason) : make("span")
-            );
-            row.append(copy);
-            if (edge.source === "ai") {
-                const save = make("button", "materials-ui-edge-save", "保存");
-                save.type = "button";
-                save.addEventListener("click", () => {
-                    const sourceItem = nodes.find((item) => item.id === edge.sourceItemId);
-                    const targetItem = nodes.find((item) => item.id === edge.targetItemId);
-                    if (sourceItem && targetItem) {
-                        relationDialog.openCreate(
-                            sourceItem.id,
-                            targetItem.id,
-                            nodes,
-                            {
-                                relationType: edge.relationType,
-                                note: edge.reason
-                            }
-                        );
-                    }
-                });
-                row.append(save);
-            }
-            return row;
-        });
-        if (edges.length > rows.length) {
-            rows.push(make(
-                "p",
-                "materials-ui-edge-empty",
-                `仅显示前 ${rows.length} 条关系，可缩小分类范围查看。`
-            ));
-        }
-        edgeList.replaceChildren(...rows);
     }
 
     async function analyzeCategoryRelations() {
@@ -1992,8 +1935,8 @@ export default async function mount(root, context) {
         const panel = make("section", "materials-ui-relation-inspector");
         const heading = make("h3", "materials-ui-detail-summary-title");
         heading.append(iconNode(context, "route", 16), make("span", "", "资料关系"));
-        const nodes = sortedFilteredItems();
-        const nodeIds = new Set(nodes.map((entry) => entry.id));
+        const nodes = state.activeItems.filter((entry) => graphPositions.has(entry.id));
+        const nodeIds = new Set(graphPositions.keys());
         const titleById = new Map(nodes.map((entry) => [
             entry.id,
             entry.title || entry.fileName || entry.id

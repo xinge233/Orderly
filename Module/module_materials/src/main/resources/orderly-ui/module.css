@@ -2,7 +2,7 @@
     --materials-ui-accent: var(--color-accent);
     --materials-ui-accent-soft: color-mix(in srgb, var(--color-accent) 12%, transparent);
     display: grid;
-    gap: var(--space-5);
+    gap: var(--space-3);
     min-width: 0;
     position: relative;
 }
@@ -143,22 +143,18 @@
 }
 
 .materials-ui-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 var(--space-3);
     min-width: 0;
-}
-
-.materials-ui-eyebrow {
-    margin: 0 0 var(--space-2);
-    color: var(--color-text-soft);
-    font-family: var(--font-mono);
-    font-size: var(--font-size-caption);
-    letter-spacing: 0;
 }
 
 .materials-ui-title {
     margin: 0;
     color: var(--color-text);
     font-family: var(--font-display);
-    font-size: clamp(1.8rem, 3vw, 2.7rem);
+    font-size: clamp(1.25rem, 2vw, 1.65rem);
     font-weight: 600;
     letter-spacing: 0;
 }
@@ -172,8 +168,8 @@
 }
 
 .materials-ui-summary {
-    margin: var(--space-2) 0 0;
-    font-size: var(--font-size-body);
+    margin: 0;
+    font-size: var(--font-size-caption);
 }
 
 .materials-ui-header-actions {
@@ -999,12 +995,33 @@ textarea.materials-ui-field-control {
     background: var(--color-surface);
 }
 
+.materials-ui-graph-panel > .materials-ui-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: var(--space-2);
+    border: 0;
+    border-bottom: 1px solid var(--color-line);
+    border-radius: 0;
+    background: transparent;
+}
+
+.materials-ui-graph-panel .materials-ui-search {
+    flex: 1 1 230px;
+    min-height: 36px;
+}
+
+.materials-ui-graph-panel .materials-ui-view-switch {
+    flex: 0 0 auto;
+    max-width: 100%;
+}
+
 .materials-ui-graph-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--space-3);
-    padding: var(--space-4) var(--space-4) 0;
+    padding: 0 var(--space-3);
 }
 
 .materials-ui-graph-heading,
@@ -1039,7 +1056,7 @@ textarea.materials-ui-field-control {
 .materials-ui-graph-canvas {
     position: relative;
     min-height: 520px;
-    margin: 0 var(--space-4);
+    margin: 0 var(--space-3) var(--space-3);
     overflow: auto;
     border: 1px solid var(--color-line);
     border-radius: var(--radius-sm);
@@ -1107,47 +1124,31 @@ textarea.materials-ui-field-control {
     cursor: pointer;
 }
 
-.materials-ui-graph-node-circle {
+.materials-ui-graph-node-icon-box {
     fill: var(--color-surface);
     stroke: var(--color-line-strong);
     stroke-width: 2;
 }
 
-.materials-ui-graph-node[data-selected="true"] .materials-ui-graph-node-circle,
-.materials-ui-graph-node[data-connecting="true"] .materials-ui-graph-node-circle {
+.materials-ui-graph-node[data-selected="true"] .materials-ui-graph-node-icon-box,
+.materials-ui-graph-node[data-connecting="true"] .materials-ui-graph-node-icon-box {
     fill: var(--materials-ui-accent-soft);
     stroke: var(--materials-ui-accent);
     stroke-width: 4;
 }
 
-.materials-ui-graph-node-format,
 .materials-ui-graph-node-label {
     fill: var(--color-text);
+    stroke: var(--color-surface-raised);
+    stroke-width: 4;
+    stroke-linejoin: round;
+    paint-order: stroke;
     font-family: var(--font-sans);
-    pointer-events: none;
+    font-size: 14px;
+    font-weight: 700;
     text-anchor: middle;
 }
 
-.materials-ui-graph-node-format {
-    fill: var(--color-text-faint);
-    font-family: var(--font-mono);
-    font-size: 11px;
-    font-weight: 700;
-}
-
-.materials-ui-graph-node-label {
-    font-size: 12px;
-}
-
-.materials-ui-edge-list {
-    display: grid;
-    gap: var(--space-2);
-    max-height: 220px;
-    padding: 0 var(--space-4) var(--space-4);
-    overflow: auto;
-}
-
-.materials-ui-edge-row,
 .materials-ui-relation-row {
     display: flex;
     align-items: center;
@@ -1159,13 +1160,11 @@ textarea.materials-ui-field-control {
     background: var(--color-surface-raised);
 }
 
-.materials-ui-edge-row[data-source="ai"],
 .materials-ui-relation-row.is-ai {
     border-style: dashed;
     border-color: var(--color-warning);
 }
 
-.materials-ui-edge-copy,
 .materials-ui-relation-copy {
     display: flex;
     min-width: 0;
@@ -1173,15 +1172,12 @@ textarea.materials-ui-field-control {
     gap: 2px;
 }
 
-.materials-ui-edge-copy span,
-.materials-ui-edge-copy small,
 .materials-ui-relation-copy span,
 .materials-ui-relation-copy small {
     color: var(--color-text-soft);
     font-size: var(--font-size-caption);
 }
 
-.materials-ui-edge-copy small,
 .materials-ui-relation-copy small {
     color: var(--color-text-faint);
 }
@@ -1193,12 +1189,6 @@ textarea.materials-ui-field-control {
     color: var(--materials-ui-accent);
     background: transparent;
     white-space: nowrap;
-}
-
-.materials-ui-edge-empty {
-    margin: 0;
-    color: var(--color-text-faint);
-    font-size: var(--font-size-caption);
 }
 
 .materials-ui-relation-inspector {
@@ -1236,11 +1226,6 @@ textarea.materials-ui-field-control {
 
     .materials-ui-upload-cancel {
         grid-column: 1 / -1;
-    }
-
-    .materials-ui-header {
-        align-items: flex-start;
-        flex-direction: column;
     }
 
     .materials-ui-controls {
@@ -1436,7 +1421,7 @@ textarea.materials-ui-field-control {
     fill: none;
 }
 
-.materials-ui-graph-node[data-match="true"] .materials-ui-graph-node-circle {
+.materials-ui-graph-node[data-match="true"] .materials-ui-graph-node-icon-box {
     stroke: var(--materials-ui-accent);
     stroke-width: 3;
 }
