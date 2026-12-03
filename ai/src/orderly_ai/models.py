@@ -88,6 +88,16 @@ class ConnectionTestView(CamelModel):
     message: str
 
 
+class AvailableModel(CamelModel):
+    id: str
+    reasoning_efforts: list[str]
+
+
+class ModelCatalogView(CamelModel):
+    settings_version: int
+    models: list[AvailableModel]
+
+
 class ModelMessage(CamelModel):
     """通用模型补全请求中的单条消息。"""
 
@@ -119,6 +129,18 @@ class ModelCompletionRequest(CamelModel):
     system_prompt: str = Field(min_length=1, max_length=100_000)
     messages: list[ModelMessage] = Field(min_length=1, max_length=8)
     timeout_seconds: float = Field(default=45.0, ge=5.0, le=90.0)
+
+
+ModelSource = Literal["global", "module"]
+
+
+class ModelStreamRequest(ModelCompletionRequest):
+    model_source: ModelSource = "global"
+    model: str | None = Field(default=None, max_length=512)
+    reasoning_effort: str | None = None
+    include_usage: bool = False
+    include_content_deltas: bool = Field(default=False, strict=True)
+    settings_version: int | None = Field(default=None, ge=0)
 
 
 class ModelCompletionView(CamelModel):

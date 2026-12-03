@@ -9,15 +9,16 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
+import re
+from collections.abc import Awaitable, Callable
 from typing import Any, Sequence
 
 import httpx
 
 from .errors import ProviderError
 from .model_diagnostics import ModelDiagnostics
-from .model_stream import MAX_COMPLETION_BYTES, completion_delta, completion_events
-from .models import ProviderConfig
+from .model_stream import MAX_COMPLETION_BYTES, ModelStreamMetrics, completion_delta, completion_events
+from .models import AvailableModel, ProviderConfig
 from .prompts import load_prompt_template
 
 
@@ -36,6 +37,51 @@ class OpenAICompatibleProvider:
     ) -> None:
         self._transport = transport
         self._timeout_seconds = timeout_seconds
+
+    async def list_models(self, config: ProviderConfig) -> list[AvailableModel]:
+        """读取官方模型目录，只保留可用于生成请求的字段。"""
+        timeout = min(self._timeout_seconds, 8)
+        try:
+            async with asyncio.timeout(timeout), httpx.AsyncClient(
+                timeout=timeout, follow_redirects=False, transport=self._transport,
+            ) as client:
+                async with client.stream(
+                    "GET", f"{config.base_url.rstrip('/')}/models",
+                    headers={"Authorization": f"Bearer {config.api_key}", "Accept": "application/json"},
+                ) as response:
+                    if not response.is_success:
+                        raise ProviderError(f"模型服务返回 HTTP {response.status_code}。")
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes(chunk_size=8192):
+                        body.extend(chunk)
+                        if len(body) > 256 * 1024:
+                            raise ValueError("model catalog exceeds size limit")
+            entries = json.loads(body)["data"]
+            if not isinstance(entries, list) or len(entries) > 256:
+                raise ValueError("invalid model catalog")
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ProviderError("模型服务返回无法解析的响应。") from exc
+        except (httpx.HTTPError, TimeoutError) as exc:
+            raise ProviderError("无法连接模型服务。") from exc
+
+        models: dict[str, AvailableModel] = {}
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            model_id = entry.get("id")
+            if not isinstance(model_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", model_id):
+                continue
+            if config.api_key and config.api_key in model_id:
+                continue
+            effort = entry.get("effort")
+            levels = effort.get("supported_levels") if isinstance(effort, dict) else None
+            supported = []
+            if isinstance(levels, list):
+                for level in levels:
+                    if level in ("low", "medium", "high", "max") and level not in supported:
+                        supported.append(level)
+            models[model_id] = AvailableModel(id=model_id, reasoning_efforts=supported)
+        return list(models.values())
 
     async def complete(
         self,
@@ -95,9 +141,15 @@ class OpenAICompatibleProvider:
     async def complete_stream(
         self, config: ProviderConfig, system_prompt: str, messages: Sequence[dict[str, str]],
         idle_seconds: float, on_output: Callable[[], None], diagnostics: ModelDiagnostics | None,
+        *, reasoning_effort: str | None = None, metrics: ModelStreamMetrics | None = None,
+        on_content_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> str:
         """Read until completion while enforcing first-output and output-idle deadlines."""
         payload, headers = self._completion_request(config, system_prompt, messages, stream=True)
+        if reasoning_effort is not None:
+            payload["reasoning_effort"] = reasoning_effort
+        if metrics is not None and config.mode == "DEEPSEEK":
+            payload["stream_options"] = {"include_usage": True}
         options = {"extensions": {"trace": diagnostics.trace}} if diagnostics else {}
         started = False
         try:
@@ -124,14 +176,19 @@ class OpenAICompatibleProvider:
                                 parts.extend(part)
                                 if len(parts) > MAX_COMPLETION_BYTES:
                                     raise ProviderError("模型输出超过大小限制。")
-                            finished = self._response_content(httpx.Response(200, content=bytes(parts)))
+                            finished = self._response_content(
+                                httpx.Response(200, content=bytes(parts)), diagnostics, metrics,
+                            )
+                            on_output()
+                            if on_content_delta is not None:
+                                await on_content_delta(finished)
                         else:
                             output = bytearray()
                             finished_reason = None
                             async for data in completion_events(response):
                                 if data == b"[DONE]":
                                     break
-                                content, active, reason = completion_delta(data)
+                                content, active, reason = completion_delta(data, diagnostics, metrics)
                                 if active:
                                     budget.reschedule(asyncio.get_running_loop().time() + idle_seconds)
                                     if not started:
@@ -140,10 +197,12 @@ class OpenAICompatibleProvider:
                                 output.extend(content.encode("utf-8"))
                                 if len(output) > MAX_COMPLETION_BYTES:
                                     raise ProviderError("模型输出超过大小限制。")
-                                if reason is not None:
-                                    if reason != "stop":
-                                        raise ProviderError("模型未能完整生成结果。")
+                                if content and on_content_delta is not None:
+                                    await on_content_delta(content)
+                                if reason is not None and finished_reason is None:
                                     finished_reason = reason
+                            if finished_reason is not None and finished_reason != "stop":
+                                raise ProviderError("模型未能完整生成结果。")
                             if finished_reason != "stop" or not output.strip():
                                 raise ProviderError("模型流未返回完整结果。")
                             finished = output.decode("utf-8")
@@ -179,13 +238,20 @@ class OpenAICompatibleProvider:
         }
 
     @staticmethod
-    def _response_content(response: httpx.Response) -> str:
+    def _response_content(
+        response: httpx.Response, diagnostics: ModelDiagnostics | None = None,
+        metrics: ModelStreamMetrics | None = None,
+    ) -> str:
         if not 200 <= response.status_code < 300:
             # 只保留状态码；上游正文可能回显请求内容或秘密。
             raise ProviderError(f"模型服务返回 HTTP {response.status_code}。")
 
         try:
             root: Any = response.json()
+            if diagnostics and isinstance(root, dict):
+                diagnostics.observe_completion(root)
+            if metrics is not None and isinstance(root, dict):
+                metrics.observe(root)
             content = root["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise ProviderError("模型服务返回无法解析的响应。") from exc

@@ -23,6 +23,12 @@ final class CodegenCssVariables {
     private CodegenCssVariables() {
     }
 
+    private static final Pattern SYSTEM_MOTION_PREFERENCE = Pattern.compile("(?i)\\bprefers-reduced-motion\\b");
+
+    static boolean usesSystemMotionPreference(String css) {
+        return SYSTEM_MOTION_PREFERENCE.matcher(searchable(css)).find();
+    }
+
     static Set<String> declared(String css) {
         Set<String> names = new LinkedHashSet<>();
         Matcher matcher = DECLARATION.matcher(searchable(css));

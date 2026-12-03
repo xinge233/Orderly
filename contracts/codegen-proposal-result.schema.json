@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orderly.local/contracts/codegen-proposal-result.schema.json",
+  "title": "Orderly code generation model result",
+  "description": "Canonical model output. The proposal adapter also accepts legacy file proposals with no kind. Path and UTF-8 byte limits are checked at runtime.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "moduleId",
+        "summary",
+        "steps"
+      ],
+      "properties": {
+        "kind": {
+          "const": "CANDIDATE"
+        },
+        "moduleId": {
+          "type": "string",
+          "pattern": "^(?:|module_(?!system_)[a-z0-9_]+)$"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 48,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "title",
+              "path",
+              "content"
+            ],
+            "properties": {
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "content": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "properties": {
+        "kind": {
+          "const": "NO_CANDIDATE"
+        },
+        "reason": {
+          "enum": [
+            "TARGET_UNCLEAR",
+            "OUT_OF_SCOPE",
+            "INSUFFICIENT_CONTEXT"
+          ]
+        }
+      }
+    }
+  ]
+}

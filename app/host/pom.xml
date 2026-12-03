@@ -58,6 +58,9 @@
                 <includes>
                     <include>module.schema.json</include>
                     <include>file-browser-mutation.schema.json</include>
+                    <include>module-ui.schema.json</include>
+                    <include>codegen-proposal-result.schema.json</include>
+                    <include>codegen-generation-task.schema.json</include>
                 </includes>
             </resource>
             <resource>

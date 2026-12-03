@@ -2,6 +2,7 @@ package com.orderly.host.codegen;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.orderly.host.ai.AiServiceClient;
 import com.orderly.host.api.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,18 +18,26 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.security.GeneralSecurityException;
 
 /**
  * Runs the system module's own Python proposal builder as a bounded child process.
  *
  * <p>The module owns prompts and output normalization. This runner only passes the
- * current text snapshot, loopback AI service address and inherited IPC token, then
+ * current text snapshot, loopback AI service address and a stream-only IPC token, then
  * parses the declarative result. It does not read model keys or write project files.</p>
  */
 @Component
@@ -37,15 +46,42 @@ public class CodegenProposalRunner {
     private static final Logger LOGGER = LoggerFactory.getLogger(CodegenProposalRunner.class);
     private static final int MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
     private static final Duration TIMEOUT = Duration.ofSeconds(100);
+    private static final Pattern USAGE_SIGNAL = Pattern.compile(
+            "ORDERLY_CODEGEN_USAGE=([0-9]{1,9}),([1-9][0-9]{0,9})(?:,(live|estimated))?");
     private static final String STAGE_PREFIX = "ORDERLY_CODEGEN_STAGE=";
+    private static final String PREVIEW_PREFIX = "ORDERLY_CODEGEN_PREVIEW=";
+    private static final String IPC_TOKEN = "ORDERLY_AI_IPC_TOKEN";
+
+    private static String streamToken(String token, String diagnosticId, Map<String, Object> request) {
+        if (token.isEmpty()) return "";
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(token.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            String scope = String.join("\n", "orderly:model-stream", diagnosticId,
+                    Objects.toString(request.get("modelSource"), "global"),
+                    Objects.toString(request.get("modelSettingsVersion"), ""));
+            return HexFormat.of().formatHex(mac.doFinal(scope.getBytes(StandardCharsets.UTF_8)));
+        } catch (GeneralSecurityException exception) {
+            throw new IllegalStateException("无法生成模型流 IPC 凭据", exception);
+        }
+    }
+
     private static final String OUTPUT_SIGNAL = "ORDERLY_CODEGEN_OUTPUT";
     private static final String HEARTBEAT_SIGNAL = "ORDERLY_CODEGEN_HEARTBEAT";
     private static final Map<String, String> STAGE_MESSAGES = Map.ofEntries(
+            Map.entry("context_budget", "必要上下文和附件超过模型输入上限，请缩小目标或减少附件"),
+            Map.entry("proposal_kind_invalid", "模型返回了无效的提案结果类型或原因"),
+            Map.entry("proposal_step_size", "单个候选文件超过 400 KiB"),
+            Map.entry("proposal_total_size", "候选文件正文总量超过 900000 字节"),
+            Map.entry("attachments", "附件与目标模块上下文超过模型输入限制"),
             Map.entry("ipc_connect", "无法连接本机 AI 服务"),
             Map.entry("ipc_timeout", "等待本机 AI 服务超时"),
             Map.entry("ipc_auth", "本机 AI 服务拒绝内部请求鉴权"),
             Map.entry("ipc_validation", "本机 AI 服务拒绝生成请求格式或大小"),
             Map.entry("ipc_response", "本机 AI 服务未返回有效结果"),
+            Map.entry("settings_changed", "AI 设置已变更，请重新选择模型和思考强度后提交"),
+            Map.entry("model_selection_invalid", "模型或思考强度已不可用，请刷新模型列表后重新选择"),
+            Map.entry("model_catalog_unavailable", "无法确认模型列表，请刷新后重新提交"),
             Map.entry("transport", "模型网络请求失败"),
             Map.entry("tcp_connect", "建立模型网络连接失败"),
             Map.entry("proxy_tunnel", "建立模型代理隧道失败"),
@@ -57,19 +93,29 @@ public class CodegenProposalRunner {
             Map.entry("response_validation", "模型服务返回错误或无效结果"),
             Map.entry("first_output_timeout", "等待模型开始输出超时"),
             Map.entry("output_idle_timeout", "模型停止输出后等待超时"),
+            Map.entry("proposal_json_invalid", "模型提案不是有效的 JSON 对象"),
+            Map.entry("proposal_summary_missing", "模型提案缺少 summary"),
+            Map.entry("proposal_module_id_missing", "模型提案缺少 moduleId"),
+            Map.entry("proposal_steps_missing", "模型提案缺少 steps 文件步骤"),
+            Map.entry("proposal_steps_type", "模型提案的 steps 应为数组"),
+            Map.entry("proposal_steps_empty", "模型提案的 steps 为空"),
+            Map.entry("proposal_steps_limit", "模型提案的 steps 超过 48 项"),
             Map.entry("proposal", "模块生成器无法生成有效提案")
     );
 
     private final ObjectMapper objectMapper;
+    private final AiServiceClient aiService;
     private final Path script;
     private final String aiServiceUrl;
 
     public CodegenProposalRunner(
             ObjectMapper objectMapper,
+            AiServiceClient aiService,
             @Value("${orderly.module-source-dir:Module}") String moduleSourceDirectory,
             @Value("${orderly.ai-service.url:http://127.0.0.1:18080}") String aiServiceUrl
     ) {
         this.objectMapper = objectMapper;
+        this.aiService = aiService;
         this.script = Path.of(moduleSourceDirectory)
                 .toAbsolutePath()
                 .normalize()
@@ -79,20 +125,34 @@ public class CodegenProposalRunner {
         this.aiServiceUrl = aiServiceUrl;
     }
 
+    private Map<String, Object> withModelVersion(Map<String, Object> request) {
+        if (request.containsKey("modelSettingsVersion")) {
+            return request;
+        }
+        Map<String, Object> modelRequest = new LinkedHashMap<>(request);
+        modelRequest.put("modelSettingsVersion", aiService.settings(Duration.ofSeconds(3)).settingsVersion());
+        return modelRequest;
+    }
+
     /**
      * Executes one module-local proposal request.
      *
      * @param request declarative prompt context assembled by the host service
+     * @param onOutput callback for the first model output
+     * @param diagnosticId generated by the host and shared with the model transport
+     * @param onUsage callback for validated numeric model usage
+     * @param onPreview callback for bounded model preview descriptions
      * @return parsed JSON proposal
      */
-    public JsonNode propose(Map<String, Object> request, Runnable onOutput) {
-        String diagnosticId = UUID.randomUUID().toString();
+    public JsonNode propose(Map<String, Object> request, Runnable onOutput, String diagnosticId,
+                            Consumer<ModelUsage> onUsage, Consumer<JsonNode> onPreview) {
         long started = System.nanoTime();
         if (!Files.isRegularFile(script, LinkOption.NOFOLLOW_LINKS)
                 || Files.isSymbolicLink(script)) {
             throw failure(diagnosticId, started, "agent_setup", HttpStatus.SERVICE_UNAVAILABLE,
                     "CODEGEN_AGENT_MISSING", "模块生成器 Python AI 文件缺失");
         }
+        Map<String, Object> modelRequest = withModelVersion(request);
         List<String> command = runnerCommand();
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.directory(
@@ -100,6 +160,7 @@ public class CodegenProposalRunner {
         );
         builder.redirectErrorStream(false);
         Map<String, String> environment = builder.environment();
+        environment.computeIfPresent(IPC_TOKEN, (name, token) -> streamToken(token, diagnosticId, modelRequest));
         environment.put("ORDERLY_AI_SERVICE_URL", aiServiceUrl);
         environment.put("ORDERLY_CODEGEN_DIAGNOSTIC_ID", diagnosticId);
         environment.put("PYTHONIOENCODING", "utf-8");
@@ -115,9 +176,9 @@ public class CodegenProposalRunner {
 
         CompletableFuture<byte[]> stdout = readBounded(process.getInputStream());
         AtomicLong lastSignal = new AtomicLong(System.nanoTime());
-        CompletableFuture<String> stderr = readSignals(process.getErrorStream(), lastSignal, onOutput);
+        CompletableFuture<String> stderr = readSignals(process.getErrorStream(), lastSignal, onOutput, onUsage, onPreview);
         try {
-            byte[] input = objectMapper.writeValueAsBytes(request);
+            byte[] input = objectMapper.writeValueAsBytes(modelRequest);
             process.getOutputStream().write(input);
             process.getOutputStream().close();
             while (!process.waitFor(1, TimeUnit.SECONDS)) {
@@ -138,7 +199,8 @@ public class CodegenProposalRunner {
                 throw failure(diagnosticId, started, "proposal", HttpStatus.BAD_GATEWAY,
                         "CODEGEN_INVALID_PROPOSAL", "模块生成器 AI 未返回 JSON 对象");
             }
-            LOGGER.info("codegen_proposal diagnosticId={} outcome=success elapsedMs={}", diagnosticId, elapsed(started));
+            LOGGER.info("codegen_proposal diagnosticId={} outcome=success stepCount={} elapsedMs={}",
+                    diagnosticId, result.path("steps").size(), elapsed(started));
             return result;
         } catch (ApiException exception) {
             throw exception;
@@ -209,10 +271,11 @@ public class CodegenProposalRunner {
         });
     }
 
-    private CompletableFuture<String> readSignals(java.io.InputStream stream, AtomicLong lastSignal, Runnable onOutput) {
+    private CompletableFuture<String> readSignals(java.io.InputStream stream, AtomicLong lastSignal,
+                                                  Runnable onOutput, Consumer<ModelUsage> onUsage, Consumer<JsonNode> onPreview) {
         return CompletableFuture.supplyAsync(() -> {
             try (var input = new BufferedInputStream(stream)) {
-                byte[] lineBytes = new byte[128];
+                byte[] lineBytes = new byte[16385];
                 int length = 0;
                 int next;
                 String stage = "agent_exit";
@@ -230,6 +293,16 @@ public class CodegenProposalRunner {
                             if (OUTPUT_SIGNAL.equals(line)) {
                                 onOutput.run();
                             }
+                        } else if (line.startsWith("ORDERLY_CODEGEN_USAGE=")) {
+                            var match = USAGE_SIGNAL.matcher(line);
+                            if (match.matches()) {
+                                onUsage.accept(new ModelUsage(Integer.parseInt(match.group(1)),
+                                        Long.parseLong(match.group(2)), match.group(3) != null,
+                                        "estimated".equals(match.group(3))));
+                            }
+                        } else if (line.startsWith(PREVIEW_PREFIX)) {
+                            JsonNode frame = parsePreviewSignal(line.substring(PREVIEW_PREFIX.length()));
+                            if (frame != null) onPreview.accept(frame);
                         } else if (line.startsWith(STAGE_PREFIX)) {
                             String reported = line.substring(STAGE_PREFIX.length());
                             if (STAGE_MESSAGES.containsKey(reported)) {
@@ -244,6 +317,20 @@ public class CodegenProposalRunner {
                 throw new IllegalStateException("读取生成器状态失败", exception);
             }
         });
+    }
+
+    private JsonNode parsePreviewSignal(String payload) {
+        try {
+            return objectMapper.readTree(java.util.Base64.getDecoder().decode(payload));
+        } catch (IOException | IllegalArgumentException exception) {
+            return null;
+        }
+    }
+
+    public record ModelUsage(int completionTokens, long durationMs, boolean live, boolean estimated) {
+        public ModelUsage(int completionTokens, long durationMs) {
+            this(completionTokens, durationMs, false, false);
+        }
     }
 
     private void stopProcess(Process process) {

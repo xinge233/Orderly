@@ -49,6 +49,7 @@ def test_health_is_public_and_other_endpoints_fail_closed(make_client):
     ("method", "path", "body"),
     [
         ("GET", "/v1/settings", None),
+        ("GET", "/v1/models", None),
         (
             "PUT",
             "/v1/settings",
@@ -56,6 +57,10 @@ def test_health_is_public_and_other_endpoints_fail_closed(make_client):
         ),
         ("DELETE", "/v1/settings", None),
         ("POST", "/v1/settings/test", None),
+        ("GET", "/v1/configuration/module/settings", None),
+        ("PUT", "/v1/configuration/module/settings", {"apiKey": "temporary"}),
+        ("DELETE", "/v1/configuration/module/settings", None),
+        ("GET", "/v1/configuration/module/models", None),
         (
             "POST",
             "/v1/model/complete",
@@ -110,6 +115,7 @@ def test_missing_configured_ipc_token_returns_service_unavailable(make_client):
 
 
 def test_settings_fix_deepseek_endpoint_and_never_return_key(make_client):
+    from orderly_ai.settings import INITIAL_SETTINGS_VERSION
     client = make_client()
     secret = "sk-must-never-leak"
 
@@ -120,7 +126,7 @@ def test_settings_fix_deepseek_endpoint_and_never_return_key(make_client):
     assert configured["model"] == "deepseek-flash"
     assert configured["configured"] is True
     assert "allowSendQueryResultsToModel" not in configured
-    assert configured["settingsVersion"] == 1
+    assert configured["settingsVersion"] == INITIAL_SETTINGS_VERSION + 1
     assert "apiKey" not in configured
     assert secret not in str(configured)
 
@@ -138,7 +144,7 @@ def test_settings_fix_deepseek_endpoint_and_never_return_key(make_client):
     assert retained.status_code == 200
     assert retained.json()["configured"] is True
     assert retained.json()["allowDeleteDirect"] is True
-    assert retained.json()["settingsVersion"] == 2
+    assert retained.json()["settingsVersion"] == configured["settingsVersion"] + 1
 
 
 def test_custom_url_requires_https_and_normalizes_path(make_client):
@@ -157,15 +163,12 @@ def test_custom_url_requires_https_and_normalizes_path(make_client):
     assert rejected.status_code == 400
     assert rejected.json()["code"] == "AI_INVALID_BASE_URL"
 
-    accepted = client.put(
-        "/v1/settings",
-        headers=AUTH_HEADERS,
-        json={
-            "mode": "CUSTOM",
-            "baseUrl": "https://example.com/openai/v1/",
-            "model": "custom-model",
-        },
-    )
+    changed = {"mode": "CUSTOM", "baseUrl": "https://example.com/openai/v1/", "model": "custom-model"}
+    missing_key = client.put("/v1/settings", headers=AUTH_HEADERS, json=changed)
+    assert missing_key.status_code == 400
+    assert missing_key.json()["code"] == "AI_API_KEY_REQUIRED"
+    assert client.get("/v1/settings", headers=AUTH_HEADERS).json()["baseUrl"] == "https://api.deepseek.com"
+    accepted = client.put("/v1/settings", headers=AUTH_HEADERS, json=changed | {"apiKey": "new-endpoint-key"})
     assert accepted.status_code == 200
     assert accepted.json()["baseUrl"] == "https://example.com/openai/v1"
     assert accepted.json()["model"] == "custom-model"
@@ -226,7 +229,7 @@ def test_query_result_sharing_setting_cannot_be_overridden(make_client):
 
 def test_delete_resets_settings_without_returning_key(make_client):
     client = make_client()
-    configure_settings(client, api_key="delete-me")
+    before = configure_settings(client, api_key="delete-me")
 
     response = client.delete("/v1/settings", headers=AUTH_HEADERS)
 
@@ -235,7 +238,7 @@ def test_delete_resets_settings_without_returning_key(make_client):
     assert payload["configured"] is False
     assert payload["allowDeleteDirect"] is False
     assert "allowSendQueryResultsToModel" not in payload
-    assert payload["settingsVersion"] == 2
+    assert payload["settingsVersion"] == before["settingsVersion"] + 1
     assert "delete-me" not in response.text
 
 
@@ -387,20 +390,38 @@ def test_model_completion_diagnostic_header_propagates_only_safe_failure_stage(c
 
 
 def test_model_stream_ipc_reports_only_safe_events_and_complete_result():
+    requests = []
+
     def completion(request):
-        assert json.loads(request.content)["stream"] is True
+        body = json.loads(request.content)
+        requests.append(body)
+        assert body["stream"] is True
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=(
             b'data: {"choices":[{"delta":{"reasoning_content":"private reasoning"}}]}\n\n'
             b'data: {"choices":[{"delta":{"content":"result"},"finish_reason":"stop"}]}\n\n'
+            b'data: {"choices":[],"usage":{"completion_tokens":21}}\n\n'
             b'data: [DONE]\n\n'
         ))
 
     provider = OpenAICompatibleProvider(transport=httpx.MockTransport(completion))
     with TestClient(create_app(ipc_token=IPC_TOKEN, provider=provider)) as client:
-        configure_settings(client)
+        settings = client.put("/v1/settings", headers=AUTH_HEADERS, json={
+            "mode": "CUSTOM", "apiKey": "test-secret", "baseUrl": "https://example.com/v1", "model": "default-model",
+        })
+        version = settings.json()["settingsVersion"]
+        body = {
+            "systemPrompt": "private prompt",
+            "messages": [{"role": "user", "content": "private text"}],
+            "includeUsage": True, "model": "registered-model", "reasoningEffort": "high",
+            "settingsVersion": version,
+        }
+        stale = client.post("/v1/model/complete/stream", headers=AUTH_HEADERS,
+                            json={**body, "settingsVersion": version + 1})
+        assert json.loads(stale.text.splitlines()[-1])["type"] == "error"
+        assert not requests
         response = client.post(
             "/v1/model/complete/stream", headers=AUTH_HEADERS,
-            json={"systemPrompt": "private prompt", "messages": [{"role": "user", "content": "private text"}]},
+            json=body,
         )
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/x-ndjson")
@@ -410,8 +431,78 @@ def test_model_stream_ipc_reports_only_safe_events_and_complete_result():
     for event in events:
         validator.validate(event)
     assert events[0] == {"type": "heartbeat"}
-    assert events[-1] == {"type": "result", "content": "result"}
+    assert events[1] == {"type": "output"}
+    assert events[-1]["content"] == "result"
+    assert events[-1]["completionTokens"] == 21
+    assert events[-1]["generationDurationMs"] > 0
+    assert requests[0]["model"] == "registered-model"
+    assert requests[0]["reasoning_effort"] == "high"
+    assert "stream_options" not in requests[0]
     assert "private reasoning" not in response.text
+
+
+def test_deepseek_model_catalog_and_stream_use_current_selection():
+    requests = []
+    now = [0.0]
+    available = [
+        {"id": "deepseek-flash", "effort": {"supported_levels": ["low", "high"]}},
+        {"id": "deepseek-v4-pro", "effort": {"supported_levels": ["low", "high", "max", "max", 9]}},
+        {"id": "other-model"},
+        {"id": "test-secret"},
+    ]
+
+    def upstream(request):
+        assert request.headers["authorization"].startswith("Bearer test-secret")
+        if request.method == "GET":
+            assert str(request.url) == "https://api.deepseek.com/models"
+            return httpx.Response(200, json={"data": available, "secret": "test-secret"})
+        assert str(request.url) == "https://api.deepseek.com/chat/completions"
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "result"}}]})
+
+    provider = OpenAICompatibleProvider(transport=httpx.MockTransport(upstream))
+    with TestClient(create_app(ipc_token=IPC_TOKEN, provider=provider, monotonic=lambda: now[0])) as client:
+        settings = configure_settings(client, api_key="test-secret")
+        version = settings["settingsVersion"]
+        catalog = client.get("/v1/models", headers=AUTH_HEADERS)
+        assert catalog.status_code == 200
+        assert catalog.headers["cache-control"] == "no-store"
+        assert catalog.json() == {"settingsVersion": version, "models": [
+            {"id": "deepseek-flash", "reasoningEfforts": ["low", "high"]},
+            {"id": "deepseek-v4-pro", "reasoningEfforts": ["low", "high", "max"]},
+            {"id": "other-model", "reasoningEfforts": []},
+        ]}
+        schema_path = Path(__file__).resolve().parents[2] / "contracts/ai-model-catalog.schema.json"
+        Draft202012Validator(json.loads(schema_path.read_text(encoding="utf-8"))).validate(catalog.json())
+
+        body = {
+            "systemPrompt": "system",
+            "messages": [{"role": "user", "content": "request"}],
+            "model": "deepseek-v4-pro",
+            "settingsVersion": version,
+        }
+
+        def generate(**overrides):
+            response = client.post("/v1/model/complete/stream", headers=AUTH_HEADERS, json={**body, **overrides})
+            return json.loads(response.text.splitlines()[-1])
+
+        assert generate(reasoningEffort="max")["type"] == "result"
+        assert requests[-1]["model"] == "deepseek-v4-pro"
+        assert requests[-1]["reasoning_effort"] == "max"
+        assert generate()["type"] == "result"
+        assert requests[-1]["model"] == "deepseek-v4-pro"
+        assert "reasoning_effort" not in requests[-1]
+        assert generate(model="missing")["stage"] == "model_selection_invalid"
+        assert generate(model="other-model", reasoningEffort="high")["stage"] == "model_selection_invalid"
+        assert generate(settingsVersion=None)["stage"] == "model_selection_invalid"
+
+        available.pop(1)
+        now[0] += 61
+        assert generate()["stage"] == "model_selection_invalid"
+        updated = configure_settings(client, api_key="test-secret-new")
+        assert updated["settingsVersion"] != version
+        assert generate()["stage"] == "settings_changed"
+        assert len(requests) == 2
 
 
 def test_response_decision_has_no_internal_null_fields():
@@ -423,3 +514,38 @@ def test_response_decision_has_no_internal_null_fields():
     assert dumped["kind"] == "QUESTION"
     assert "actions" not in dumped
     assert "queries" not in dumped
+
+
+
+@pytest.mark.parametrize("upstream_json", [False, True])
+def test_model_stream_content_deltas_require_internal_opt_in(upstream_json):
+    parts = ['{"data": "', *list("0123456789"), '"}']
+    content = "".join(parts)
+
+    def completion(request):
+        assert "includeContentDeltas" not in json.loads(request.content)
+        if upstream_json:
+            return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+        frames = [{"choices": [{"delta": {"reasoning_content": "private reasoning"}}]}]
+        frames.extend({"choices": [{"delta": {"content": part}}]} for part in parts)
+        frames.append({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+        data = "".join(f"data: {json.dumps(frame)}\n\n" for frame in frames)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=data)
+
+    provider = OpenAICompatibleProvider(transport=httpx.MockTransport(completion))
+    with TestClient(create_app(ipc_token=IPC_TOKEN, provider=provider)) as client:
+        client.put("/v1/settings", headers=AUTH_HEADERS, json={
+            "mode": "CUSTOM", "apiKey": "test-secret", "baseUrl": "https://example.com/v1", "model": "model",
+        }).raise_for_status()
+        body = {
+            "systemPrompt": "Return JSON",
+            "messages": [{"role": "user", "content": "demo"}],
+            "includeContentDeltas": True,
+        }
+        response = client.post("/v1/model/complete/stream", headers=AUTH_HEADERS, json=body)
+        assert response.status_code == 200
+    events = [json.loads(line) for line in response.iter_lines()]
+    assert events[:2] == [{"type": "heartbeat"}, {"type": "output"}]
+    assert events[2:-1] == [{"type": "content_delta", "content": part}
+                           for part in ([content] if upstream_json else parts)]
+    assert events[-1] == {"type": "result", "content": content}

@@ -130,7 +130,7 @@ def test_settings_version_invalidates_replay_and_conversation():
         await service.turn(turn_request())
 
         assert len(provider.calls) == 2
-        assert provider.calls[1].config.version == 2
+        assert provider.calls[1].config.version == provider.calls[0].config.version + 1
         assert len(provider.calls[1].messages) == 1
 
     asyncio.run(scenario())

@@ -19,6 +19,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
@@ -34,23 +35,18 @@ public class CodegenPreviewService {
 
     private static final Duration STARTUP_TIMEOUT = Duration.ofSeconds(45);
 
-    private final String aiServiceUrl;
-    private final Path moduleSourceDirectory;
+    private static final Set<String> PREVIEW_ENVIRONMENT = Set.of(
+            "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"
+    );
+
     private final Map<String, Process> processes = new ConcurrentHashMap<>();
+
+    @Value("${orderly.preview-host:false}")
+    private boolean previewHost;
     private final HttpClient healthClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(1))
             .followRedirects(HttpClient.Redirect.NEVER)
             .build();
-
-    public CodegenPreviewService(
-            @Value("${orderly.ai-service.url:http://127.0.0.1:18080}") String aiServiceUrl,
-            @Value("${orderly.module-source-dir:Module}") String moduleSourceDirectory
-    ) {
-        this.aiServiceUrl = aiServiceUrl;
-        this.moduleSourceDirectory = Path.of(moduleSourceDirectory)
-                .toAbsolutePath()
-                .normalize();
-    }
 
     /** Start one candidate host and return its loopback URL. */
     public synchronized PreviewHandle start(
@@ -59,6 +55,10 @@ public class CodegenPreviewService {
             Path themesDirectory,
             Path previewDataDirectory
     ) {
+        if (previewHost) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "CODEGEN_NESTED_PREVIEW",
+                    "镜像宿主不能启动新的镜像");
+        }
         stop(sessionId);
         Path hostJar = currentHostJar();
         Path javaExecutable = Path.of(
@@ -88,16 +88,19 @@ public class CodegenPreviewService {
         command.add(javaExecutable.toString());
         command.add("-Dorderly.modules-dir=" + modulesDirectory.toAbsolutePath());
         command.add("-Dorderly.themes-dir=" + themesDirectory.toAbsolutePath());
-        command.add("-Dorderly.module-source-dir=" + moduleSourceDirectory);
+        command.add("-Dorderly.module-source-dir=" + modulesDirectory.toAbsolutePath());
         command.add("-Dorderly.data-dir=" + previewDataDirectory.toAbsolutePath());
-        command.add("-Dorderly.ai-service.url=" + aiServiceUrl);
+        command.add("-Dorderly.ai-service.disabled=true");
+        command.add("-Dorderly.preview-host=true");
         command.add("-Dorderly.background-modules-enabled=false");
         command.add("-jar");
         command.add(hostJar.toString());
         command.add("--server.port=" + port);
 
         ProcessBuilder builder = new ProcessBuilder(command);
-        builder.directory(hostJar.getParent().toFile());
+        builder.directory(previewDataDirectory.toFile());
+        builder.environment().keySet().removeIf(name ->
+                !PREVIEW_ENVIRONMENT.contains(name.toUpperCase(java.util.Locale.ROOT)));
         builder.redirectErrorStream(true);
         builder.redirectOutput(ProcessBuilder.Redirect.appendTo(
                 previewDataDirectory.resolve("preview-host.log").toFile()
@@ -123,6 +126,11 @@ public class CodegenPreviewService {
             );
         }
         return new PreviewHandle(url, port, process.pid());
+    }
+
+    public synchronized boolean isRunning(String sessionId) {
+        Process process = processes.get(sessionId);
+        return process != null && process.isAlive();
     }
 
     /** Stop a preview instance and its child process tree best-effort. */

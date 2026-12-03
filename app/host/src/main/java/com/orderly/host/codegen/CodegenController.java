@@ -1,8 +1,14 @@
 package com.orderly.host.codegen;
 
 import com.orderly.host.api.ApiException;
+import com.orderly.host.ai.AiContracts;
+import com.orderly.host.ai.AiServiceClient;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -25,9 +31,38 @@ import java.util.UUID;
 public class CodegenController {
 
     private final CodegenService service;
+    private final AiServiceClient ai;
 
-    public CodegenController(CodegenService service) {
+    public CodegenController(CodegenService service, AiServiceClient ai) {
         this.service = service;
+        this.ai = ai;
+    }
+
+    @GetMapping("/model/settings")
+    public ResponseEntity<AiContracts.SettingsView> moduleModelSettings() {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ai.moduleSettings());
+    }
+
+    @PutMapping("/model/settings")
+    public ResponseEntity<AiContracts.SettingsView> updateModuleModelSettings(
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action,
+            @RequestBody AiContracts.SettingsRequest request
+    ) {
+        requireAction(action, "configure-codegen-model");
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ai.updateModuleSettings(request));
+    }
+
+    @DeleteMapping("/model/settings")
+    public ResponseEntity<AiContracts.SettingsView> clearModuleModelSettings(
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action
+    ) {
+        requireAction(action, "configure-codegen-model");
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ai.clearModuleSettings());
+    }
+
+    @GetMapping("/model/models")
+    public ResponseEntity<AiContracts.ModelCatalog> moduleModels() {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ai.listModuleModels());
     }
 
     @GetMapping("/sessions")
@@ -46,7 +81,11 @@ public class CodegenController {
             @RequestBody CodegenService.GenerateRequest request
     ) {
         requireAction(action, "generate-codegen");
-        return service.generate(request);
+        try {
+            return service.generate(request);
+        } catch (ApiException exception) {
+            throw CodegenService.publicProposalFailure(exception);
+        }
     }
 
     @PostMapping("/tasks")
@@ -100,6 +139,48 @@ public class CodegenController {
     ) {
         requireAction(action, "preview-codegen");
         return service.preview(sessionId);
+    }
+
+    @PostMapping("/sessions/{sessionId}/preview/inline")
+    public CodegenService.SessionView openInlinePreview(
+            @PathVariable String sessionId,
+            @RequestHeader("X-Orderly-Preview-Owner") UUID owner,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action
+    ) {
+        requireAction(action, "open-inline-codegen-preview");
+        return service.openInlinePreview(sessionId, owner);
+    }
+
+    @PostMapping("/sessions/{sessionId}/preview/inline/close")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void closeInlinePreview(
+            @PathVariable String sessionId,
+            @RequestHeader("X-Orderly-Preview-Owner") UUID owner,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action
+    ) {
+        requireAction(action, "close-inline-codegen-preview");
+        service.closeInlinePreview(sessionId, owner);
+    }
+
+    @PostMapping("/modules/{moduleId}/preview/inline")
+    public CodegenService.InstalledPreviewView openInstalledPreview(
+            @PathVariable String moduleId,
+            @RequestHeader("X-Orderly-Preview-Owner") UUID owner,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action
+    ) {
+        requireAction(action, "open-inline-codegen-preview");
+        return service.openInstalledPreview(moduleId, owner);
+    }
+
+    @PostMapping("/modules/{moduleId}/preview/inline/close")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void closeInstalledPreview(
+            @PathVariable String moduleId,
+            @RequestHeader("X-Orderly-Preview-Owner") UUID owner,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action
+    ) {
+        requireAction(action, "close-inline-codegen-preview");
+        service.closeInstalledPreview(moduleId, owner);
     }
 
     @PostMapping("/sessions/{sessionId}/apply")

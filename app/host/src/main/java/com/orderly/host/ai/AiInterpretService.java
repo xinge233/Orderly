@@ -1082,6 +1082,6 @@ public class AiInterpretService {
     }
 
     /** 以请求 ID 和设置代次区分可安全重放的回合。 */
-    private record ReplayKey(String clientRequestId, int settingsVersion) {
+    private record ReplayKey(String clientRequestId, long settingsVersion) {
     }
 }

@@ -63,8 +63,20 @@ public final class AiContracts {
             boolean configured,
             boolean allowDeleteDirect,
             boolean allowLocalProvider,
-            int settingsVersion
+            long settingsVersion
     ) {
+    }
+
+    public record AvailableModel(String id, List<String> reasoningEfforts) {
+        public AvailableModel {
+            reasoningEfforts = copy(reasoningEfforts);
+        }
+    }
+
+    public record ModelCatalog(long settingsVersion, List<AvailableModel> models) {
+        public ModelCatalog {
+            models = copy(models);
+        }
     }
 
     /** Python 服务对当前内存模型配置的连通性测试结果。 */

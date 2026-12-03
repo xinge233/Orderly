@@ -11,6 +11,7 @@ import asyncio
 import hmac
 import json
 import os
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -21,6 +22,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .errors import ServiceError
+from .model_stream import ModelStreamMetrics
 from .models import (
     ChatRequest,
     ChatResetRequest,
@@ -28,8 +30,10 @@ from .models import (
     ConnectionTestView,
     Decision,
     ErrorView,
+    ModelCatalogView,
     ModelCompletionRequest,
     ModelCompletionView,
+    ModelStreamRequest,
     QueryResultsRequest,
     SettingsPutRequest,
     SettingsView,
@@ -58,6 +62,7 @@ def create_app(
         if ipc_token is None
         else ipc_token
     )
+    host_token = expected_token.encode("utf-8")
     resolved_provider = provider or OpenAICompatibleProvider()
     ai_service = service or AIService(
         provider=resolved_provider,
@@ -137,10 +142,8 @@ def create_app(
             "服务处理失败。",
         )
 
-    async def require_token(
-        authorization: str | None = Header(default=None),
-    ) -> None:
-        """执行大小写不敏感的 Bearer 校验，并使用常量时间比较秘密。"""
+    def validate_token(authorization: str | None, *, stream_token: bytes | None = None) -> None:
+        """按端点权限执行常量时间 Bearer 校验。"""
         if not expected_token:
             raise ServiceError(
                 503,
@@ -148,17 +151,24 @@ def create_app(
                 "AI IPC 鉴权令牌尚未配置。",
             )
         scheme, separator, supplied = (authorization or "").partition(" ")
+        credential = supplied.encode("utf-8")
         if (
             not separator
             or scheme.lower() != "bearer"
             or not supplied
-            or not hmac.compare_digest(supplied, expected_token)
+            or not (
+                hmac.compare_digest(credential, host_token)
+                or (stream_token is not None and hmac.compare_digest(credential, stream_token))
+            )
         ):
             raise ServiceError(
                 401,
                 "UNAUTHORIZED",
                 "需要有效的 Bearer 鉴权。",
             )
+
+    async def require_token(authorization: str | None = Header(default=None)) -> None:
+        validate_token(authorization)
 
     @app.get("/v1/health")
     async def health() -> dict[str, str]:
@@ -171,6 +181,11 @@ def create_app(
     async def get_settings() -> SettingsView:
         """读取安全设置投影。"""
         return ai_service.get_settings()
+
+    @app.get("/v1/models", response_model=ModelCatalogView, dependencies=protected)
+    async def list_models(response: Response) -> ModelCatalogView:
+        response.headers["Cache-Control"] = "no-store"
+        return await ai_service.list_models()
 
     @app.put("/v1/settings", response_model=SettingsView, dependencies=protected)
     async def put_settings(request: SettingsPutRequest) -> SettingsView:
@@ -185,6 +200,23 @@ def create_app(
     async def delete_settings() -> SettingsView:
         """清除内存 Key 并恢复 DeepSeek 默认策略。"""
         return ai_service.delete_settings()
+
+    @app.get("/v1/configuration/module/settings", response_model=SettingsView, dependencies=protected)
+    async def get_module_settings() -> SettingsView:
+        return ai_service.get_settings("module")
+
+    @app.put("/v1/configuration/module/settings", response_model=SettingsView, dependencies=protected)
+    async def put_module_settings(request: SettingsPutRequest) -> SettingsView:
+        return ai_service.put_settings(request, "module")
+
+    @app.delete("/v1/configuration/module/settings", response_model=SettingsView, dependencies=protected)
+    async def delete_module_settings() -> SettingsView:
+        return ai_service.delete_settings("module")
+
+    @app.get("/v1/configuration/module/models", response_model=ModelCatalogView, dependencies=protected)
+    async def list_module_models(response: Response) -> ModelCatalogView:
+        response.headers["Cache-Control"] = "no-store"
+        return await ai_service.list_models("module")
 
     @app.post(
         "/v1/settings/test",
@@ -221,29 +253,81 @@ def create_app(
         """执行无状态通用补全；业务提示词与文件能力不在根 AI 内。"""
         return await ai_service.complete_model(request, diagnostic_id)
 
-    @app.post("/v1/model/complete/stream", dependencies=protected, response_class=StreamingResponse)
+    @app.post(
+        "/v1/model/complete/stream",
+        response_class=StreamingResponse,
+    )
     async def complete_model_stream(
-        request: ModelCompletionRequest,
+        request: ModelStreamRequest,
         diagnostic_id: str | None = Header(default=None, alias="X-Orderly-Diagnostic-Id"),
+        authorization: str | None = Header(default=None),
     ) -> StreamingResponse:
+        stream_token = None
+        if request.settings_version is not None and diagnostic_id and len(diagnostic_id) <= 80 and "\n" not in diagnostic_id:
+            scope = f"orderly:model-stream\n{diagnostic_id}\n{request.model_source}\n{request.settings_version}"
+            stream_token = hmac.new(host_token, scope.encode("utf-8"), "sha256").hexdigest().encode("ascii")
+        validate_token(authorization, stream_token=stream_token)
+
         async def events():
             changed = asyncio.Event()
-            task = asyncio.create_task(ai_service.complete_model_stream(request, diagnostic_id, changed.set))
+            output_started = False
+            deltas: asyncio.Queue[tuple[str, int | None]] = asyncio.Queue(maxsize=8)
+            metrics = ModelStreamMetrics() if request.include_usage else None
+
+            def on_output():
+                nonlocal output_started
+                output_started = True
+                changed.set()
+
+            async def on_content_delta(content: str) -> None:
+                chunk_size = 16_384
+                for start in range(0, len(content), chunk_size):
+                    await deltas.put((content[start:start + chunk_size], metrics.completion_tokens if metrics else None))
+                    changed.set()
+
+            async def complete():
+                started_at = time.monotonic_ns()
+                options = {"metrics": metrics} if metrics is not None else {}
+                if request.include_content_deltas:
+                    options["on_content_delta"] = on_content_delta
+                content = await ai_service.complete_model_stream(request, diagnostic_id, on_output, **options)
+                result = {"type": "result", "content": content}
+                if metrics is not None:
+                    result["generationDurationMs"] = max(1, (time.monotonic_ns() - started_at) // 1_000_000)
+                    if metrics.completion_tokens is not None:
+                        result["completionTokens"] = metrics.completion_tokens
+                return result
+
+            task = asyncio.create_task(complete())
             task.add_done_callback(lambda _: changed.set())
+            output_sent = False
             try:
                 yield b'{"type":"heartbeat"}\n'
-                while not task.done():
+                while True:
+                    changed.clear()
+                    if output_started and not output_sent:
+                        output_sent = True
+                        yield b'{"type":"output"}\n'
+                    while not deltas.empty():
+                        fragment, tokens = deltas.get_nowait()
+                        delta = {"type": "content_delta", "content": fragment}
+                        if tokens is not None:
+                            delta["completionTokens"] = tokens
+                        yield json.dumps(delta, separators=(",", ":")).encode("utf-8") + b"\n"
+                    if task.done():
+                        break
                     try:
                         await asyncio.wait_for(changed.wait(), timeout=2)
                     except TimeoutError:
                         yield b'{"type":"heartbeat"}\n'
-                    else:
-                        changed.clear()
-                        if not task.done():
-                            yield b'{"type":"output"}\n'
-                event = {"type": "result", "content": await task}
+                event = await task
             except ServiceError as exc:
-                event = {"type": "error", "stage": exc.details.get("modelStage", "ipc_response")}
+                selection_stage = {
+                    "AI_SETTINGS_CHANGED": "settings_changed",
+                    "AI_MODEL_SELECTION_INVALID": "model_selection_invalid",
+                    "AI_MODEL_CATALOG_UNAVAILABLE": "model_catalog_unavailable",
+                }.get(exc.code, "ipc_response")
+                event = {"type": "error", "stage": exc.details.get("modelStage", selection_stage)}
             finally:
                 if not task.done():
                     task.cancel()

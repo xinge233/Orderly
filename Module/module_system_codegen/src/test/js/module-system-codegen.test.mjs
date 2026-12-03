@@ -20,6 +20,15 @@ const contractUrl = new URL(
 );
 const codegenModule = await import(moduleUrl.href);
 
+test("module output rate distinguishes live estimates from final provider usage", () => {
+    const live = { modelUsage: { completionTokens: 75, durationMs: 3000, live: true, estimated: true } };
+    assert.equal(codegenModule.moduleTokenRate(live), "输出速率 · 约 25 token/s");
+    assert.equal(codegenModule.moduleTokenRate({ ...live, stage: "VALIDATING" }), "Token 速率 · 服务未提供");
+    assert.equal(codegenModule.moduleTokenRate({
+        modelUsage: { completionTokens: 120, durationMs: 3000, live: false, estimated: false }
+    }), "平均输出速率 · 40 token/s");
+});
+
 test("generation progress follows the actual host stage and candidate build result", () => {
     const task = { stage: "WAITING_FOR_MODEL", reconnecting: true };
     const waiting = codegenModule.generationProgress(task, null);
@@ -45,6 +54,40 @@ test("generation progress follows the actual host stage and candidate build resu
     assert.equal(ready.stage, "候选就绪");
     assert.equal(ready.active, false);
     assert.ok(ready.steps.every(([, state]) => state === "done"));
+});
+
+test("rollback progress and elapsed time follow the current candidate build", () => {
+    const { generationElapsed, generationProgress } = codegenModule;
+    const now = Date.parse("2026-12-02T13:28:20Z");
+    const task = { startedAt: now - 120_000, finishedAt: now - 90_000 };
+    const all = { status: "ROLLED_BACK", buildStatus: "ROLLED_BACK", buildMessage: "旧的重建提示" };
+    assert.equal(generationProgress(task, all).stage, "候选已回滚");
+    assert.equal(generationProgress(task, all).message, "所有步骤已回滚。");
+    assert.equal(generationProgress(task, all).active, false);
+    assert.deepEqual(generationProgress(task, all).steps, []);
+    assert.equal(generationElapsed(task, all, now), "");
+    assert.equal(codegenModule.codegenPreviewAction({ ...all, sessionId: "candidate" }).label, "候选已回滚");
+
+    const partial = { status: "GENERATED", steps: [{ status: "GENERATED" }, { status: "ROLLED_BACK" }] };
+    for (const [buildStatus, label, active] of [
+        ["QUEUED", "回滚后等待重建", true],
+        ["BUILDING", "正在重建剩余候选", true],
+        ["READY", "重建后候选就绪", false],
+        ["FAILED", "回滚后重建失败", false]
+    ]) {
+        const session = { ...partial, buildStatus, updatedAt: "2026-12-02T13:28:15Z" };
+        assert.equal(generationProgress(task, session).stage, label);
+        assert.equal(generationProgress(task, session).active, active);
+        const elapsed = buildStatus === "BUILDING" ? "重建已用时 5 秒" : "";
+        assert.equal(generationElapsed(task, session, now), elapsed);
+        assert.equal(generationElapsed(null, session, now), elapsed);
+    }
+    const applied = { ...partial, status: "PARTIALLY_ROLLED_BACK", buildStatus: "STALE", buildMessage: "重启后生效" };
+    assert.equal(generationProgress(task, applied).stage, "已部分回滚");
+    assert.equal(generationProgress(task, applied).message, "重启后生效");
+    assert.equal(generationProgress(task, applied).active, false);
+    assert.equal(generationElapsed(task, applied, now), "");
+    assert.equal(generationElapsed(task, { buildStatus: "READY" }, now), "已用时 30 秒");
 });
 
 test("codegen target catalog contains business modules only and preserves order", () => {
@@ -106,6 +149,22 @@ test("interface rows expose actions, queries and planner rules without a second 
     ]);
 });
 
+test("module model label shows the effective model for either source", () => {
+    const { moduleModelLabel } = codegenModule;
+    assert.equal(moduleModelLabel("global", "deepseek-flash", false), "模型未选择");
+    assert.equal(moduleModelLabel("global", "global-selected-model", true), "全局:global-selected-model");
+    assert.equal(moduleModelLabel("module", "module-selected-model", true), "模组:module-selected-model");
+});
+
+test("module generation requires a valid configuration version before attachment confirmation", async () => {
+    const source = await readFile(moduleUrl, "utf8");
+    const code = source.slice(source.indexOf("async function startGeneration(kind)"), source.indexOf("async function generate(kind)"));
+    assert.match(code, /!Number\.isSafeInteger\(modelSettingsVersion\) \|\| modelSettingsVersion < 0/);
+    assert.match(code, /confirmAttachments\(attachments, settings, modelSource,/);
+    assert.match(code, /modelSource !== state\.modelSource[\s\S]*modelSettingsVersion !== state\.modelSettings\?\.settingsVersion/);
+    assert.match(code, /attachmentsConfirmed: true[\s\S]*modelSource, modelSettingsVersion/);
+});
+
 test("system service delegates generation to the protected host API", async () => {
     const contract = JSON.parse(await readFile(contractUrl, "utf8"));
     const source = await readFile(moduleUrl, "utf8");
@@ -135,7 +194,7 @@ test("system service delegates generation to the protected host API", async () =
     assert.match(source, /function openApiDialog/);
     assert.match(source, /dialog\.showModal\(\)/);
     assert.match(source, /context\.openSettings\("ai"\)/);
-    assert.match(source, /generateButton\.addEventListener\("click", \(\) => generate\("module"\)\)/);
+    assert.match(source, /generateButton\.addEventListener\("click", \(\) => configured \? generate\("module"\) : connectModuleModel\(prompt\)\)/);
     assert.match(source, /module-codegen-ui-motion-studio/);
     assert.match(source, /module-codegen-ui-motion-target-panel/);
     assert.match(source, /module-codegen-ui-hook-card/);
@@ -188,7 +247,7 @@ test("system service delegates generation to the protected host API", async () =
     assert.doesNotMatch(shellRule, /aspect-ratio/);
     assert.match(
         style,
-        /\.module-codegen-ui-heading h1\s*\{[^}]*font-size:\s*1\.85rem/s
+        /\.module-codegen-ui-heading h1\s*\{[^}]*font-size:\s*1\.35rem[^}]*line-height:\s*1\.25/s
     );
     assert.match(
         style,
@@ -212,11 +271,11 @@ test("system service delegates generation to the protected host API", async () =
     );
     assert.match(
         style,
-        /\.module-codegen-ui-layout\.is-module-workspace\s*\{[^}]*grid-template-areas:\s*"left preview history"\s*"prompt prompt history"/s
+        /\.module-codegen-ui-layout\.is-module-workspace\s*\{[^}]*grid-template-areas:\s*"left preview side"\s*"left prompt side"/s
     );
     assert.match(
         style,
-        /\.module-codegen-ui-layout\.is-module-workspace > \.module-codegen-ui-preview-panel\s*\{[^}]*border-inline:\s*1px solid var\(--color-line\)/s
+        /@container module-codegen \(max-width: 60rem\)\s*\{[^}]*grid-template-areas:\s*"left"\s*"preview"\s*"prompt"\s*"side"/s
     );
     assert.match(
         style,
@@ -557,6 +616,46 @@ test("motion version history filters the active target and keeps rollback source
         "older-theme-version"
     ]);
     assert.equal(versions[0].sessionId, "current-session");
+});
+
+test("module preview uses the display shape with a 16:9 fallback", () => {
+    const { modulePreviewAspectRatio } = codegenModule;
+    assert.equal(modulePreviewAspectRatio({ width: 1920, height: 1200 }), 16 / 10);
+    assert.equal(modulePreviewAspectRatio({ width: 3440, height: 1440 }), 3440 / 1440);
+    assert.equal(modulePreviewAspectRatio({ width: 1200, height: 1920 }), 10 / 16);
+    for (const screen of [undefined, {}, { width: 0, height: 1200 }, { width: 1920, height: 0 },
+        { width: Infinity, height: 1200 }, { width: 1920, height: -1200 }]) {
+        assert.equal(modulePreviewAspectRatio(screen), 16 / 9);
+    }
+});
+
+test("module mirror retains a desktop viewport and fits either dimension", () => {
+    const { modulePreviewDesktopFit } = codegenModule;
+    const widescreen = { width: 1920, height: 1080 };
+    assert.deepEqual(modulePreviewDesktopFit(widescreen, 640, 400),
+        { width: 1920, height: 1080, scale: 640 / 1920 });
+    assert.deepEqual(modulePreviewDesktopFit(widescreen, 640, 300),
+        { width: 1920, height: 1080, scale: 300 / 1080 });
+    assert.deepEqual(modulePreviewDesktopFit({ width: 1600, height: 1000 }, 640, 400),
+        { width: 1920, height: 1200, scale: 640 / 1920 });
+    assert.deepEqual(modulePreviewDesktopFit({ width: 3440, height: 1440 }, 0, 0),
+        { width: 1920, height: 804, scale: 0 });
+    assert.deepEqual(modulePreviewDesktopFit(null, 480, 270),
+        { width: 1920, height: 1080, scale: 0.25 });
+});
+
+test("mirror keyboard requests must come from the attached iframe and origin", () => {
+    const source = {};
+    const url = new URL("http://127.0.0.1:13579/");
+    const entry = { frame: { contentWindow: source }, url, sessionId: "preview", moduleId: "module_fs" };
+    const data = { channel: "orderly-module-mirror", type: "close-enlarged", sessionId: "preview", moduleId: "module_fs" };
+    const event = { source, origin: url.origin, data };
+    const matches = codegenModule.matchesModuleMirrorMessage;
+    assert.equal(matches(entry, event), true);
+    assert.equal(matches(entry, { ...event, source: {} }), false);
+    assert.equal(matches(entry, { ...event, origin: "http://127.0.0.1:24680" }), false);
+    assert.equal(matches(entry, { ...event, data: { ...data, sessionId: "expired" } }), false);
+    assert.equal(matches(null, event), false);
 });
 
 test("preview action starts first and opens through a direct user link", () => {

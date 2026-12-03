@@ -7,29 +7,172 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 from urllib import error, request
 
 
 MAX_INPUT_FILES = 80
-MAX_INPUT_BYTES = 700_000
+MAX_MODEL_MESSAGE_CHARS = 200_000
 MAX_OUTPUT_STEPS = 48
 MAX_OUTPUT_BYTES = 900_000
+MAX_STEP_BYTES = 400 * 1024
+NO_CANDIDATE_REASONS = {"TARGET_UNCLEAR", "OUT_OF_SCOPE", "INSUFFICIENT_CONTEXT"}
 MODEL_STAGES = {
     "transport", "tcp_connect", "proxy_tunnel", "tls", "request_headers",
     "request_body", "response_headers", "response_body", "response_validation",
     "first_output_timeout", "output_idle_timeout",
+    "settings_changed", "model_selection_invalid", "model_catalog_unavailable",
 }
 MAX_IPC_EVENT_BYTES = 12 * 1024 * 1024
+PROMPTS_ROOT = Path(__file__).resolve().parent / "prompts"
+
+
+PREVIEW_PREFIX = "ORDERLY_CODEGEN_PREVIEW="
+MAX_PREVIEW_LINE_BYTES = 16_384
+MAX_PREVIEW_FIELD_CHARS = 65_536
+JSON_WHITESPACE = " \t\r\n"
+
+
+def _preview_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate preview key")
+    return result
+
+
+def _preview_text(value: Any, limit: int) -> bool:
+    return isinstance(value, str) and len(value) <= limit
+
+
+def _valid_preview_layout(value: dict[str, Any]) -> bool:
+    if (set(value) != {"title", "layout", "sections"}
+            or not _preview_text(value["title"], 80)
+            or value["layout"] not in ("dashboard", "list", "form")):
+        return False
+    sections = value["sections"]
+    if not isinstance(sections, list) or len(sections) > 6:
+        return False
+    for section in sections:
+        if (not isinstance(section, dict) or set(section) != {"title", "kind", "items"}
+                or not _preview_text(section["title"], 80)
+                or section["kind"] not in ("metric", "list", "form", "text")):
+            return False
+        items = section["items"]
+        if not isinstance(items, list) or len(items) > 6 or not all(_preview_text(item, 100) for item in items):
+            return False
+    return True
+
+
+def _signal_preview(frame: dict[str, Any]) -> bool:
+    try:
+        payload = json.dumps(frame, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    line = PREVIEW_PREFIX + base64.b64encode(payload).decode("ascii")
+    if len(line) + 2 > MAX_PREVIEW_LINE_BYTES:  # Includes the possible CRLF on Windows.
+        return False
+    print(line, file=sys.stderr, flush=True)
+    return True
+
+
+class _PreviewStream:
+    """Read only the ordered leading fields of a bare JSON object."""
+
+    def __init__(self) -> None:
+        self._separator = "{"
+        self._key: list[str] = []
+        self._value: list[str] = []
+        self._reading_value = False
+        self._depth = 0
+        self._quoted = False
+        self._escaped = False
+        self._layout: dict[str, Any] | None = None
+        self._done = False
+
+    def feed(self, content: str) -> None:
+        for char in content:
+            if self._done:
+                break
+            try:
+                self._consume(char)
+            except (ValueError, RecursionError):
+                self._done = True
+
+    def _consume(self, char: str) -> None:
+        if self._separator:
+            if char in JSON_WHITESPACE:
+                return
+            if char != self._separator:
+                raise ValueError("unexpected preview separator")
+            self._separator = ""
+        elif not self._reading_value:
+            if not self._key and char in JSON_WHITESPACE:
+                return
+            if char != ":":
+                if len(self._key) >= 128:
+                    raise ValueError("preview key too long")
+                self._key.append(char)
+                return
+            expected = "previewStyle" if self._layout is not None else "previewLayout"
+            if json.loads("".join(self._key)) != expected:
+                raise ValueError("unexpected preview key")
+            self._key.clear()
+            self._reading_value = True
+        else:
+            if not self._value:
+                if char in JSON_WHITESPACE:
+                    return
+                if char != "{":
+                    raise ValueError("preview value must be an object")
+            self._value.append(char)
+            if len(self._value) > MAX_PREVIEW_FIELD_CHARS:
+                raise ValueError("preview field too long")
+            if self._quoted:
+                if self._escaped:
+                    self._escaped = False
+                elif char == "\\":
+                    self._escaped = True
+                elif char == '"':
+                    self._quoted = False
+            elif char == '"':
+                self._quoted = True
+            elif char == "{":
+                self._depth += 1
+            elif char == "}":
+                self._depth -= 1
+                if self._depth == 0:
+                    self._finish_field()
+
+    def _finish_field(self) -> None:
+        value = json.loads("".join(self._value), object_pairs_hook=_preview_object)
+        self._value.clear()
+        if self._layout is None:
+            if not _valid_preview_layout(value) or not _signal_preview({"stage": "LAYOUT", "layout": value}):
+                self._done = True
+                return
+            self._layout = value
+            self._reading_value = False
+            self._separator = ","
+        else:
+            if (set(value) == {"palette", "density"}
+                    and value["palette"] in ("neutral", "blue", "green", "amber")
+                    and value["density"] in ("compact", "comfortable")):
+                _signal_preview({"stage": "STYLE", "layout": self._layout, "style": value})
+            self._done = True
 
 
 class ModelRequestFailure(RuntimeError):
     """Carries a fixed diagnostic stage through the child-process error channel."""
-PROMPTS_ROOT = Path(__file__).resolve().parent / "prompts"
+
+
+class ProposalFailure(ValueError):
+    """Identifies one rejected proposal field without echoing its value."""
 
 
 def main() -> int:
@@ -41,7 +184,7 @@ def main() -> int:
         except json.JSONDecodeError as exc:
             raise ValueError("标准输入不是有效的 JSON 请求") from exc
         result = build_proposal(payload)
-    except ModelRequestFailure as exc:
+    except (ModelRequestFailure, ProposalFailure) as exc:
         print(f"ORDERLY_CODEGEN_STAGE={exc}", file=sys.stderr)
         return 1
     except Exception:  # 模型提案或异常正文可能包含源码及请求内容。
@@ -62,13 +205,17 @@ def build_proposal(payload: dict[str, Any]) -> dict[str, Any]:
     if len(prompt) > 8_000:
         raise ValueError("prompt 过大")
 
+    interactive_preview = mode == "module" and payload.get("interactivePreview") is True
     target_module = _text(payload.get("targetModuleId"))
     motion_target = _text(payload.get("motionTarget"))
     theme_id = _text(payload.get("themeId"))
-    files = _bounded_files(payload.get("files"))
+    files = _reference_files(payload.get("files"))
     catalog = payload.get("catalog")
     module_schema = payload.get("moduleSchema")
     module_spi = payload.get("moduleSpi")
+    module_java_api = payload.get("moduleJavaApi")
+    module_ui_schema = payload.get("moduleUiSchema")
+    theme_variables = payload.get("themeVariables")
     motion_variables = payload.get("motionVariables")
     motion_scopes = payload.get("motionScopes")
     motion_nodes = _motion_nodes(payload.get("motionNodes"))
@@ -83,30 +230,50 @@ def build_proposal(payload: dict[str, Any]) -> dict[str, Any]:
     user_prompt = {
         "request": {
             "mode": mode,
+            **({"interactivePreview": True} if interactive_preview else {}),
             "prompt": prompt,
             "targetModuleId": target_module,
             "motionTarget": motion_target,
             "themeId": theme_id,
         },
-        "existingFiles": files,
+        "existingFiles": {},
         "motionVariables": motion_variables if isinstance(motion_variables, list) else [],
+        "themeVariables": theme_variables if isinstance(theme_variables, list) else [],
         "moduleCatalog": catalog if isinstance(catalog, list) else [],
         "motionScopes": motion_scopes if isinstance(motion_scopes, list) else [],
         "motionNodes": motion_nodes,
         "motionAnnotations": motion_annotations,
     }
+    proposal_schema = payload.get("proposalSchema")
+    if isinstance(proposal_schema, dict):
+        user_prompt["proposalSchema"] = proposal_schema
     if mode == "module":
         if isinstance(module_schema, dict):
             user_prompt["moduleSchema"] = module_schema
         if isinstance(module_spi, list):
             user_prompt["moduleSpi"] = module_spi
+        if isinstance(module_java_api, dict):
+            user_prompt["moduleJavaApi"] = module_java_api
+        if isinstance(module_ui_schema, dict):
+            user_prompt["moduleUiSchema"] = module_ui_schema
+    attachments = _reference_attachments(payload.get("attachments"))
+    if attachments:
+        user_prompt["referenceAttachments"] = attachments
+    omitted = payload.get("omittedReferenceFiles")
+    user_content = _fit_user_message(user_prompt, files, mode, target_module,
+                                    omitted if isinstance(omitted, list) else [])
+    model = _text(payload.get("model"))
+    reasoning_effort = _text(payload.get("reasoningEffort"))
+    settings_version = payload.get("modelSettingsVersion")
+    model_source = payload.get("modelSource")
     completion = _complete(
         system_prompt=system_prompt,
-        user_content=json.dumps(
-            user_prompt,
-            ensure_ascii=False,
-            separators=(",", ":"),
-        ),
+        user_content=user_content,
+        **({"interactive_preview": True} if interactive_preview else {}),
+        **({"model": model} if model else {}),
+        **({"settings_version": settings_version} if type(settings_version) is int else {}),
+        **({"model_source": model_source} if model_source in ("global", "module") else {}),
+        **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
     )
     proposal = _parse_json_object(completion)
     return _normalize_proposal(proposal, mode=mode, target_module=target_module)
@@ -155,7 +322,10 @@ def _prompt(name: str) -> str:
     return content.strip()
 
 
-def _complete(*, system_prompt: str, user_content: str) -> str:
+def _complete(
+    *, system_prompt: str, user_content: str, model: str = "", reasoning_effort: str = "",
+    settings_version: int | None = None, model_source: str | None = None, interactive_preview: bool = False,
+) -> str:
     base_url = _text(os.environ.get("ORDERLY_AI_SERVICE_URL"))
     token = _text(os.environ.get("ORDERLY_AI_IPC_TOKEN"))
     diagnostic_id = _text(os.environ.get("ORDERLY_CODEGEN_DIAGNOSTIC_ID"))
@@ -167,6 +337,12 @@ def _complete(*, system_prompt: str, user_content: str) -> str:
             "systemPrompt": system_prompt,
             "messages": [{"role": "user", "content": user_content}],
             "timeoutSeconds": 90,
+            "includeUsage": True,
+            **({"includeContentDeltas": True} if interactive_preview else {}),
+            **({"model": model} if model else {}),
+            **({"reasoningEffort": reasoning_effort} if reasoning_effort else {}),
+            **({"settingsVersion": settings_version} if settings_version is not None else {}),
+            **({"modelSource": model_source} if model_source is not None else {}),
         },
         ensure_ascii=False,
         separators=(",", ":"),
@@ -184,7 +360,7 @@ def _complete(*, system_prompt: str, user_content: str) -> str:
     )
     try:
         with request.urlopen(req, timeout=15) as response:
-            return _read_completion(response)
+            return _read_completion(response, preview=_PreviewStream() if interactive_preview else None)
     except error.HTTPError as exc:
         stage = {
             400: "ipc_validation",
@@ -208,7 +384,9 @@ def _complete(*, system_prompt: str, user_content: str) -> str:
         raise ModelRequestFailure(stage) from exc
 
 
-def _read_completion(response) -> str:
+def _read_completion(response, *, preview: _PreviewStream | None = None) -> str:
+    output_started = last_sample = None
+    token_quarters = 0
     while line := response.readline(MAX_IPC_EVENT_BYTES + 1):
         if len(line) > MAX_IPC_EVENT_BYTES or not line.endswith(b"\n"):
             break
@@ -223,9 +401,34 @@ def _read_completion(response) -> str:
             print("ORDERLY_CODEGEN_OUTPUT", file=sys.stderr, flush=True)
         elif event_type == "heartbeat":
             print("ORDERLY_CODEGEN_HEARTBEAT", file=sys.stderr, flush=True)
+        elif event_type == "content_delta" and preview is not None:
+            content = event.get("content")
+            if not isinstance(content, str):
+                break
+            now = time.monotonic()
+            if output_started is None:
+                output_started = last_sample = now
+            # The proposal is structured text. Estimate ASCII at four characters per token
+            # and non-ASCII at one character per token when the provider has no live count.
+            ascii_count = len(content) if content.isascii() else sum(char.isascii() for char in content)
+            token_quarters += ascii_count + 4 * (len(content) - ascii_count)
+            if now - last_sample >= 0.9:
+                tokens = event.get("completionTokens")
+                duration = max(1, int((now - output_started) * 1000))
+                exact = type(tokens) is int and 0 <= tokens <= 999_999_999
+                if not exact:
+                    tokens = (token_quarters + 3) // 4
+                kind = "live" if exact else "estimated"
+                print(f"ORDERLY_CODEGEN_USAGE={tokens},{duration},{kind}", file=sys.stderr, flush=True)
+                last_sample = now
+            preview.feed(content)
         elif event_type == "result":
             content = event.get("content")
             if isinstance(content, str) and content.strip():
+                tokens = event.get("completionTokens")
+                duration = event.get("generationDurationMs")
+                if type(tokens) is int and 0 <= tokens < 2**53 and type(duration) is int and 0 < duration < 2**53:
+                    print(f"ORDERLY_CODEGEN_USAGE={tokens},{duration}", file=sys.stderr, flush=True)
                 return content
             break
         elif event_type == "error":
@@ -253,13 +456,13 @@ def _parse_json_object(content: str) -> dict[str, Any]:
         start = text.find("{")
         end = text.rfind("}")
         if start < 0 or end <= start:
-            raise ValueError("模型响应不是 JSON 对象") from exc
+            raise ProposalFailure("proposal_json_invalid") from exc
         try:
             value = json.loads(text[start : end + 1])
         except json.JSONDecodeError as nested:
-            raise ValueError("模型响应不是 JSON 对象") from nested
+            raise ProposalFailure("proposal_json_invalid") from nested
     if not isinstance(value, dict):
-        raise ValueError("模型响应必须是 JSON 对象")
+        raise ProposalFailure("proposal_json_invalid")
     return value
 
 
@@ -269,15 +472,29 @@ def _normalize_proposal(
     mode: str,
     target_module: str,
 ) -> dict[str, Any]:
+    kind = proposal.get("kind", "CANDIDATE")
+    if kind == "NO_CANDIDATE":
+        reason = proposal.get("reason")
+        if set(proposal) != {"kind", "reason"} or not isinstance(reason, str) or reason not in NO_CANDIDATE_REASONS:
+            raise ProposalFailure("proposal_kind_invalid")
+        return {"kind": kind, "reason": reason}
+    if kind != "CANDIDATE":
+        raise ProposalFailure("proposal_kind_invalid")
     summary = _text(proposal.get("summary"))
     if not summary:
-        raise ValueError("提案必须包含 summary")
+        raise ProposalFailure("proposal_summary_missing")
     module_id = _text(proposal.get("moduleId")) or target_module
     if mode == "module" and not module_id:
-        raise ValueError("提案必须包含 moduleId")
+        raise ProposalFailure("proposal_module_id_missing")
     steps = proposal.get("steps")
-    if not isinstance(steps, list) or not steps or len(steps) > MAX_OUTPUT_STEPS:
-        raise ValueError("提案 steps 必须包含 1 至 48 项")
+    if "steps" not in proposal:
+        raise ProposalFailure("proposal_steps_missing")
+    if not isinstance(steps, list):
+        raise ProposalFailure("proposal_steps_type")
+    if not steps:
+        raise ProposalFailure("proposal_steps_empty")
+    if len(steps) > MAX_OUTPUT_STEPS:
+        raise ProposalFailure("proposal_steps_limit")
     normalized = []
     total = 0
     seen: set[str] = set()
@@ -292,7 +509,10 @@ def _normalize_proposal(
         if path in seen:
             raise ValueError(f"文件路径重复：{path}")
         seen.add(path)
-        total += len(content.encode("utf-8"))
+        size = len(content.encode("utf-8"))
+        if size > MAX_STEP_BYTES:
+            raise ProposalFailure("proposal_step_size")
+        total += size
         normalized.append(
             {
                 "title": title[:200],
@@ -301,29 +521,96 @@ def _normalize_proposal(
             }
         )
     if total > MAX_OUTPUT_BYTES:
-        raise ValueError("提案输出过大")
+        raise ProposalFailure("proposal_total_size")
     return {
+        "kind": "CANDIDATE",
         "moduleId": module_id,
         "summary": summary[:2000],
         "steps": normalized,
     }
 
 
-def _bounded_files(raw: Any) -> dict[str, str]:
+def _reference_attachments(raw: Any) -> list[dict[str, str]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_INPUT_FILES:
+        raise ProposalFailure("attachments")
+    attachments = []
+    size = 0
+    for attachment in raw:
+        if not isinstance(attachment, dict):
+            raise ProposalFailure("attachments")
+        name, content = attachment.get("name"), attachment.get("content")
+        if not isinstance(name, str) or not name.strip() or not isinstance(content, str):
+            raise ProposalFailure("attachments")
+        size += len(name) + len(content)
+        if size > MAX_MODEL_MESSAGE_CHARS:
+            raise ProposalFailure("attachments")
+        attachments.append({"name": name, "content": content})
+    return attachments
+
+
+def _reference_files(raw: Any) -> dict[str, str]:
     if not isinstance(raw, dict):
         return {}
-    files: dict[str, str] = {}
-    total = 0
-    for path, content in list(raw.items())[:MAX_INPUT_FILES]:
-        if not isinstance(path, str) or not isinstance(content, str):
-            continue
-        safe_path = _safe_relative_path(path)
-        value = content[:120_000]
-        total += len(value.encode("utf-8"))
-        if total > MAX_INPUT_BYTES:
-            break
-        files[safe_path] = value
+    files = {}
+    for path, content in raw.items():
+        if isinstance(path, str) and isinstance(content, str):
+            files[_safe_relative_path(path)] = content
     return files
+
+
+def _fit_user_message(
+    context: dict[str, Any], files: dict[str, str],
+    mode: str, target_module: str, omitted: list[str],
+) -> str:
+    """Apply the limit to the exact JSON text sent to the model."""
+    def encode() -> str:
+        return json.dumps(context, ensure_ascii=False, separators=(",", ":"))
+
+    resources = "src/main/resources/"
+    spi = resources + "META-INF/services/com.orderly.kernel.OrderlyModule"
+    essential = {"pom.xml", spi, "motion.css", "tokens.css"}
+    essential.update(resources + "orderly-ui/" + name for name in ("module.json", "module.js", "module.css"))
+    if mode == "module" and target_module:
+        essential.add(resources + f"orderly-modules/{target_module}.json")
+        for implementation in files.get(spi, "").splitlines():
+            implementation = implementation.split("#", 1)[0].strip()
+            if implementation:
+                essential.add("src/main/java/" + implementation.replace(".", "/") + ".java")
+
+    selected = context["existingFiles"]
+    host_omitted = {path for path in omitted if isinstance(path, str)}
+    if essential & host_omitted:
+        raise ProposalFailure("context_budget")
+    skipped = sorted(set(files) | host_omitted)
+    context["omittedReferenceFiles"] = skipped
+    for path in sorted(essential & files.keys()):
+        selected[path] = files[path]
+        skipped.remove(path)
+    message = encode()
+    if len(message) > MAX_MODEL_MESSAGE_CHARS and mode == "module" and context.get("moduleCatalog"):
+        # The target contract is included in existingFiles. Other contracts are not callable.
+        context["moduleCatalog"] = [
+            {key: item[key] for key in ("moduleId", "title") if key in item}
+            for item in context["moduleCatalog"] if isinstance(item, dict)
+        ]
+        message = encode()
+    if len(message) > MAX_MODEL_MESSAGE_CHARS:
+        raise ProposalFailure("context_budget")
+    for path in sorted(files.keys() - essential):
+        if len(selected) >= MAX_INPUT_FILES:
+            break
+        selected[path] = files[path]
+        skipped.remove(path)
+        candidate = encode()
+        if len(candidate) <= MAX_MODEL_MESSAGE_CHARS:
+            message = candidate
+        else:
+            selected.pop(path)
+            skipped.append(path)
+            skipped.sort()
+    return message
 
 
 def _motion_nodes(raw: Any) -> list[dict[str, Any]]:

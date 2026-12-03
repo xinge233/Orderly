@@ -13,7 +13,37 @@
     "moduleCatalog",
     "motionScopes"
   ],
+  "if": {
+    "required": ["sourceSessionId"],
+    "properties": { "sourceSessionId": { "type": "string" } }
+  },
+  "then": {
+    "properties": {
+      "mode": { "const": "module" },
+      "targetModuleId": { "minLength": 1 }
+    }
+  },
   "properties": {
+    "sourceSessionId": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9_-]{1,100}$" },
+    "interactivePreview": { "type": "boolean" },
+    "model": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$" },
+    "reasoningEffort": { "enum": ["low", "medium", "high", "max"] },
+    "modelSettingsVersion": { "type": "integer", "minimum": 0 },
+    "modelSource": { "enum": ["global", "module"] },
+    "attachmentsConfirmed": { "type": "boolean" },
+    "attachments": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "content"],
+        "properties": {
+          "name": { "type": "string", "maxLength": 128, "pattern": "^[^\\\\/:*?\"<>|]+[.](?:[tT][xX][tT]|[mM][dD]|[jJ][sS][oO][nN])$" },
+          "content": { "type": "string", "minLength": 1, "maxLength": 8000 }
+        }
+      }
+    },
     "mode": { "enum": ["module", "motion"] },
     "prompt": { "type": "string", "minLength": 1, "maxLength": 8000 },
     "targetModuleId": {
@@ -122,7 +152,27 @@
       }
     }
   },
+  "dependentRequired": {
+    "modelSource": ["modelSettingsVersion"],
+    "model": ["modelSettingsVersion"],
+    "reasoningEffort": ["modelSettingsVersion"]
+  },
   "allOf": [
+    {
+      "if": { "properties": { "mode": { "const": "motion" } } },
+      "then": { "properties": { "interactivePreview": { "const": false } }, "not": { "anyOf": [
+        { "required": ["model"] }, { "required": ["reasoningEffort"] },
+        { "required": ["modelSettingsVersion"] }, { "required": ["modelSource"] }, { "required": ["attachments"] },
+        { "required": ["attachmentsConfirmed"] }
+      ] } }
+    },
+    {
+      "if": { "required": ["attachments"], "properties": { "attachments": { "minItems": 1 } } },
+      "then": {
+        "required": ["attachmentsConfirmed", "modelSettingsVersion", "modelSource"],
+        "properties": { "attachmentsConfirmed": { "const": true } }
+      }
+    },
     {
       "if": {
         "properties": { "mode": { "const": "module" } },

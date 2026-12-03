@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://orderly.local/contracts/ai-service-model-stream-event.schema.json",
   "title": "AI service model completion stream event",
-  "description": "One newline-terminated JSON event from the authenticated POST /v1/model/complete/stream. Heartbeats and the optional first-output event carry no model text. One result or error ends the stream unless the peer disconnects.",
+  "description": "One newline-terminated JSON event from the authenticated POST /v1/model/complete/stream. Heartbeats and the optional first-output event carry no model text. Opted-in internal callers may receive content_delta fragments. One result or error ends the stream unless the peer disconnects.",
   "type": "object",
   "oneOf": [
     {
@@ -12,10 +12,22 @@
     },
     {
       "properties": {
-        "type": { "const": "result" },
-        "content": { "type": "string", "minLength": 1, "maxLength": 2097152 }
+        "type": { "const": "content_delta" },
+        "content": { "type": "string", "minLength": 1, "maxLength": 16384 },
+        "completionTokens": { "type": "integer", "minimum": 0, "maximum": 999999999 }
       },
       "required": ["type", "content"],
+      "additionalProperties": false
+    },
+    {
+      "properties": {
+        "type": { "const": "result" },
+        "content": { "type": "string", "minLength": 1, "maxLength": 2097152 },
+        "completionTokens": { "type": "integer", "minimum": 0, "maximum": 999999999 },
+        "generationDurationMs": { "type": "integer", "minimum": 1, "maximum": 9999999999 }
+      },
+      "required": ["type", "content"],
+      "dependentRequired": { "completionTokens": ["generationDurationMs"] },
       "additionalProperties": false
     },
     {
@@ -23,7 +35,8 @@
         "type": { "const": "error" },
         "stage": {
           "enum": [
-            "ipc_response", "transport", "tcp_connect", "proxy_tunnel", "tls",
+            "ipc_response", "settings_changed", "model_selection_invalid", "model_catalog_unavailable",
+            "transport", "tcp_connect", "proxy_tunnel", "tls",
             "request_headers", "request_body", "response_headers", "response_body",
             "response_validation", "first_output_timeout", "output_idle_timeout"
           ]

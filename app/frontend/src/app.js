@@ -427,10 +427,12 @@ const MOTION_PREVIEW_CHANNEL = "orderly-motion-preview";
 
 function motionPreviewRequest() {
     const parameters = new URLSearchParams(globalThis.location?.search ?? "");
-    if (parameters.get("motionEditor") !== "1") return null;
+    const inline = parameters.get("moduleMirror") === "1";
+    if (!inline && parameters.get("motionEditor") !== "1") return null;
     return {
         moduleId: parameters.get("motionPreviewModule") ?? "",
-        sessionId: parameters.get("motionPreviewSession") ?? ""
+        sessionId: parameters.get("motionPreviewSession") ?? "",
+        inline
     };
 }
 
@@ -640,6 +642,7 @@ async function bootstrap() {
         onModuleActivity: applyAiModuleActivity,
         onAiSettingsChanged: (settings) => {
             state.aiSettings = normalizeAiSettings(settings);
+            globalThis.dispatchEvent(new Event("orderly-ai-settings-changed"));
             state.aiSettingsError = "";
         },
         onExecutionFinished: refreshAfterAiExecution,
@@ -757,12 +760,29 @@ async function bootstrap() {
         const previewModule = state.modules.find(
             (module) => module.moduleId === previewRequest.moduleId
         );
-        if (previewModule && state.moduleUi[previewModule.moduleId]) {
+        const hasModule = Boolean(previewModule && state.moduleUi[previewModule.moduleId]);
+        if (hasModule) {
             await navigate(moduleNavigationItem(previewModule).id);
         } else {
             await navigate("overview");
         }
-        startMotionPreviewBridge(previewRequest);
+        if (previewRequest.inline) {
+            const mounted = hasModule && document.querySelector(
+                `[data-module-view="${CSS.escape(previewRequest.moduleId)}"] > [data-module-mounted]`
+            );
+            const postMirror = (type) => globalThis.parent?.postMessage({
+                channel: "orderly-module-mirror", type,
+                sessionId: previewRequest.sessionId, moduleId: previewRequest.moduleId
+            }, "*");
+            postMirror(mounted ? "ready" : "unavailable");
+            globalThis.addEventListener("keydown", (event) => {
+                if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector("dialog:modal")) {
+                    postMirror("close-enlarged");
+                }
+            });
+        } else {
+            startMotionPreviewBridge(previewRequest);
+        }
     } else {
         void navigate("overview");
     }
@@ -2931,6 +2951,13 @@ async function mountModule(module, isCurrent = () => true) {
                 ),
             saveSettings: (values) =>
                 systemAdminApi.saveModuleSettings(module.moduleId, values),
+            refreshAiSettings: async () => {
+                const settings = await api.getAiSettings().catch(() => null);
+                if (!settings) return;
+                state.aiSettings = normalizeAiSettings(settings);
+                state.aiSettingsError = "";
+                aiDialog?.setAiSettings?.(state.aiSettings);
+            },
             isAiConfigured: async () => {
                 const settings = await api.getAiSettings();
                 return settings?.configured === true;
@@ -2995,6 +3022,7 @@ async function mountModule(module, isCurrent = () => true) {
             settings: moduleSettings(module.moduleId),
             systemAdmin: systemAdminApi
         }));
+        root.dataset.moduleMounted = "";
     } catch (error) {
         renderModuleFailure(module, root, error);
         if (isCurrent()) {
@@ -5810,6 +5838,7 @@ async function persistAiSettings(panel, { test = false } = {}) {
             allowDeleteDirect: deleteInput.checked
         });
         state.aiSettings = normalizeAiSettings(saved);
+        globalThis.dispatchEvent(new Event("orderly-ai-settings-changed"));
         state.aiSettingsError = "";
         aiDialog?.setAiSettings?.(state.aiSettings);
         if (test) {
@@ -5852,6 +5881,7 @@ async function clearAiSettings(panel) {
     try {
         const cleared = await api.clearAiSettings();
         state.aiSettings = normalizeAiSettings(cleared);
+        globalThis.dispatchEvent(new Event("orderly-ai-settings-changed"));
         state.aiSettingsError = "";
         aiDialog?.setAiSettings?.(state.aiSettings);
         setSettingsStatus("AI 临时凭据已清除。");

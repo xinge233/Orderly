@@ -50,6 +50,8 @@ public class AiServiceClient {
     private final Duration requestTimeout;
     private final Duration turnTimeout;
     private final String ipcToken;
+    @Value("${orderly.ai-service.disabled:false}")
+    private boolean disabled;
 
     /**
      * 创建仅访问本机 AI 服务的 HTTP 客户端。
@@ -88,7 +90,15 @@ public class AiServiceClient {
      * 在给定剩余预算内读取设置，并校验响应至少包含提供方模式。
      */
     public AiContracts.SettingsView settings(Duration timeout) {
-        JsonNode body = requestJson("GET", "/v1/settings", null, timeout);
+        return readSettings("GET", "/v1/settings", null, timeout);
+    }
+
+    public AiContracts.SettingsView moduleSettings() {
+        return readSettings("GET", "/v1/configuration/module/settings", null, requestTimeout);
+    }
+
+    private AiContracts.SettingsView readSettings(String method, String path, Object request, Duration timeout) {
+        JsonNode body = requestJson(method, path, request, timeout);
         try {
             AiContracts.SettingsView view = objectMapper.treeToValue(
                     body,
@@ -110,6 +120,14 @@ public class AiServiceClient {
      * {@link AiContracts.SettingsView} 也不含 Key。</p>
      */
     public AiContracts.SettingsView updateSettings(AiContracts.SettingsRequest request) {
+        return updateSettings("/v1/settings", request);
+    }
+
+    public AiContracts.SettingsView updateModuleSettings(AiContracts.SettingsRequest request) {
+        return updateSettings("/v1/configuration/module/settings", request);
+    }
+
+    private AiContracts.SettingsView updateSettings(String path, AiContracts.SettingsRequest request) {
         if (request == null) {
             throw new ApiException(
                     HttpStatus.BAD_REQUEST,
@@ -117,19 +135,7 @@ public class AiServiceClient {
                     "AI 设置不能为空"
             );
         }
-        JsonNode body = requestJson("PUT", "/v1/settings", request, requestTimeout);
-        try {
-            AiContracts.SettingsView view = objectMapper.treeToValue(
-                    body,
-                    AiContracts.SettingsView.class
-            );
-            if (view.mode() == null) {
-                throw invalidResponse("AI settings 响应缺少 mode");
-            }
-            return view;
-        } catch (JsonProcessingException | IllegalArgumentException exception) {
-            throw invalidResponse("AI settings 响应格式非法");
-        }
+        return readSettings("PUT", path, request, requestTimeout);
     }
 
     /** 清除 Python 进程中的模型配置，并返回不含凭据的最新设置视图。 */
@@ -139,6 +145,51 @@ public class AiServiceClient {
             return objectMapper.treeToValue(body, AiContracts.SettingsView.class);
         } catch (JsonProcessingException | IllegalArgumentException exception) {
             throw invalidResponse("AI settings 响应格式非法");
+        }
+    }
+
+    /** 读取已配置服务的模型目录，Python 负责凭据和上游响应清洗。 */
+    public AiContracts.SettingsView clearModuleSettings() {
+        return readSettings("DELETE", "/v1/configuration/module/settings", null, requestTimeout);
+    }
+
+    public AiContracts.ModelCatalog listModels() {
+        return listModels("/v1/models");
+    }
+
+    public AiContracts.ModelCatalog listModuleModels() {
+        return listModels("/v1/configuration/module/models");
+    }
+
+    private AiContracts.ModelCatalog listModels(String path) {
+        JsonNode body = requestJson("GET", path, null, requestTimeout);
+        try {
+            JsonNode version = body.path("settingsVersion");
+            JsonNode models = body.path("models");
+            if (!version.isIntegralNumber() || !version.canConvertToLong() || version.longValue() < 0
+                    || version.longValue() > 9_007_199_254_740_991L
+                    || !models.isArray() || models.size() > 256) {
+                throw invalidResponse("AI 模型目录响应格式非法");
+            }
+            var ids = new java.util.HashSet<String>();
+            for (JsonNode model : models) {
+                JsonNode id = model.path("id");
+                JsonNode efforts = model.path("reasoningEfforts");
+                if (!id.isTextual() || !id.textValue().matches("[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+                        || !ids.add(id.textValue()) || !efforts.isArray() || efforts.size() > 4) {
+                    throw invalidResponse("AI 模型条目格式非法");
+                }
+                var levels = new java.util.HashSet<String>();
+                for (JsonNode effort : efforts) {
+                    if (!effort.isTextual() || !effort.textValue().matches("low|medium|high|max")
+                            || !levels.add(effort.textValue())) {
+                        throw invalidResponse("AI 模型思考档位格式非法");
+                    }
+                }
+            }
+            return objectMapper.treeToValue(body, AiContracts.ModelCatalog.class);
+        } catch (JsonProcessingException | IllegalArgumentException exception) {
+            throw invalidResponse("AI 模型目录响应格式非法");
         }
     }
 
@@ -366,7 +417,7 @@ public class AiServiceClient {
             Duration timeout,
             HttpResponse.BodyHandler<T> bodyHandler
     ) {
-        if (timeout == null || timeout.isZero() || timeout.isNegative()) {
+        if (disabled || timeout == null || timeout.isZero() || timeout.isNegative()) {
             throw unavailable();
         }
         HttpRequest.BodyPublisher publisher = HttpRequest.BodyPublishers.noBody();

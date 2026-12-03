@@ -208,12 +208,22 @@ def test_passes_host_references_to_model(monkeypatch):
     schema = {"required": ["plannerRules"], "properties": {"plannerRules": {"type": "array"}}}
     spi = ["com.orderly.kernel.ModuleResult execute(com.orderly.kernel.ModuleInvocation)"]
     variables = ["--duration-fast", "--ease-out"]
+    theme_variables = ["--color-surface"]
+    java_api = {"ModuleResult": ["ModuleResult(java.lang.String, java.util.Map)"]}
+    ui_schema = {"required": ["version", "view"]}
 
     def complete(*, system_prompt, user_content):
         context = json.loads(user_content)
         assert context["moduleSchema"] == schema
         assert context["moduleSpi"] == spi
         assert context["motionVariables"] == variables
+        assert context["themeVariables"] == theme_variables
+        assert context["moduleJavaApi"] == java_api
+        assert context["moduleUiSchema"] == ui_schema
+        assert "不得读取系统 prefers-reduced-motion" in system_prompt
+        assert "existingFiles、referenceAttachments" in system_prompt
+        assert "禁止调用上下文和现有源码中均未证实存在" in system_prompt
+        assert "Query 与 prepareSnapshot(...) 必须只读" in system_prompt
         assert "parameters: []" in system_prompt
         assert "参数类型和返回类型一致" in system_prompt
         return '{"moduleId":"module_demo","summary":"demo","steps":[{"path":"pom.xml","content":"body"}]}'
@@ -225,4 +235,156 @@ def test_passes_host_references_to_model(monkeypatch):
         "moduleSchema": schema,
         "moduleSpi": spi,
         "motionVariables": variables,
+        "themeVariables": theme_variables,
+        "moduleJavaApi": java_api,
+        "moduleUiSchema": ui_schema,
     })["moduleId"] == "module_demo"
+
+
+def test_no_candidate_requires_a_fixed_reason_and_no_file_steps():
+    agent = load_agent()
+    proposal = {"kind": "NO_CANDIDATE", "reason": "TARGET_UNCLEAR"}
+    assert agent._normalize_proposal(proposal, mode="module", target_module="") == proposal
+    for invalid in ({**proposal, "steps": []}, {**proposal, "reason": "private input"}):
+        with pytest.raises(agent.ProposalFailure):
+            agent._normalize_proposal(invalid, mode="module", target_module="")
+
+
+def test_model_budget_counts_serialized_text_and_preserves_attachments(monkeypatch):
+    agent = load_agent()
+    monkeypatch.setattr(agent, "MAX_MODEL_MESSAGE_CHARS", 240)
+    attachment = {"name": "需求.md", "content": '中文"\\内容'}
+    context = {"existingFiles": {}, "referenceAttachments": [attachment]}
+    files = {"pom.xml": "<project/>", "notes.txt": '"' * 200}
+    message = agent._fit_user_message(context, files, "module", "", ["older.md"])
+    assert len(message) <= 240
+    payload = json.loads(message)
+    assert payload["existingFiles"] == {"pom.xml": "<project/>"}
+    assert payload["referenceAttachments"] == [attachment]
+    assert payload["omittedReferenceFiles"] == ["notes.txt", "older.md"]
+    for attachments in ([], [attachment]):
+        with pytest.raises(agent.ProposalFailure, match="context_budget"):
+            agent._fit_user_message(
+                {"existingFiles": {}, "referenceAttachments": attachments},
+                {"pom.xml": "中文" * 200}, "module", "", [],
+            )
+
+
+
+def test_interactive_preview_emits_ordered_frames_before_the_final_proposal(monkeypatch, capsys):
+    import base64
+
+    agent = load_agent()
+    layout = {"title": '任务 "previewStyle": {待办}', "layout": "dashboard", "sections": [
+        {"title": "今日", "kind": "list", "items": ["备份\\文件", "检查"]},
+    ]}
+    style = {"palette": "green", "density": "compact"}
+    proposal = {"kind": "CANDIDATE", "moduleId": "module_demo", "summary": "candidate", "steps": [
+        {"title": "script", "path": "src/main/resources/orderly-ui/module.js", "content": "private source"},
+    ]}
+    completion = json.dumps({"previewLayout": layout, "previewStyle": style, **proposal})
+
+    def ndjson(event):
+        return (json.dumps(event) + "\n").encode()
+
+    def frames():
+        lines = capsys.readouterr().err.splitlines()
+        assert all(line.startswith("ORDERLY_CODEGEN_PREVIEW=") and len(line) + 2 <= 16384 for line in lines)
+        return [json.loads(base64.b64decode(line.partition("=")[2], validate=True)) for line in lines]
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def readline(self, _limit):
+            return next(stream, b"")
+
+    def events():
+        for char in '{"previewLayout":' + json.dumps(layout):
+            yield ndjson({"type": "content_delta", "content": char})
+        assert frames() == [{"stage": "LAYOUT", "layout": layout}]
+        yield ndjson({"type": "content_delta", "content": ',"previewStyle":' + json.dumps(style)})
+        assert frames() == [{"stage": "STYLE", "layout": layout, "style": style}]
+        yield ndjson({"type": "result", "content": completion})
+
+    stream = events()
+
+    def urlopen(req, timeout):
+        body = json.loads(req.data)
+        assert body["includeContentDeltas"] is True
+        assert json.loads(body["messages"][0]["content"])["request"]["interactivePreview"] is True
+        return Response()
+
+    monkeypatch.setenv("ORDERLY_AI_SERVICE_URL", "http://127.0.0.1:12345")
+    monkeypatch.setenv("ORDERLY_AI_IPC_TOKEN", "ipc-token")
+    monkeypatch.setattr(agent.request, "urlopen", urlopen)
+    assert agent.build_proposal({"mode": "module", "prompt": "任务", "interactivePreview": True}) == proposal
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("case", ["nested", "invalid", "duplicate", "oversized", "no_candidate"])
+def test_preview_ignores_unusable_leading_fields(case, capsys):
+    agent = load_agent()
+    layout = {"title": "Demo", "layout": "list", "sections": []}
+    if case == "nested":
+        content = json.dumps({"summary": json.dumps({"previewLayout": layout}), "previewLayout": layout})
+    elif case == "invalid":
+        content = json.dumps({"previewLayout": {**layout, "title": "x" * 81}})
+    elif case == "duplicate":
+        content = '{"previewLayout":{"title":"a","title":"b","layout":"list","sections":[]}}'
+    elif case == "oversized":
+        section = {"title": "🧪" * 80, "kind": "list", "items": ["🧪" * 100] * 6}
+        content = json.dumps({"previewLayout": {**layout, "sections": [section] * 6}})
+    else:
+        content = json.dumps({"kind": "NO_CANDIDATE", "reason": "TARGET_UNCLEAR"})
+    preview = agent._PreviewStream()
+    preview.feed(content)
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("mode, enabled", [("module", False), ("module", "true"), ("motion", True)])
+def test_preview_opts_in_only_for_interactive_module_requests(monkeypatch, mode, enabled):
+    agent = load_agent()
+    proposal = {"kind": "NO_CANDIDATE", "reason": "TARGET_UNCLEAR"}
+
+    def complete(*, system_prompt, user_content):
+        assert "interactivePreview" not in json.loads(user_content)["request"]
+        return json.dumps(proposal)
+
+    monkeypatch.setattr(agent, "_complete", complete)
+    assert agent.build_proposal({"mode": mode, "prompt": "demo", "interactivePreview": enabled}) == proposal
+
+
+def test_stream_reports_estimated_and_provider_token_samples(monkeypatch, capsys):
+    import io
+
+    agent = load_agent()
+    ticks = iter([10.0, 11.0, 12.0])
+    monkeypatch.setattr(agent, "time", type("Clock", (), {"monotonic": staticmethod(lambda: next(ticks))}))
+    events = [
+        {"type": "content_delta", "content": "1234"},
+        {"type": "content_delta", "content": "中文"},
+        {"type": "content_delta", "content": "abcd", "completionTokens": 12},
+        {"type": "result", "content": "proposal", "completionTokens": 15, "generationDurationMs": 2500},
+    ]
+    response = io.BytesIO(b"".join(json.dumps(event).encode() + b"\n" for event in events))
+    assert agent._read_completion(response, preview=agent._PreviewStream()) == "proposal"
+    assert capsys.readouterr().err.splitlines() == [
+        "ORDERLY_CODEGEN_USAGE=3,1000,estimated",
+        "ORDERLY_CODEGEN_USAGE=12,2000,live",
+        "ORDERLY_CODEGEN_USAGE=15,2500",
+    ]
+
+
+def test_oversized_module_catalog_preserves_target_source(monkeypatch):
+    agent = load_agent()
+    monkeypatch.setattr(agent, "MAX_MODEL_MESSAGE_CHARS", 500)
+    source = {"src/main/resources/orderly-ui/module.js": "export default function mount() {}"}
+    catalog = [{"moduleId": "module_other", "title": "Other", "actions": ["x" * 800]}]
+    context = {"existingFiles": {}, "moduleCatalog": catalog}
+    result = json.loads(agent._fit_user_message(context, source, "module", "module_demo", []))
+    assert result["existingFiles"] == source
+    assert result["moduleCatalog"] == [{"moduleId": "module_other", "title": "Other"}]

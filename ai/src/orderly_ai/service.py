@@ -13,8 +13,8 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Protocol, Sequence
 
@@ -26,13 +26,19 @@ from .errors import (
     ServiceError,
     invalid_response,
     provider_unavailable,
+    invalid_request,
 )
 from .model_diagnostics import ModelDiagnostics
+from .model_stream import ModelStreamMetrics
 from .models import (
     ConnectionTestView,
     Decision,
     ModelCompletionRequest,
     ModelCompletionView,
+    ModelCatalogView,
+    AvailableModel,
+    ModelSource,
+    ModelStreamRequest,
     ProviderConfig,
     QueryResultsRequest,
     SettingsPutRequest,
@@ -68,11 +74,15 @@ class Provider(Protocol):
         messages: Sequence[dict[str, str]],
     ) -> str: ...
 
+    async def list_models(self, config: ProviderConfig) -> list[AvailableModel]: ...
+
     async def test(self, config: ProviderConfig) -> None: ...
 
     async def complete_stream(
         self, config: ProviderConfig, system_prompt: str, messages: Sequence[dict[str, str]],
         idle_seconds: float, on_output: Callable[[], None], diagnostics: ModelDiagnostics | None,
+        *, reasoning_effort: str | None = None, metrics: ModelStreamMetrics | None = None,
+        on_content_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> str: ...
 
 
@@ -115,6 +125,10 @@ class AIService:
         """创建以单调时钟管理 TTL、以设置代次隔离状态的进程内服务。"""
         self.provider = provider
         self.settings = settings or SettingsStore()
+        self._settings_by_source: dict[ModelSource, SettingsStore] = {
+            "global": self.settings,
+            "module": SettingsStore(),
+        }
         self.ttl_seconds = ttl_seconds
         self._monotonic = monotonic
         self.chat = ChatService(provider, self.settings, monotonic, ttl_seconds)
@@ -123,22 +137,31 @@ class AIService:
         self._replays: dict[tuple[str, int, str, str], Replay] = {}
         self._locks: dict[tuple[str, int, str, str], asyncio.Lock] = {}
         self._locks_guard = asyncio.Lock()
+        self._catalogs: dict[ModelSource, tuple[ModelCatalogView, float]] = {}
+        self._catalog_locks = {source: asyncio.Lock() for source in self._settings_by_source}
 
-    def get_settings(self) -> SettingsView:
+    def get_settings(self, source: ModelSource = "global") -> SettingsView:
         """返回不含 Key 的当前设置。"""
-        return self.settings.view()
+        return self._settings_by_source[source].view()
 
-    def put_settings(self, request: SettingsPutRequest) -> SettingsView:
+    def put_settings(self, request: SettingsPutRequest, source: ModelSource = "global") -> SettingsView:
         """更新内存设置；配置版本由设置存储负责递增。"""
-        view = self.settings.configure(request)
-        self.chat.clear()
+        if source == "module" and not request.api_key:
+            raise ServiceError(400, "AI_API_KEY_REQUIRED", "请输入 API Key。")
+        view = self._settings_by_source[source].configure(request)
+        self._invalidate_settings_state(source)
         return view
 
-    def delete_settings(self) -> SettingsView:
+    def delete_settings(self, source: ModelSource = "global") -> SettingsView:
         """清除 Key 和安全开关。"""
-        view = self.settings.clear()
-        self.chat.clear()
+        view = self._settings_by_source[source].clear()
+        self._invalidate_settings_state(source)
         return view
+
+    def _invalidate_settings_state(self, source: ModelSource) -> None:
+        self._catalogs.pop(source, None)
+        if source == "global":
+            self.chat.clear()
 
     async def test_connection(self) -> ConnectionTestView:
         """验证当前 Provider 可调用，并把失败映射为安全的上游错误。"""
@@ -186,17 +209,179 @@ class AIService:
             )
         return ModelCompletionView(content=content)
 
+    async def list_models(self, source: ModelSource = "global") -> ModelCatalogView:
+        config = self._settings_by_source[source].require_configured()
+        if config.mode != "DEEPSEEK":
+            raise invalid_request("当前模式通过登记管理可选模型。")
+        return await self._deepseek_catalog(source, config, refresh=True)
+
+    async def _deepseek_catalog(
+        self, source: ModelSource, config: ProviderConfig, *, refresh: bool = False,
+    ) -> ModelCatalogView:
+        async with self._catalog_locks[source]:
+            self._require_same_settings(source, config)
+            cached = self._catalogs.get(source)
+            if not refresh and cached is not None:
+                catalog, expires_at = cached
+                if catalog.settings_version == config.version and self._monotonic() < expires_at:
+                    return catalog
+            self._catalogs.pop(source, None)
+            try:
+                models = await self.provider.list_models(config)
+            except ProviderError as exc:
+                raise provider_unavailable(exc) from exc
+            self._require_same_settings(source, config)
+            catalog = ModelCatalogView(settings_version=config.version, models=models)
+            self._catalogs[source] = (catalog, self._monotonic() + 60)
+            return catalog
+
+    def _require_same_settings(self, source: ModelSource, config: ProviderConfig) -> None:
+        if self._settings_by_source[source].snapshot().version != config.version:
+            raise ServiceError(409, "AI_SETTINGS_CHANGED", "AI 设置已变更，请重新确认并提交。")
+
+    _JSON_ESCAPE = re.compile(
+        r'\\u[dD][89a-bA-B][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}'
+        r'|(?P<partial>\\(?:u(?:[0-9a-fA-F]{0,3}|[dD][89a-bA-B][0-9a-fA-F]{2}'
+        r'(?:\\(?:u[0-9a-fA-F]{0,3})?)?))?\Z)'
+        r'|\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])'
+    )
+
+    @classmethod
+    def _safe_model_prefix(cls, content: str, key: str) -> int:
+        if key in content:
+            raise ProviderError("模型返回了凭据。")
+
+        # Decode complete JSON escapes for inspection while preserving the original stream text.
+        decoded_parts = []
+        escaped_positions = []
+        end = len(content)
+        removed = 0
+        offset = 0
+        for match in cls._JSON_ESCAPE.finditer(content):
+            if match.lastgroup == "partial":
+                end = match.start()
+                break
+            decoded_parts.append(content[offset:match.start()])
+            decoded_parts.append(json.loads('"' + match.group() + '"'))
+            extra = len(match.group()) - 1
+            escaped_positions.append((match.start() - removed, match.start(), match.end()))
+            removed += extra
+            offset = match.end()
+        decoded_parts.append(content[offset:end])
+        decoded = "".join(decoded_parts)
+        if key in decoded:
+            raise ProviderError("模型返回了凭据。")
+
+        def suffix_length(value: str) -> int:
+            for size in range(min(len(value), len(key) - 1), 0, -1):
+                if key.startswith(value[-size:]):
+                    return size
+            return 0
+
+        # Hold only a suffix that could become the key on the next fragment.
+        decoded_end = len(decoded) - suffix_length(decoded)
+        original_end = decoded_end + sum(
+            end - start - 1 for position, start, end in escaped_positions if position < decoded_end
+        )
+        safe_end = min(len(content) - suffix_length(content), original_end)
+        return next((start for _, start, end in escaped_positions if start < safe_end < end), safe_end)
+
+    @staticmethod
+    def _check_nested_json_key(content: str, key: str) -> None:
+        # Generated text can include JSON documents as strings inside its JSON response.
+        start, end = content.find("{"), content.rfind("}")
+        if start < 0 or end <= start:
+            return
+        try:
+            outer = json.loads(content[start:end + 1])
+        except (ValueError, RecursionError):
+            return
+        pending = [(outer, True)]
+        while pending:
+            item, allow_nested = pending.pop()
+            if isinstance(item, dict):
+                pending.extend((value, allow_nested) for value in item.values())
+                pending.extend((name, False) for name in item)
+            elif isinstance(item, list):
+                pending.extend((value, allow_nested) for value in item)
+            elif isinstance(item, str):
+                if key in item:
+                    raise ProviderError("模型返回了凭据。")
+                if allow_nested and item.lstrip().startswith(("{", "[")):
+                    try:
+                        pending.append((json.JSONDecoder().raw_decode(item.lstrip())[0], False))
+                    except (ValueError, RecursionError):
+                        pass
+
     async def complete_model_stream(
-        self, request: ModelCompletionRequest, diagnostic_id: str | None, on_output: Callable[[], None],
+        self, request: ModelStreamRequest, diagnostic_id: str | None, on_output: Callable[[], None],
+        *, metrics: ModelStreamMetrics | None = None,
+        on_content_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> str:
-        config = self.settings.require_configured()
+        source = request.model_source
+        if source == "module" and request.settings_version is None:
+            raise ServiceError(400, "AI_MODEL_SELECTION_INVALID", "模块模型请求需要确认当前 AI 设置。")
+        config = self._settings_by_source[source].require_configured()
         diagnostics = self._model_diagnostics(diagnostic_id)
+        if request.settings_version is not None and request.settings_version != config.version:
+            raise ServiceError(409, "AI_SETTINGS_CHANGED", "AI 设置已变更，请重新确认并提交。")
+        options = {}
+        model = (request.model or "").strip()
+        effort = (request.reasoning_effort or "").strip().lower()
+        if config.mode == "DEEPSEEK" and (model or effort):
+            if request.settings_version is None:
+                raise ServiceError(400, "AI_MODEL_SELECTION_INVALID", "选择模型前需要确认当前 AI 设置。")
+            try:
+                catalog = await self._deepseek_catalog(source, config)
+            except ServiceError as exc:
+                if exc.code != "AI_PROVIDER_UNAVAILABLE":
+                    raise
+                raise ServiceError(502, "AI_MODEL_CATALOG_UNAVAILABLE", "无法确认当前模型列表。") from exc
+            selected = next((item for item in catalog.models if item.id == (model or config.model)), None)
+            if selected is None:
+                raise ServiceError(400, "AI_MODEL_SELECTION_INVALID", "模型不在当前 DeepSeek 可用列表中。")
+            if effort and effort not in selected.reasoning_efforts:
+                raise ServiceError(400, "AI_MODEL_SELECTION_INVALID", "所选模型不支持此思考强度。")
+            self._require_same_settings(source, config)
+            config = replace(config, model=selected.id)
+            if effort:
+                options["reasoning_effort"] = effort
+        elif config.mode == "CUSTOM":
+            if model:
+                config = replace(config, model=model)
+            if effort:
+                if effort not in {"low", "medium", "high"}:
+                    raise ServiceError(400, "AI_MODEL_SELECTION_INVALID", "自定义模式下的思考强度无效。")
+                options["reasoning_effort"] = effort
+        if metrics is not None:
+            options["metrics"] = metrics
+        pending_delta = ""
+        model_key = config.api_key
+
+        async def forward_checked_delta(content: str) -> None:
+            nonlocal pending_delta
+            self._require_same_settings(source, config)
+            pending_delta += content
+            safe_length = self._safe_model_prefix(pending_delta, model_key)
+            if safe_length > 0:
+                await on_content_delta(pending_delta[:safe_length])
+                pending_delta = pending_delta[safe_length:]
+
+        if request.include_content_deltas and on_content_delta is not None:
+            if model_key:
+                options["on_content_delta"] = forward_checked_delta
+            else:
+                options["on_content_delta"] = on_content_delta
         try:
             content = await self.provider.complete_stream(
                 config, request.system_prompt,
                 [message.model_dump(by_alias=True) for message in request.messages],
                 request.timeout_seconds, on_output, diagnostics,
+                **options,
             )
+            if model_key:
+                self._safe_model_prefix(content, model_key)
+                self._check_nested_json_key(content, model_key)
         except ProviderError as exc:
             failure = provider_unavailable(exc)
             if isinstance(exc, ModelStreamTimeout):
@@ -204,8 +389,9 @@ class AIService:
             elif diagnostics:
                 failure.details["modelStage"] = diagnostics.stage
             raise failure from exc
-        if self.settings.snapshot().version != config.version:
-            raise ServiceError(409, "AI_SETTINGS_CHANGED", "AI 设置已变更，请重新提交。")
+        self._require_same_settings(source, config)
+        if pending_delta and on_content_delta is not None:
+            await on_content_delta(pending_delta)
         return content
 
     @staticmethod

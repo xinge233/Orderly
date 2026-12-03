@@ -3,6 +3,9 @@ package com.orderly.host.codegen;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.orderly.host.api.ApiException;
 import com.orderly.host.contract.ContractCatalog;
+import com.orderly.host.contract.ModuleUiAsset;
+import com.orderly.host.modulecontrol.ModulePreferencesService;
+import com.orderly.host.modulecontrol.ModuleRefreshService;
 import com.orderly.host.event.ExecutionJournal;
 import com.orderly.host.runtime.WorkspaceRuntime;
 import com.orderly.host.theme.ThemeCatalog;
@@ -16,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -24,7 +28,10 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class CodegenServiceTest {
@@ -33,14 +40,82 @@ class CodegenServiceTest {
     Path tempDir;
 
     @Test
+    void installedMirrorUsesOnlyTheSelectedBusinessModuleAndClosesForTheLastOwner() throws Exception {
+        TestContext context = contextWithTheme();
+        String id = "module_example";
+        String key = "installed-" + id;
+        Path jar = Files.writeString(context.modules().resolve("registered-example.jar"), "registered artifact");
+        Files.writeString(context.modules().resolve("another.jar"), "unrelated artifact");
+        String controlId = "module_system_control";
+        Path control = Files.writeString(context.modules().resolve(controlId + ".jar"), "control artifact");
+        ContractCatalog catalog = mock(ContractCatalog.class);
+        ModulePreferencesService preferences = mock(ModulePreferencesService.class);
+        ModuleRefreshService moduleRefresh = mock(ModuleRefreshService.class);
+        CodegenPreviewService preview = mock(CodegenPreviewService.class);
+        when(catalog.moduleArtifact(id)).thenReturn(Optional.of(new ContractCatalog.ModuleArtifact(
+                id, jar, jar.getFileName().toString(), Files.size(jar), Files.getLastModifiedTime(jar).toMillis())));
+        when(catalog.moduleArtifact(controlId)).thenReturn(Optional.of(new ContractCatalog.ModuleArtifact(
+                controlId, control, control.getFileName().toString(), Files.size(control), Files.getLastModifiedTime(control).toMillis())));
+        when(moduleRefresh.matchesLoadedArtifact(eq(controlId), any())).thenReturn(true);
+        when(preview.start(eq(key), any(), any(), any())).thenAnswer(invocation -> {
+            Path modules = invocation.getArgument(1);
+            try (var paths = Files.list(modules)) {
+                assertThat(paths.toList()).containsExactlyInAnyOrder(modules.resolve(id + ".jar"), modules.resolve(controlId + ".jar"));
+            }
+            assertThat(Files.readString(modules.resolve(id + ".jar"))).isEqualTo("registered artifact");
+            assertThat((Path) invocation.getArgument(3)).isEqualTo(
+                    context.runtime().dataRoot().resolve("codegen/builds").resolve(key).resolve("data"));
+            return new CodegenPreviewService.PreviewHandle("http://127.0.0.1:4567/", 4567, 1234);
+        });
+        var service = new CodegenService(context.mapper(), context.runtime(), catalog, preferences, moduleRefresh,
+                mock(ThemeCatalog.class), mock(ExecutionJournal.class), mock(CodegenProposalRunner.class),
+                preview, context.moduleSource().toString(), context.themes().toString(), context.modules().toString());
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        try {
+            assertThatThrownBy(() -> service.openInstalledPreview("module_system_codegen", first))
+                    .isInstanceOf(ApiException.class);
+            assertThatThrownBy(() -> service.openInstalledPreview(id, first))
+                    .isInstanceOfSatisfying(ApiException.class,
+                            error -> assertThat(error.code()).isEqualTo("CODEGEN_INSTALLED_PREVIEW_UNAVAILABLE"));
+            when(preferences.isEnabled(id)).thenReturn(true);
+            assertThatThrownBy(() -> service.openInstalledPreview(id, first))
+                    .isInstanceOfSatisfying(ApiException.class,
+                            error -> assertThat(error.code()).isEqualTo("CODEGEN_INSTALLED_PREVIEW_NO_UI"));
+            when(catalog.readUiAsset(id, "module.json"))
+                    .thenReturn(Optional.of(new ModuleUiAsset("application/json", new byte[]{})));
+            assertThatThrownBy(() -> service.openInstalledPreview(id, first))
+                    .isInstanceOfSatisfying(ApiException.class,
+                            error -> assertThat(error.code()).isEqualTo("CODEGEN_INSTALLED_PREVIEW_CHANGED"));
+            when(moduleRefresh.matchesLoadedArtifact(eq(id), any())).thenReturn(true);
+            var mirror = service.openInstalledPreview(id, first);
+            assertThat(mirror.moduleId()).isEqualTo(id);
+            assertThat(mirror.sessionId()).isEqualTo(key);
+            when(preview.isRunning(key)).thenReturn(true);
+            assertThat(service.openInstalledPreview(id, second)).isEqualTo(mirror);
+            service.closeInstalledPreview(id, UUID.randomUUID());
+            service.closeInstalledPreview(id, first);
+            verify(preview, never()).stop(key);
+            service.closeInstalledPreview(id, second);
+            verify(preview).stop(key);
+            verify(preview).start(eq(key), any(), any(), any());
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
     void generationTaskReportsLiveModelWaitAndHandsOffToCandidate() throws Exception {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch reply = new CountDownLatch(1);
-        when(runner.propose(any(), any())).thenAnswer(invocation -> {
+        when(runner.propose(any(), any(), any(), any(), any())).thenAnswer(invocation -> {
             entered.countDown();
             assertThat(reply.await(5, TimeUnit.SECONDS)).isTrue();
+            invocation.<Runnable>getArgument(1).run();
+            invocation.<java.util.function.Consumer<CodegenProposalRunner.ModelUsage>>getArgument(3)
+                    .accept(new CodegenProposalRunner.ModelUsage(120, 3000));
             return context.mapper().readTree("""
                     {"summary":"motion candidate","steps":[
                       {"path":"motion.css","content":".candidate { transition: none; }"}
@@ -68,9 +143,130 @@ class CodegenServiceTest {
             var completed = awaitGeneration(service, id);
             assertThat(completed.status()).isEqualTo(CodegenService.GenerationStatus.GENERATED);
             assertThat(completed.stage()).isEqualTo(CodegenService.GenerationStage.VALIDATING);
+            assertThat(completed.events()).extracting(CodegenService.ProgressEvent::sequence)
+                    .containsExactly(1, 2, 3, 4, 5);
+            assertThat(completed.events().get(2).stage()).isEqualTo(CodegenService.GenerationStage.MODEL_OUTPUT);
+            assertThat(completed.modelUsage()).isEqualTo(new CodegenProposalRunner.ModelUsage(120, 3000));
             assertThat(service.session(completed.sessionId()).buildStatus()).isEqualTo("READY");
         } finally {
             reply.countDown();
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void exposesOnlyValidatedPreviewStagesBeforeCreatingACandidate() throws Exception {
+        var context = contextWithTheme();
+        var runner = mock(CodegenProposalRunner.class);
+        var layout = context.mapper().readTree("""
+                {"stage":"LAYOUT","layout":{"title":"番茄钟","layout":"dashboard","sections":[]}}
+                """);
+        var style = context.mapper().readTree("""
+                {"stage":"STYLE","layout":{"title":"番茄钟","layout":"dashboard","sections":[]},
+                 "style":{"palette":"blue","density":"compact"}}
+                """);
+        var invalid = context.mapper().readTree("""
+                {"stage":"LAYOUT","layout":{"title":"不可显示","layout":"dashboard","sections":[],
+                 "html":"<iframe></iframe>"}}
+                """);
+        var published = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        when(runner.propose(any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+            Map<String, Object> payload = invocation.getArgument(0);
+            assertThat(payload).containsEntry("interactivePreview", true);
+            var callback = invocation.<java.util.function.Consumer<com.fasterxml.jackson.databind.JsonNode>>getArgument(4);
+            callback.accept(invalid);
+            callback.accept(style);
+            callback.accept(layout);
+            callback.accept(style);
+            published.countDown();
+            assertThat(finish.await(5, TimeUnit.SECONDS)).isTrue();
+            return context.mapper().readTree("""
+                    {"kind":"NO_CANDIDATE","reason":"INSUFFICIENT_CONTEXT"}
+                    """);
+        });
+        var service = service(context, runner, mock(CodegenPreviewService.class));
+        try {
+            UUID task = UUID.randomUUID();
+            var request = new CodegenService.GenerateRequest("module", "生成番茄钟", "", "", "paper",
+                    List.of(), List.of(), List.of(), List.of(), null, null, List.of(), false, null, true);
+            service.startGeneration(task, request);
+            assertThat(published.await(5, TimeUnit.SECONDS)).isTrue();
+            var live = service.generationTask(task.toString());
+            assertThat(live.status()).isEqualTo(CodegenService.GenerationStatus.RUNNING);
+            assertThat(live.previewFrames()).containsExactly(layout, style);
+            assertThat(service.sessions()).isEmpty();
+            finish.countDown();
+            assertThat(awaitGeneration(service, task).previewFrames()).containsExactly(layout, style);
+        } finally {
+            finish.countDown();
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void validatesAttachmentConsentAndContentBeforeStarting() throws Exception {
+        var context = contextWithTheme();
+        var runner = mock(CodegenProposalRunner.class);
+        var service = service(context, runner, mock(CodegenPreviewService.class));
+        try {
+            var unconfirmed = new CodegenService.GenerateRequest("module", "创建模块", "", "", "paper",
+                    List.of(), List.of(), List.of(), List.of(),
+                    null, null, List.of(new CodegenService.Attachment("需求.md", "参考内容")), false, 1L,
+                    false, null, "module");
+            assertThatThrownBy(() -> service.startGeneration(UUID.randomUUID(), unconfirmed))
+                    .isInstanceOfSatisfying(ApiException.class, error -> assertThat(error.status()).isEqualTo(HttpStatus.BAD_REQUEST));
+            var missingSource = new CodegenService.GenerateRequest("module", "创建模块", "", "", "paper",
+                    List.of(), List.of(), List.of(), List.of(),
+                    null, null, List.of(new CodegenService.Attachment("需求.md", "参考内容")), true, 1L);
+            assertThatThrownBy(() -> service.startGeneration(UUID.randomUUID(), missingSource))
+                    .isInstanceOfSatisfying(ApiException.class, error ->
+                            assertThat(error.getMessage()).contains("需要确认模型来源"));
+            var badJson = new CodegenService.GenerateRequest("module", "创建模块", "", "", "paper",
+                    List.of(), List.of(), List.of(), List.of(),
+                    null, null, List.of(new CodegenService.Attachment("需求.json", "{} {}")), true, 1L,
+                    false, null, "module");
+            assertThatThrownBy(() -> service.startGeneration(UUID.randomUUID(), badJson))
+                    .isInstanceOfSatisfying(ApiException.class, error -> assertThat(error.status()).isEqualTo(HttpStatus.BAD_REQUEST));
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void noCandidateHasNoSessionAndUsesAnAllowlistedReason() throws Exception {
+        var context = contextWithTheme();
+        var runner = mock(CodegenProposalRunner.class);
+        when(runner.propose(any(), any(), any(), any(), any())).thenReturn(context.mapper().readTree(
+                "{\"kind\":\"NO_CANDIDATE\",\"reason\":\"TARGET_UNCLEAR\"}"));
+        var service = service(context, runner, mock(CodegenPreviewService.class));
+        var request = request("motion", "framework", "paper");
+        try {
+            UUID id = UUID.randomUUID();
+            service.startGeneration(id, request);
+            var task = awaitGeneration(service, id);
+            assertThat(task.status()).isEqualTo(CodegenService.GenerationStatus.NO_CANDIDATE);
+            assertThat(task.sessionId()).isEmpty();
+            assertThat(task.message()).contains("无法确定修改目标");
+            assertThat(service.startGeneration(id, request)).isEqualTo(task);
+            assertThat(service.sessions()).isEmpty();
+            assertThatThrownBy(() -> service.generate(request)).isInstanceOfSatisfying(ApiException.class,
+                    error -> assertThat(error.code()).isEqualTo("CODEGEN_NO_CANDIDATE"));
+            var raw = new ApiException(HttpStatus.BAD_GATEWAY, "CODEGEN_INVALID_PROPOSAL",
+                    "模块生成路径不在允许范围：private-input-sentinel");
+            assertThat(CodegenService.publicProposalFailure(raw).getMessage())
+                    .contains("路径").doesNotContain("private-input-sentinel");
+            when(runner.propose(any(), any(), any(), any(), any())).thenReturn(context.mapper().readTree("""
+                    {"kind":"CANDIDATE","moduleId":"","summary":"合法摘要",
+                     "steps":[{"path":"motion.css","content":".candidate {}"}]}
+                    """));
+            assertThatThrownBy(() -> service.generate(request)).isInstanceOfSatisfying(ApiException.class,
+                    error -> {
+                        assertThat(error.code()).isEqualTo("CODEGEN_INVALID_PROPOSAL");
+                        assertThat(error.getMessage()).contains("契约不符");
+                    });
+            assertThat(service.sessions()).isEmpty();
+        } finally {
             service.shutdown();
         }
     }
@@ -80,7 +276,7 @@ class CodegenServiceTest {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
         String diagnosticId = UUID.randomUUID().toString();
-        when(runner.propose(any(), any()))
+        when(runner.propose(any(), any(), any(), any(), any()))
                 .thenThrow(new ApiException(HttpStatus.GATEWAY_TIMEOUT, "CODEGEN_AGENT_TIMEOUT", "private detail"))
                 .thenThrow(new ApiException(HttpStatus.BAD_GATEWAY, "CODEGEN_AGENT_FAILED",
                         "建立模型代理隧道失败。诊断 ID " + diagnosticId, Map.of("diagnosticId", diagnosticId)))
@@ -117,7 +313,7 @@ class CodegenServiceTest {
         var runner = mock(CodegenProposalRunner.class);
         var output = new CountDownLatch(1);
         var interrupted = new CountDownLatch(1);
-        when(runner.propose(any(), any())).thenAnswer(invocation -> {
+        when(runner.propose(any(), any(), any(), any(), any())).thenAnswer(invocation -> {
             invocation.<Runnable>getArgument(1).run();
             output.countDown();
             try {
@@ -164,7 +360,7 @@ class CodegenServiceTest {
     void rejectsGeneratedModuleCssThatDependsOnShellSidebarLayout() throws Exception {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
-        when(runner.propose(any(), any())).thenReturn(new ObjectMapper().readTree("""
+        when(runner.propose(any(), any(), any(), any(), any())).thenReturn(new ObjectMapper().readTree("""
                 {
                   "moduleId": "module_candidate",
                   "summary": "wrong shell layout",
@@ -195,6 +391,32 @@ class CodegenServiceTest {
                 .isInstanceOf(com.orderly.host.api.ApiException.class)
                 .hasMessageContaining("不得依赖宿主侧栏或应用壳布局")
                 .hasMessageContaining("--sidebar-expanded-width");
+    }
+
+    @Test
+    void candidateRejectsSystemMotionPreferenceBeforeCreatingSession() throws Exception {
+        var context = contextWithTheme();
+        var runner = mock(CodegenProposalRunner.class);
+        when(runner.propose(any(), any(), any(), any(), any())).thenReturn(context.mapper().readTree("""
+                {"moduleId":"module_candidate","summary":"candidate","steps":[
+                    {"path":"src/main/resources/orderly-ui/module.css",
+                     "content":"@media (PREFERS-REDUCED-MOTION: reduce) {.timer {animation:none}}"}
+                ]}
+                """));
+        var service = service(context, runner, mock(CodegenPreviewService.class));
+        try {
+            var request = new CodegenService.GenerateRequest("module", "create a timer", "", "", "paper",
+                    List.of(), List.of(), List.of(), List.of());
+            assertThatThrownBy(() -> service.generate(request))
+                    .isInstanceOfSatisfying(ApiException.class, error -> {
+                        assertThat(error.code()).isEqualTo("CODEGEN_INVALID_PROPOSAL");
+                        assertThat(error.getMessage()).contains("候选 CSS 不得使用系统动效偏好",
+                                "src/main/resources/orderly-ui/module.css");
+                    });
+            assertThat(service.sessions()).isEmpty();
+        } finally {
+            service.shutdown();
+        }
     }
 
     @Test
@@ -260,7 +482,7 @@ class CodegenServiceTest {
     void rollsBackSelectedStepAndAllLaterSteps() throws Exception {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
-        when(runner.propose(any(), any())).thenReturn(new ObjectMapper().readTree("""
+        when(runner.propose(any(), any(), any(), any(), any())).thenReturn(new ObjectMapper().readTree("""
                 {
                   "moduleId": "",
                   "summary": "change theme motion",
@@ -291,6 +513,9 @@ class CodegenServiceTest {
                 generated.steps().getFirst().stepId()
         );
 
+        assertThat(rolledBack.status()).isEqualTo("ROLLED_BACK");
+        assertThat(rolledBack.buildStatus()).isEqualTo("ROLLED_BACK");
+        assertThat(rolledBack.buildMessage()).isEqualTo("所有步骤已回滚。");
         assertThat(rolledBack.steps())
                 .extracting(CodegenService.StepView::status)
                 .containsOnly("ROLLED_BACK");
@@ -309,7 +534,7 @@ class CodegenServiceTest {
     void appliesReviewedThemeVersionAndMarksItPendingRestart() throws Exception {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
-        when(runner.propose(any(), any())).thenReturn(new ObjectMapper().readTree("""
+        when(runner.propose(any(), any(), any(), any(), any())).thenReturn(new ObjectMapper().readTree("""
                 {
                   "moduleId": "",
                   "summary": "change motion",
@@ -353,7 +578,7 @@ class CodegenServiceTest {
     void normalizesThemeRelativeFrameworkMotionPaths() throws Exception {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
-        when(runner.propose(any(), any())).thenReturn(new ObjectMapper().readTree("""
+        when(runner.propose(any(), any(), any(), any(), any())).thenReturn(new ObjectMapper().readTree("""
                 {
                   "moduleId": "",
                   "summary": "change motion",
@@ -398,7 +623,7 @@ class CodegenServiceTest {
     void rollbackMovesNewFilesIntoProjectTrash() throws Exception {
         TestContext context = contextWithoutTokens();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
-        when(runner.propose(any(), any())).thenReturn(new ObjectMapper().readTree("""
+        when(runner.propose(any(), any(), any(), any(), any())).thenReturn(new ObjectMapper().readTree("""
                 {
                   "moduleId": "",
                   "summary": "add tokens",
@@ -452,7 +677,7 @@ class CodegenServiceTest {
     void resetsPersistedPreviewStateWhenHostRestarts() throws Exception {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
-        when(runner.propose(any(), any())).thenReturn(new ObjectMapper().readTree("""
+        when(runner.propose(any(), any(), any(), any(), any())).thenReturn(new ObjectMapper().readTree("""
                 {
                   "moduleId": "",
                   "summary": "change motion",
@@ -492,10 +717,145 @@ class CodegenServiceTest {
     }
 
     @Test
+    void continuesUnappliedTimerAndKeepsFormalModuleSelectionIndependent() throws Exception {
+        TestContext context = contextWithTheme();
+        Files.writeString(tempDir.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>com.orderly</groupId>
+                <artifactId>orderly</artifactId><version>0.1.0</version><packaging>pom</packaging></project>
+                """);
+        String css = "src/main/resources/orderly-ui/module.css";
+        String script = "src/main/resources/orderly-ui/module.js";
+        CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
+        when(runner.propose(any(), any(), any(), any(), any())).thenAnswer(call -> {
+            Map<String, Object> payload = call.getArgument(0);
+            String target = payload.get("targetModuleId").toString();
+            Map<?, ?> files = (Map<?, ?>) payload.get("files");
+            var proposal = context.mapper().createObjectNode();
+            var steps = proposal.put("summary", "timer marks").putArray("steps");
+            if (target.isEmpty()) {
+                proposal.put("moduleId", "module_timer");
+                assertThat(files).isEmpty();
+                Map.of(
+                        "pom.xml", """
+                                <project><modelVersion>4.0.0</modelVersion>
+                                <parent><groupId>com.orderly</groupId><artifactId>orderly</artifactId>
+                                <version>0.1.0</version></parent><artifactId>module_timer</artifactId>
+                                <dependencies><dependency><groupId>com.orderly</groupId>
+                                <artifactId>orderly-kernel</artifactId><version>0.1.0</version></dependency>
+                                </dependencies></project>
+                                """,
+                        "src/main/resources/META-INF/services/com.orderly.kernel.OrderlyModule", "Timer",
+                        "src/main/resources/orderly-modules/module_timer.json", """
+                                {"moduleId":"module_timer","title":"Timer","description":"Timer",
+                                 "order":1,"actions":[],"plannerRules":[],
+                                 "queries":[{"id":"timer.read","title":"Read","description":"Read","parameters":[]}]}
+                                """,
+                        "src/main/resources/orderly-ui/module.json", "{}",
+                        script, "export default function mount() {}",
+                        css, ".original { opacity: 1; }",
+                        "src/main/java/Timer.java", "class Timer {}"
+                ).forEach((path, body) -> steps.addObject().put("path", path).put("content", body));
+            } else if ("module_timer".equals(target)) {
+                assertThat(payload.get("prompt")).isEqualTo("请在秒表和倒计时中加入标记功能");
+                assertThat(payload).doesNotContainKey("sourceSessionId");
+                assertThat(files.get(css)).isEqualTo(".original { opacity: 1; }");
+                assertThat(files.get(script)).isEqualTo("export default function mount() {}");
+                steps.addObject().put("path", css).put("content", ".marks { opacity: 1; }");
+            } else if ("module_calendar".equals(target)) {
+                assertThat(files.get("calendar.txt")).isEqualTo("selected formal module");
+                assertThat(files.get(css)).isNull();
+                return context.mapper().readTree("""
+                        {"kind":"NO_CANDIDATE","reason":"OUT_OF_SCOPE"}
+                        """);
+            } else {
+                throw new AssertionError("Unexpected selected module " + target);
+            }
+            return proposal;
+        });
+        var service = service(context, runner, mock(CodegenPreviewService.class));
+        try {
+            var parent = service.generate(moduleRequest("", null, "生成一个计时器"));
+            Path codegen = tempDir.resolve(".orderly-data/codegen");
+            Path parentSource = codegen.resolve("workspaces").resolve(parent.sessionId()).resolve("source");
+            var child = service.generate(moduleRequest("module_timer", parent.sessionId(),
+                    "请在秒表和倒计时中加入标记功能"));
+            Path childSource = codegen.resolve("workspaces").resolve(child.sessionId()).resolve("source");
+
+            assertThat(child.sessionId()).isNotEqualTo(parent.sessionId());
+            assertThat(child.steps()).hasSize(parent.steps().size());
+            assertThat(child.steps()).filteredOn(step -> css.equals(step.path())).singleElement()
+                    .satisfies(step -> assertThat(step.existedBefore()).isFalse());
+            assertThat(Files.readString(childSource.resolve(css))).contains(".marks");
+            assertThat(Files.readString(parentSource.resolve(css))).contains(".original");
+            assertThat(Files.readString(childSource.resolve(script))).isEqualTo(Files.readString(parentSource.resolve(script)));
+            assertThat(context.moduleSource().resolve("module_timer")).doesNotExist();
+
+            assertThatThrownBy(() -> service.generate(moduleRequest("module_calendar", parent.sessionId(), "edit")))
+                    .isInstanceOfSatisfying(ApiException.class, error ->
+                            assertThat(error.code()).isEqualTo("CODEGEN_CANDIDATE_TARGET_MISMATCH"));
+            var missingTask = UUID.randomUUID();
+            service.startGeneration(missingTask, moduleRequest("module_timer", "missing-session", "edit"));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            var failed = service.generationTask(missingTask.toString());
+            while (failed.status() == CodegenService.GenerationStatus.RUNNING && System.nanoTime() < deadline) {
+                Thread.sleep(25);
+                failed = service.generationTask(missingTask.toString());
+            }
+            assertThat(failed.status()).isEqualTo(CodegenService.GenerationStatus.FAILED);
+            assertThat(failed.stage()).isEqualTo(CodegenService.GenerationStage.PREPARING);
+            assertThat(failed.message()).contains("生成会话不存在", "诊断 ID");
+
+            Path calendar = Files.createDirectories(context.moduleSource().resolve("module_calendar"));
+            Files.writeString(calendar.resolve("calendar.txt"), "selected formal module");
+            assertThatThrownBy(() -> service.generate(moduleRequest("module_calendar", null, "edit")))
+                    .isInstanceOfSatisfying(ApiException.class, error ->
+                            assertThat(error.code()).isEqualTo("CODEGEN_NO_CANDIDATE"));
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void refusesToApplyCandidateAfterAnotherVersionCreatesTheFormalModule() throws Exception {
+        TestContext context = contextWithTheme();
+        var service = service(context, mock(CodegenProposalRunner.class), mock(CodegenPreviewService.class));
+        try {
+            String sessionId = UUID.randomUUID().toString();
+            String moduleId = "module_timer";
+            Path data = tempDir.resolve(".orderly-data/codegen");
+            Path candidate = Files.createDirectories(data.resolve("workspaces").resolve(sessionId).resolve("source"));
+            Files.writeString(candidate.resolve("pom.xml"), "candidate");
+            Path sessionFile = data.resolve("sessions").resolve(sessionId + ".json");
+            context.mapper().writeValue(sessionFile.toFile(), new CodegenService.CodegenSession(
+                    1, sessionId, "module", "module", "", moduleId, moduleId, "edit", "candidate",
+                    "GENERATED", List.of(), Map.of(), "",
+                    new CodegenService.BuildState("READY", "", "", "", ""),
+                    new CodegenService.PreviewState("READY", "", ""), "", "", "", ""));
+            Path live = Files.createDirectories(context.moduleSource().resolve(moduleId));
+            Files.writeString(live.resolve("pom.xml"), "newer formal version");
+
+            assertThatThrownBy(() -> service.apply(sessionId))
+                    .isInstanceOfSatisfying(ApiException.class, error ->
+                            assertThat(error.code()).isEqualTo("CODEGEN_SOURCE_CHANGED"));
+            assertThat(Files.readString(live.resolve("pom.xml"))).isEqualTo("newer formal version");
+            assertThat(service.versions()).isEmpty();
+            assertThat(service.session(sessionId).applyVersionId()).isEmpty();
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    private CodegenService.GenerateRequest moduleRequest(String moduleId, String sourceSessionId, String prompt) {
+        return new CodegenService.GenerateRequest("module", prompt, moduleId, "", "paper",
+                List.of(), List.of(), List.of(), List.of(), null, null, List.of(), false, null,
+                false, sourceSessionId);
+    }
+
+    @Test
     void rejectsIncompleteNewModuleProposalBeforeBuild() throws Exception {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
-        when(runner.propose(any(), any())).thenReturn(new ObjectMapper().readTree("""
+        when(runner.propose(any(), any(), any(), any(), any())).thenReturn(new ObjectMapper().readTree("""
                 {
                   "moduleId": "module_candidate",
                   "summary": "incomplete",
@@ -532,7 +892,7 @@ class CodegenServiceTest {
     void rejectsTraversalInGeneratedModulePaths() throws Exception {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
-        when(runner.propose(any(), any())).thenReturn(new ObjectMapper().readTree("""
+        when(runner.propose(any(), any(), any(), any(), any())).thenReturn(new ObjectMapper().readTree("""
                 {
                   "moduleId": "module_candidate",
                   "summary": "unsafe",
@@ -568,7 +928,7 @@ class CodegenServiceTest {
     void acceptsRequiredModuleSpiDescriptorPathBeforeCompletenessCheck() throws Exception {
         TestContext context = contextWithTheme();
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
-        when(runner.propose(any(), any())).thenReturn(new ObjectMapper().readTree("""
+        when(runner.propose(any(), any(), any(), any(), any())).thenReturn(new ObjectMapper().readTree("""
                 {
                   "moduleId": "module_candidate",
                   "summary": "spi descriptor",
@@ -867,9 +1227,15 @@ class CodegenServiceTest {
                     .put("content", contract.toString());
         }
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
-        when(runner.propose(any(), any())).thenAnswer(invocation -> {
+        when(runner.propose(any(), any(), any(), any(), any())).thenAnswer(invocation -> {
             Map<String, Object> payload = invocation.getArgument(0);
             assertThat(payload.get("moduleSchema").toString()).contains("plannerRules");
+            assertThat(payload.get("moduleUiSchema").toString()).contains("settings", "assets", "view");
+            assertThat(payload.get("moduleJavaApi").toString())
+                    .contains("ModuleResult(java.lang.String, java.util.Map<java.lang.String, java.lang.Object>)",
+                            "com.orderly.kernel.ModuleResult completed(java.lang.String)", " moveToTrash(")
+                    .doesNotContain(" success(");
+            assertThat(payload.get("themeVariables").toString()).contains("--color-surface");
             assertThat(payload.get("moduleSpi").toString())
                     .contains("com.orderly.kernel.ModuleResult execute(",
                             "com.orderly.kernel.ModuleResult rollback(");
@@ -913,7 +1279,7 @@ class CodegenServiceTest {
         var steps = proposal.putArray("steps");
         var motion = steps.addObject().put("path", "motion.css");
         steps.addObject().put("path", "tokens.css").put("content", ":root { --candidate-duration: 1ms; }");
-        when(runner.propose(any(), any())).thenReturn(proposal);
+        when(runner.propose(any(), any(), any(), any(), any())).thenReturn(proposal);
         CodegenService service = service(context, runner, mock(CodegenPreviewService.class));
         try {
             motion.put("content", ".candidate { animation-duration: var(--missing, var(--also-missing)); }");
@@ -1000,6 +1366,8 @@ class CodegenServiceTest {
                 context.mapper(),
                 context.runtime(),
                 new ContractCatalog(context.mapper(), context.modules().toString()),
+                mock(ModulePreferencesService.class),
+                mock(ModuleRefreshService.class),
                 mock(ThemeCatalog.class),
                 mock(ExecutionJournal.class),
                 runner,
