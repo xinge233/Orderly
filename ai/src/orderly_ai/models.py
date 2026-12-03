@@ -306,6 +306,38 @@ class ProductContext(CamelModel):
     modules: list[ProductModule] = Field(max_length=20)
 
 
+class ChatAttachment(CamelModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=False)
+
+    name: str = Field(min_length=1, max_length=160, repr=False)
+    text: str = Field(min_length=1, max_length=8000, pattern=r"\S", repr=False)
+    truncated: bool = Field(strict=True)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, name: str) -> str:
+        stem, separator, suffix = name.rpartition(".")
+        if not stem or not separator or suffix.lower() not in {"txt", "md", "csv", "json", "pdf", "docx"}:
+            raise ValueError("unsupported attachment name")
+        if any(char in "/\\:" or ord(char) < 32 or 127 <= ord(char) <= 159 for char in name):
+            raise ValueError("invalid attachment name")
+        return name
+
+
+class ChatAttachmentContext(CamelModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=False)
+
+    settings_version: int = Field(strict=True, ge=1, le=9007199254740991)
+    files: list[ChatAttachment] = Field(min_length=1, max_length=3, repr=False)
+
+    @field_validator("files")
+    @classmethod
+    def validate_text_budget(cls, files: list[ChatAttachment]) -> list[ChatAttachment]:
+        if sum(len(file.text) for file in files) > 16000 or any("\0" in file.text for file in files):
+            raise ValueError("invalid attachment text")
+        return files
+
+
 class ChatRequest(CamelModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=False)
 
@@ -316,6 +348,14 @@ class ChatRequest(CamelModel):
 
     temporary_preferences: MemoryPreferences = Field(default_factory=MemoryPreferences)
     product_context: ProductContext | None = None
+    attachment_context: ChatAttachmentContext | None = Field(default=None, repr=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_non_null_attachment_context(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "attachmentContext" in value and value["attachmentContext"] is None:
+            raise ValueError("invalid attachment context")
+        return value
 
 
 class ChatResetRequest(CamelModel):

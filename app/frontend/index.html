@@ -108,6 +108,7 @@
         <button
             class="ai-launcher"
             id="ai-launcher"
+            data-orderly-file-drop-zone
             type="button"
             aria-label="打开 AI 对话；可拖动调整位置"
             title="单击打开 AI 对话，拖动调整位置"
@@ -117,7 +118,7 @@
             <span class="ai-launcher__status" aria-hidden="true"></span>
         </button>
 
-        <section class="ai-composer" id="ai-composer" aria-label="AI 输入框" aria-hidden="true">
+        <section class="ai-composer" id="ai-composer" data-orderly-file-drop-zone aria-label="AI 输入框" aria-hidden="true">
             <div class="settings-note ai-composer__memory" id="ai-memory-greeting" aria-live="polite" hidden></div>
             <section class="settings-note ai-composer__memory" id="ai-memory-confirmation" aria-label="记忆确认" hidden></section>
             <div class="ai-conversation-modes" id="ai-conversation-modes" role="group" aria-label="AI 对话模式" hidden>
@@ -125,7 +126,14 @@
                 <button class="text-button" id="ai-mode-chat" type="button" aria-pressed="false">聊天</button>
                 <button class="text-button" id="ai-chat-new" type="button" hidden>新对话</button>
             </div>
+            <div class="ai-chat-attachments" id="ai-chat-attachments" hidden>
+                <ul id="ai-chat-attachment-list" aria-label="待发送附件"></ul>
+                <p id="ai-chat-attachment-status" role="status"></p>
+            </div>
             <form class="ai-composer__form" id="ai-composer-form">
+                <button class="text-button ai-chat-attach-button" id="ai-chat-attach" type="button" hidden
+                        aria-label="添加文件（也可拖入对话框或 AI 球）">＋附件</button>
+                <input id="ai-chat-attachment-input" type="file" accept=".txt,.md,.csv,.json,.pdf,.docx" multiple hidden />
                 <input
                     class="ai-inline-api-key"
                     id="ai-inline-api-key"
@@ -192,6 +200,18 @@
             </footer>
         </section>
 
+        <dialog class="ai-chat-attachment-review" id="ai-chat-attachment-review" aria-labelledby="ai-chat-attachment-title">
+            <form method="dialog">
+                <h2 id="ai-chat-attachment-title">确认发送附件</h2>
+                <p id="ai-chat-attachment-destination"></p>
+                <p>只发送下面的文字给该模型，不发送原文件。请先检查正文是否含敏感信息。</p>
+                <div id="ai-chat-attachment-previews"></div>
+                <div class="ai-chat-attachment-actions">
+                    <button class="text-button" value="cancel" autofocus>取消</button>
+                    <button class="primary-button" value="send">确认发送</button>
+                </div>
+            </form>
+        </dialog>
         <aside
             class="ai-progress-popover"
             id="ai-progress-popover"

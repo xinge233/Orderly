@@ -9,6 +9,31 @@
     "clientRequestId"
   ],
   "properties": {
+    "attachmentContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["settingsVersion", "files"],
+      "properties": {
+        "settingsVersion": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "files": {
+          "type": "array", "minItems": 1, "maxItems": 3,
+          "description": "Combined text is limited to 16000 Unicode code points.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "text", "truncated"],
+            "properties": {
+              "name": {
+                "type": "string", "minLength": 1, "maxLength": 160,
+                "pattern": "^[^/:\\\\\\u0000-\\u001F\\u007F-\\u009F]+\\.(?:[tT][xX][tT]|[mM][dD]|[cC][sS][vV]|[jJ][sS][oO][nN]|[pP][dD][fF]|[dD][oO][cC][xX])$"
+              },
+              "text": { "type": "string", "minLength": 1, "maxLength": 8000, "pattern": "\\S" },
+              "truncated": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
     "message": {
       "type": "string",
       "minLength": 1,

@@ -2496,6 +2496,60 @@ body.is-navigation-dragging * {
     background: transparent;
 }
 
+.ai-composer__form:has(.ai-chat-attach-button:not([hidden])) {
+    grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+}
+
+.ai-launcher[data-file-drop], .ai-composer[data-file-drop] {
+    outline: 2px dashed var(--color-accent);
+    outline-offset: 3px;
+}
+
+.ai-chat-attachments { padding: 0 var(--space-4); }
+.ai-chat-attachments ul {
+    display: flex;
+    gap: var(--space-2);
+    overflow-x: auto;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+.ai-chat-attachments li {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    max-width: 14rem;
+    padding-inline: var(--space-2);
+    border: 1px solid var(--color-line);
+    border-radius: 8px;
+    flex-shrink: 0;
+    font-size: 0.85em;
+}
+.ai-chat-attachments li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-chat-attachments p { margin: 4px 0 0; font-size: 0.8em; color: var(--color-text-faint); }
+.ai-chat-attachment-review {
+    width: min(640px, calc(100vw - 32px));
+    max-height: 80vh;
+    padding: var(--space-5);
+    background: var(--color-surface);
+    color: var(--color-text);
+    border: 1px solid var(--color-line);
+    border-radius: 14px;
+    pointer-events: auto;
+    overflow: auto;
+}
+.ai-chat-attachment-review::backdrop {
+    background: color-mix(in srgb, var(--color-overlay) 34%, transparent);
+}
+.ai-chat-attachment-review p, .ai-chat-attachment-review summary { overflow-wrap: anywhere; }
+.ai-chat-attachment-review pre {
+    max-height: 11rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.ai-chat-attachment-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+
 .ai-composer__form textarea {
     width: 100%;
     min-height: 30px;

@@ -63,7 +63,7 @@ export class OrderlyApi {
      * 响应体先按文本读取：能解析为 JSON 时返回对象，否则保留文本，避免吞掉宿主的非标准错误页。
      * 网络异常统一包装为可展示的本地服务提示，但 AbortError 原样上抛，因为取消不是连接故障。
      */
-    async request(path, { method = "GET", body, signal, headers = {} } = {}) {
+    async request(path, { method = "GET", body, rawBody, signal, headers = {} } = {}) {
         let response;
         try {
             response = await this.#fetch(`${this.#baseUrl}${path}`, {
@@ -75,7 +75,8 @@ export class OrderlyApi {
                     ...headers,
                     ...(body === undefined ? {} : { "Content-Type": "application/json" })
                 },
-                ...(body === undefined ? {} : { body: JSON.stringify(body) })
+                ...(body === undefined ? (rawBody === undefined ? {} : { body: rawBody })
+                    : { body: JSON.stringify(body) })
             });
         } catch (error) {
             if (error?.name === "AbortError") {
@@ -779,6 +780,16 @@ export class OrderlyApi {
 
     chat(payload) {
         return this.request("/api/ai/chat", { method: "POST", body: payload });
+    }
+
+    previewChatAttachment(file, signal) {
+        return this.request("/api/ai/chat/attachment-preview", {
+            method: "POST", rawBody: file, signal,
+            headers: {
+                "Content-Type": "application/octet-stream",
+                "X-Orderly-Chat-File": encodeURIComponent(file.name)
+            }
+        });
     }
 
     resetAiChat(conversationId) {

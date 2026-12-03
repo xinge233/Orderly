@@ -623,6 +623,8 @@ async function bootstrap() {
         testAiSettings: () => api.testAiSettings(),
         interpretGoal: (payload) => api.interpretAiTurn(payload),
         sendChat: (payload) => api.chat(payload),
+        previewChatAttachment: (file, signal) => api.previewChatAttachment(file, signal),
+        loadChatAttachmentDestination: () => api.getAiSettings(),
         resetChat: (conversationId) => api.resetAiChat(conversationId),
         openChatSettings: () => openSettings("ai"),
         confirmAiPlan: (planId) => api.confirmAiPlan(planId),
@@ -1618,7 +1620,7 @@ function bindGlobalControls() {
 }
 
 /**
- * 封闭 WebView2 的外部拖入默认行为，只允许资料模块声明的文件拖拽区接收文件。
+ * 封闭 WebView2 的外部拖入默认行为，只允许框架或模块明确声明的文件拖拽区接收文件。
  * 内部卡片排序通过专用 MIME 标记，不依赖也不放行外部文本或 URL。
  */
 function bindExternalDragPolicy() {

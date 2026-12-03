@@ -13,6 +13,7 @@
  * 边界：Java 宿主仍是契约校验、授权、执行、快照、审计和回滚的唯一控制面；本组件
  * 只负责界面状态、交互动画和结果呈现，失败时不得伪造计划或执行成功。
  */
+import { mountAiChatAttachments } from "./ai-chat-attachments.js";
 import { icon, normalizeAiIcon, paintAiIcon } from "./icons.js";
 import { memoryLevelLabels, memoryProposalRequest, permanentReplacement } from "./ai-memory.js";
 import {
@@ -523,6 +524,8 @@ export function mountAiDialog({
     confirmMemory = async () => { throw new Error("记忆确认接口未配置。"); },
     openMemorySettings = () => {},
     sendChat = async () => { throw new Error("AI 聊天接口未配置。"); },
+    previewChatAttachment = async () => { throw new Error("附件预览接口未配置。"); },
+    loadChatAttachmentDestination = async () => null,
     resetChat = async () => {},
     openChatSettings = () => {},
     beforeAiTurn = async () => true,
@@ -1063,9 +1066,9 @@ export function mountAiDialog({
         const chatting = dialog.conversationMode === "chat";
         if (nodes.modeToolbar) {
             nodes.modeToolbar.hidden = !dialog.chatEnabled;
-            nodes.taskMode.disabled = busy;
-            nodes.chatMode.disabled = busy;
-            nodes.newChat.disabled = busy;
+            nodes.taskMode.disabled = busy || attachments.pending();
+            nodes.chatMode.disabled = busy || attachments.pending();
+            nodes.newChat.disabled = busy || attachments.pending();
             nodes.taskMode.setAttribute("aria-pressed", String(!chatting));
             nodes.chatMode.setAttribute("aria-pressed", String(chatting));
             nodes.newChat.hidden = !chatting;
@@ -1084,7 +1087,8 @@ export function mountAiDialog({
         nodes.launcher.setAttribute("aria-expanded", String(expanded));
         nodes.composerInput.disabled = busy || memoryPending || !configured;
         nodes.inlineKey.disabled = busy || configured;
-        nodes.composerSend.disabled = busy || memoryPending;
+        nodes.composerSend.disabled = busy || memoryPending || attachments.pending();
+        attachments.render();
         nodes.composerInput.setAttribute("aria-busy", String(busy));
         nodes.inlineKey.setAttribute("aria-busy", String(busy));
         nodes.progress.setAttribute("aria-hidden", String(!dialog.popoverOpen));
@@ -2221,6 +2225,7 @@ export function mountAiDialog({
     }
 
     function collapseAndReset({ focusLauncher = true } = {}) {
+        attachments.clear();
         clearPlan();
         dialog.popoverOpen = false;
         nodes.composerInput.value = "";
@@ -2500,16 +2505,17 @@ export function mountAiDialog({
         });
     }
 
-    async function submitChatMessage(message) {
+    async function submitChatMessage(message, attachmentContext = null) {
         const context = memoryContext("chat");
         const generation = ++dialog.requestGeneration;
         dialog.busy = true;
         dialog.chatError = "";
         setState({ mode: "chatting", composerOpen: true, panelOpen: true });
         try {
-            context.previousMessage = message;
+            if (!attachmentContext) context.previousMessage = message;
             const response = await sendChat({
                 message,
+                ...(attachmentContext ? { attachmentContext } : {}),
                 memoryContextId: context.scope,
                 conversationId: dialog.chatConversationId || null,
                 clientRequestId: globalThis.crypto?.randomUUID?.()
@@ -2527,6 +2533,7 @@ export function mountAiDialog({
             dialog.chatTurns = [...dialog.chatTurns, {
                 message, reply: response.reply, taskGoal: response.taskGoal, submitted: false
             }].slice(-6);
+            if (attachmentContext) attachments.clear();
             nodes.composerInput.value = "";
         } catch (error) {
             if (generation !== dialog.requestGeneration) return;
@@ -2540,7 +2547,8 @@ export function mountAiDialog({
     }
 
     async function startNewChat() {
-        if (dialog.busy) return;
+        if (dialog.busy || attachments.pending()) return;
+        attachments.clear();
         const generation = ++dialog.requestGeneration;
         dialog.busy = true;
         updateSurfaces();
@@ -2705,19 +2713,32 @@ export function mountAiDialog({
     // 每个自然语言回合递增 requestGeneration；较慢的旧响应即使晚到也会被丢弃。
     // clientRequestId 交给宿主去重，避免网络重试造成重复写入。
     async function submitGoal(chatTaskGoal) {
-        if (dialog.busy || memoryPending) return;
+        if (dialog.busy || memoryPending || attachments.pending()) return;
         if (!dialog.settings.configured) {
             await connectTemporaryApi();
             return;
         }
-        const goal = (chatTaskGoal ?? nodes.composerInput.value).trim();
+        const fromChat = dialog.conversationMode === "chat";
+        const chatting = fromChat && chatTaskGoal === undefined && !dialog.chatTaskAwaitingReply;
+        const withFiles = chatTaskGoal === undefined && attachments.hasFiles();
+        if (withFiles && !chatting) {
+            onNotice("附件仅供聊天识别。请切换到聊天，或移除附件后继续任务。", { error: true });
+            return;
+        }
+        const goal = (chatTaskGoal ?? nodes.composerInput.value).trim()
+            || (withFiles ? "请识别并概述这些附件。" : "");
         if (!goal) {
             onNotice("请输入自然语言指令。", { error: true });
             nodes.composerInput.focus({ preventScroll: true });
             return;
         }
-        const fromChat = dialog.conversationMode === "chat";
-        const chatting = fromChat && chatTaskGoal === undefined && !dialog.chatTaskAwaitingReply;
+        if (withFiles) {
+            const confirmed = await attachments.confirm();
+            if (!confirmed || dialog.busy || !dialog.enabled || !dialog.chatEnabled) return;
+            expireChatContext();
+            await submitChatMessage(goal, confirmed);
+            return;
+        }
         const memoryMode = chatting ? "chat" : "task";
         if (chatting) expireChatContext();
         if (chatTaskGoal === undefined && await interceptMemory(goal, memoryMode)) return;
@@ -3102,6 +3123,7 @@ export function mountAiDialog({
     function setEnabled(enabled) {
         dialog.enabled = enabled === true;
         if (!dialog.enabled) {
+            attachments.clear();
             clearPlan();
             dialog.popoverOpen = false;
             setState({
@@ -3113,6 +3135,7 @@ export function mountAiDialog({
     }
 
     function reset() {
+        attachments.clear();
         clearPlan();
         memoryContexts.clear();
         dialog.conversationId = "";
@@ -3170,7 +3193,7 @@ export function mountAiDialog({
             collapseAndReset();
             return;
         }
-        if (event.key === "Enter" && !event.shiftKey) {
+        if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
             event.preventDefault();
             submitGoal();
         }
@@ -3428,6 +3451,22 @@ export function mountAiDialog({
         setFreePosition(dialog.position.x, dialog.position.y, { persist: true });
     }
 
+    const attachments = mountAiChatAttachments(dock, {
+        launcher: nodes.launcher,
+        composer: nodes.composer,
+        read: previewChatAttachment,
+        loadDestination: loadChatAttachmentDestination,
+        state: () => ({
+            canAttach: dialog.enabled && dialog.chatEnabled,
+            chatMode: dialog.conversationMode === "chat" && !dialog.chatTaskAwaitingReply,
+            opened: dialog.composerOpen,
+            busy: dialog.busy || memoryPending
+        }),
+        openComposer,
+        changed: updateSurfaces,
+        notice: (message) => onNotice(message, { error: true })
+    });
+
     // Dock 内监听器绑定到外壳长期持有的节点；跨 document/window 的监听器在 destroy
     // 中显式移除，避免重复挂载产生多份拖拽、关闭面板和 resize 行为。
     nodes.launcher.addEventListener("click", onLauncherClick);
@@ -3493,6 +3532,7 @@ export function mountAiDialog({
     // 页面隐藏时先取消动画并清空可取消任务，再移除调用轨迹高亮。状态与代次无需修改：
     // pagehide 后不会再有当前文档可见更新，destroy 会额外递增运行代次。
     const stop = () => {
+        attachments.clear();
         dialog.morphAnimation?.cancel();
         dialog.iconAnimation?.cancel();
         dialog.contentAnimation?.cancel();
@@ -3523,7 +3563,10 @@ export function mountAiDialog({
         handleInvocationEvent,
         setChatEnabled(enabled) {
             dialog.chatEnabled = enabled === true;
-            if (!dialog.chatEnabled) memoryContexts.delete("chat");
+            if (!dialog.chatEnabled) {
+                attachments.clear();
+                memoryContexts.delete("chat");
+            }
             if (!dialog.chatEnabled && dialog.conversationMode === "chat") {
                 const chatId = dialog.chatConversationId;
                 dialog.chatConversationId = "";
@@ -3596,6 +3639,7 @@ export function mountAiDialog({
             // 先让在途计划确认结果失效，再停止动画/定时器并解除 document/window 事件。
             dialog.runGeneration += 1;
             stop();
+            attachments.destroy();
             window.removeEventListener("pagehide", stop);
             window.removeEventListener("resize", onWindowResize);
             document.removeEventListener("pointerdown", onDocumentPointerDown);

@@ -643,7 +643,7 @@ test("AI composer and plan panel coexist while outside clicks only close the pla
     assert.match(surfaces, /const busy = dialog\.busy === true;/);
     assert.match(surfaces, /nodes\.composerInput\.disabled = busy \|\| memoryPending \|\| !configured;/);
     assert.match(surfaces, /nodes\.inlineKey\.disabled = busy \|\| configured;/);
-    assert.match(surfaces, /nodes\.composerSend\.disabled = busy \|\| memoryPending;/);
+    assert.match(surfaces, /nodes\.composerSend\.disabled = busy \|\| memoryPending \|\| attachments\.pending\(\);/);
     assert.match(outside, /collapsePlanOnly\(\)/);
     assert.match(outside, /dock\.contains\(event\.target\)/);
     assert.match(component, /if \(dialog\.mode === "completed"\) \{[\s\S]*?collapseAndReset\(\{ focusLauncher: false \}\);[\s\S]*?openComposer\(\);/);
