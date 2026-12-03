@@ -271,7 +271,8 @@ def create_app(
         async def events():
             changed = asyncio.Event()
             output_started = False
-            deltas: asyncio.Queue[str] = asyncio.Queue(maxsize=8)
+            deltas: asyncio.Queue[tuple[str, int | None]] = asyncio.Queue(maxsize=8)
+            metrics = ModelStreamMetrics() if request.include_usage else None
 
             def on_output():
                 nonlocal output_started
@@ -281,11 +282,10 @@ def create_app(
             async def on_content_delta(content: str) -> None:
                 chunk_size = 16_384
                 for start in range(0, len(content), chunk_size):
-                    await deltas.put(content[start:start + chunk_size])
+                    await deltas.put((content[start:start + chunk_size], metrics.completion_tokens if metrics else None))
                     changed.set()
 
             async def complete():
-                metrics = ModelStreamMetrics() if request.include_usage else None
                 started_at = time.monotonic_ns()
                 options = {"metrics": metrics} if metrics is not None else {}
                 if request.include_content_deltas:
@@ -309,7 +309,10 @@ def create_app(
                         output_sent = True
                         yield b'{"type":"output"}\n'
                     while not deltas.empty():
-                        delta = {"type": "content_delta", "content": deltas.get_nowait()}
+                        fragment, tokens = deltas.get_nowait()
+                        delta = {"type": "content_delta", "content": fragment}
+                        if tokens is not None:
+                            delta["completionTokens"] = tokens
                         yield json.dumps(delta, separators=(",", ":")).encode("utf-8") + b"\n"
                     if task.done():
                         break

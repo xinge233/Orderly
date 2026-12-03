@@ -356,3 +356,24 @@ def test_preview_opts_in_only_for_interactive_module_requests(monkeypatch, mode,
 
     monkeypatch.setattr(agent, "_complete", complete)
     assert agent.build_proposal({"mode": mode, "prompt": "demo", "interactivePreview": enabled}) == proposal
+
+
+def test_stream_reports_estimated_and_provider_token_samples(monkeypatch, capsys):
+    import io
+
+    agent = load_agent()
+    ticks = iter([10.0, 11.0, 12.0])
+    monkeypatch.setattr(agent, "time", type("Clock", (), {"monotonic": staticmethod(lambda: next(ticks))}))
+    events = [
+        {"type": "content_delta", "content": "1234"},
+        {"type": "content_delta", "content": "中文"},
+        {"type": "content_delta", "content": "abcd", "completionTokens": 12},
+        {"type": "result", "content": "proposal", "completionTokens": 15, "generationDurationMs": 2500},
+    ]
+    response = io.BytesIO(b"".join(json.dumps(event).encode() + b"\n" for event in events))
+    assert agent._read_completion(response, preview=agent._PreviewStream()) == "proposal"
+    assert capsys.readouterr().err.splitlines() == [
+        "ORDERLY_CODEGEN_USAGE=3,1000,estimated",
+        "ORDERLY_CODEGEN_USAGE=12,2000,live",
+        "ORDERLY_CODEGEN_USAGE=15,2500",
+    ]

@@ -22,6 +22,18 @@ let latestGeneration = null;
 const registeredModels = new Map();
 const MODEL_SOURCE_KEY = "orderly.codegen.model-source";
 
+export function moduleTokenRate(task) {
+    const usage = task?.modelUsage;
+    const finished = task?.modelFinished || task?.finishedAt || task?.stage === "VALIDATING";
+    if (Number.isSafeInteger(usage?.completionTokens) && usage.durationMs > 0 && (!finished || !usage.live)) {
+        const rate = (usage.completionTokens * 1000 / usage.durationMs)
+            .toLocaleString(undefined, { maximumFractionDigits: 1 });
+        const label = usage.live ? "输出速率" : "平均输出速率";
+        return `${label} · ${usage.estimated ? "约 " : ""}${rate} token/s`;
+    }
+    return finished ? "Token 速率 · 服务未提供" : "Token 速率 · 等待用量";
+}
+
 export function moduleModelLabel(source, model, configured) {
     if (!configured || !model) return "模型未选择";
     return (source === "module" ? "模组:" : "全局:") + model;
@@ -1012,7 +1024,7 @@ export default async function mount(root, context) {
                 return;
             }
             const previous = [task.stage, task.session?.buildStatus, task.reconnecting, task.events?.length,
-                task.modelUsage, task.previewFrame?.stage];
+                task.previewFrame?.stage];
             try {
                 const options = { signal: AbortSignal.timeout(8000) };
                 if (!task.sessionId) {
@@ -1067,12 +1079,14 @@ export default async function mount(root, context) {
             }
             if (task.finishedAt || previous[0] !== task.stage
                     || previous[1] !== task.session?.buildStatus || previous[2] !== task.reconnecting
-                    || previous[3] !== task.events?.length || previous[4]?.durationMs !== task.modelUsage?.durationMs
-                    || previous[5] !== task.previewFrame?.stage) {
+                    || previous[3] !== task.events?.length
+                    || previous[4] !== task.previewFrame?.stage) {
                 if (task.finishedAt || state.mode === task.mode) render();
             }
             const elapsed = root.querySelector("[data-generation-elapsed]");
             if (elapsed && state.mode === task.mode) elapsed.textContent = generationElapsed(task, task.session);
+            const metric = root.querySelector(".module-codegen-ui-module-metric");
+            if (metric && task.mode === "module") metric.textContent = moduleTokenRate(task);
             if (!task.finishedAt) pollGeneration(task);
         }, task.reconnecting ? 2000 : 900);
     }
@@ -2402,17 +2416,6 @@ export default async function mount(root, context) {
         });
     }
 
-    function moduleTokenRate() {
-        const task = state.generation?.mode === "module" ? state.generation : null;
-        const usage = task?.modelUsage;
-        if (Number.isSafeInteger(usage?.completionTokens) && usage.durationMs > 0) {
-            const rate = Math.round(usage.completionTokens * 60000 / usage.durationMs);
-            return `平均 Token 速率 · ${rate.toLocaleString()} tokens/min`;
-        }
-        return task?.modelFinished || task?.finishedAt
-            ? "Token 速率 · 服务未提供" : "Token 速率 · 等待用量";
-    }
-
     function buildModuleProgressReport() {
         const report = make("section", "module-codegen-ui-module-report");
         report.append(make("strong", "", "AI 进度报告"));
@@ -2519,7 +2522,7 @@ export default async function mount(root, context) {
             });
             body.append(files);
         }
-        body.append(make("p", "module-codegen-ui-module-metric", moduleTokenRate()));
+        body.append(make("p", "module-codegen-ui-module-metric", moduleTokenRate(state.generation?.mode === "module" ? state.generation : null)));
         panel.append(head, body);
         return panel;
     }

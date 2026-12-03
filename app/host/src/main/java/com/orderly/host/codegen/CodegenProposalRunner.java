@@ -47,7 +47,7 @@ public class CodegenProposalRunner {
     private static final int MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
     private static final Duration TIMEOUT = Duration.ofSeconds(100);
     private static final Pattern USAGE_SIGNAL = Pattern.compile(
-            "ORDERLY_CODEGEN_USAGE=([0-9]{1,9}),([1-9][0-9]{0,9})");
+            "ORDERLY_CODEGEN_USAGE=([0-9]{1,9}),([1-9][0-9]{0,9})(?:,(live|estimated))?");
     private static final String STAGE_PREFIX = "ORDERLY_CODEGEN_STAGE=";
     private static final String PREVIEW_PREFIX = "ORDERLY_CODEGEN_PREVIEW=";
     private static final String IPC_TOKEN = "ORDERLY_AI_IPC_TOKEN";
@@ -297,7 +297,8 @@ public class CodegenProposalRunner {
                             var match = USAGE_SIGNAL.matcher(line);
                             if (match.matches()) {
                                 onUsage.accept(new ModelUsage(Integer.parseInt(match.group(1)),
-                                        Long.parseLong(match.group(2))));
+                                        Long.parseLong(match.group(2)), match.group(3) != null,
+                                        "estimated".equals(match.group(3))));
                             }
                         } else if (line.startsWith(PREVIEW_PREFIX)) {
                             JsonNode frame = parsePreviewSignal(line.substring(PREVIEW_PREFIX.length()));
@@ -326,7 +327,11 @@ public class CodegenProposalRunner {
         }
     }
 
-    public record ModelUsage(int completionTokens, long durationMs) {}
+    public record ModelUsage(int completionTokens, long durationMs, boolean live, boolean estimated) {
+        public ModelUsage(int completionTokens, long durationMs) {
+            this(completionTokens, durationMs, false, false);
+        }
+    }
 
     private void stopProcess(Process process) {
         process.descendants().forEach(ProcessHandle::destroyForcibly);

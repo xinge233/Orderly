@@ -13,7 +13,8 @@
     {
       "properties": {
         "type": { "const": "content_delta" },
-        "content": { "type": "string", "minLength": 1, "maxLength": 16384 }
+        "content": { "type": "string", "minLength": 1, "maxLength": 16384 },
+        "completionTokens": { "type": "integer", "minimum": 0, "maximum": 999999999 }
       },
       "required": ["type", "content"],
       "additionalProperties": false

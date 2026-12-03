@@ -20,6 +20,15 @@ const contractUrl = new URL(
 );
 const codegenModule = await import(moduleUrl.href);
 
+test("module output rate distinguishes live estimates from final provider usage", () => {
+    const live = { modelUsage: { completionTokens: 75, durationMs: 3000, live: true, estimated: true } };
+    assert.equal(codegenModule.moduleTokenRate(live), "输出速率 · 约 25 token/s");
+    assert.equal(codegenModule.moduleTokenRate({ ...live, stage: "VALIDATING" }), "Token 速率 · 服务未提供");
+    assert.equal(codegenModule.moduleTokenRate({
+        modelUsage: { completionTokens: 120, durationMs: 3000, live: false, estimated: false }
+    }), "平均输出速率 · 40 token/s");
+});
+
 test("generation progress follows the actual host stage and candidate build result", () => {
     const task = { stage: "WAITING_FOR_MODEL", reconnecting: true };
     const waiting = codegenModule.generationProgress(task, null);

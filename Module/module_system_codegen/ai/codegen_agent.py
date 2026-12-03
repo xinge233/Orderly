@@ -11,6 +11,7 @@ import base64
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 from urllib import error, request
@@ -384,6 +385,8 @@ def _complete(
 
 
 def _read_completion(response, *, preview: _PreviewStream | None = None) -> str:
+    output_started = last_sample = None
+    token_quarters = 0
     while line := response.readline(MAX_IPC_EVENT_BYTES + 1):
         if len(line) > MAX_IPC_EVENT_BYTES or not line.endswith(b"\n"):
             break
@@ -402,6 +405,22 @@ def _read_completion(response, *, preview: _PreviewStream | None = None) -> str:
             content = event.get("content")
             if not isinstance(content, str):
                 break
+            now = time.monotonic()
+            if output_started is None:
+                output_started = last_sample = now
+            # The proposal is structured text. Estimate ASCII at four characters per token
+            # and non-ASCII at one character per token when the provider has no live count.
+            ascii_count = len(content) if content.isascii() else sum(char.isascii() for char in content)
+            token_quarters += ascii_count + 4 * (len(content) - ascii_count)
+            if now - last_sample >= 0.9:
+                tokens = event.get("completionTokens")
+                duration = max(1, int((now - output_started) * 1000))
+                exact = type(tokens) is int and 0 <= tokens <= 999_999_999
+                if not exact:
+                    tokens = (token_quarters + 3) // 4
+                kind = "live" if exact else "estimated"
+                print(f"ORDERLY_CODEGEN_USAGE={tokens},{duration},{kind}", file=sys.stderr, flush=True)
+                last_sample = now
             preview.feed(content)
         elif event_type == "result":
             content = event.get("content")
