@@ -901,8 +901,9 @@ export default async function mount(root, context) {
                 else selectEntry(entry);
             });
             if (!entry.directory) {
-                nameButton.addEventListener("dblclick", () => {
-                    if (nameButton.disabled) return;
+                nameCell.addEventListener("dblclick", (event) => {
+                    if (nameButton.disabled || activeDrag || performance.now() < suppressDragClickUntil
+                            || event.target.closest("input")) return;
                     if (state.selectedPath !== entry.path) selectEntry(entry);
                     void openEntry(entry, nameButton);
                 });
@@ -983,8 +984,8 @@ export default async function mount(root, context) {
         }
 
         function positionGhost(pointerX, pointerY) {
-            ghost.style.left = `${pointerX + 14}px`;
-            ghost.style.top = `${pointerY + 14}px`;
+            ghost.style.left = `${pointerX}px`;
+            ghost.style.top = `${pointerY}px`;
         }
 
         activeDrag = { cancel };
@@ -1001,7 +1002,6 @@ export default async function mount(root, context) {
             if (!overlay) showBubbles(pointer.clientX, pointer.clientY);
             positionGhost(pointer.clientX, pointer.clientY);
             const { bubble, target, targetRow } = hitTest(pointer);
-            ghost.textContent = target && target !== entry ? `移入“${target.name}”` : entry.name;
             highlight?.classList.remove("is-drop-target");
             highlight = bubble ?? (target && target !== entry ? targetRow : null);
             highlight?.classList.add("is-drop-target");
@@ -1057,7 +1057,9 @@ export default async function mount(root, context) {
             bubble.append(iconNode(icon), make("span", "", label));
             ring.append(bubble);
         });
-        const ghost = make("div", "fs-ui-drag-ghost", entry.name);
+        const ghost = make("div", "fs-ui-drag-ghost");
+        ghost.append(iconNode(entry.directory ? "folder" : "file", 22),
+            make("span", "fs-ui-drag-ghost__name", entry.name));
         overlay.append(ring, ghost);
         panel.append(overlay);
         return { overlay, ghost };
