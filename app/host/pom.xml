@@ -58,6 +58,7 @@
                 <includes>
                     <include>module.schema.json</include>
                     <include>file-browser-mutation.schema.json</include>
+                    <include>file-browser-shortcuts.schema.json</include>
                 </includes>
             </resource>
             <resource>

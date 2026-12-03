@@ -2914,7 +2914,9 @@ async function mountModule(module, isCurrent = () => true) {
                 getLocation: (options) => api.getFileBrowserLocation(options),
                 saveLocation: (volumeId, path, options) =>
                     api.saveFileBrowserLocation(volumeId, path, options),
-                clearLocation: (options) => api.clearFileBrowserLocation(options)
+                clearLocation: (options) => api.clearFileBrowserLocation(options),
+                getShortcuts: (options) => api.getFileBrowserShortcuts(options),
+                saveShortcuts: (shortcuts, options) => api.saveFileBrowserShortcuts(shortcuts, options)
             },
             aiRiskPolicy: {
                 get: (options) => api.getModuleAiRiskLevel(module.moduleId, options),

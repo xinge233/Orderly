@@ -26,6 +26,10 @@ test("file root authorization stays a local host API and is exposed through moun
     assert.match(appSource, /fileRoots: \{/);
     assert.match(appSource, /fileVolumes: \{/);
     assert.match(appSource, /fileBrowser: \{/);
+    assert.match(apiSource, /getFileBrowserShortcuts\(options\)/);
+    assert.match(apiSource, /"X-Orderly-Action": "save-file-browser-shortcuts"/);
+    assert.match(appSource, /getShortcuts: \(options\) => api\.getFileBrowserShortcuts\(options\)/);
+    assert.match(appSource, /saveShortcuts: \(shortcuts, options\) => api\.saveFileBrowserShortcuts\(shortcuts, options\)/);
     assert.match(appSource, /openReadOnly: \(volumeId, options\) => api\.openFileVolume/);
     assert.match(appSource, /persist: \(rootId, options\) => api\.persistFileRoot/);
     assert.match(appSource, /api\.authorizeFileVolume\(volumeId, options\)/);

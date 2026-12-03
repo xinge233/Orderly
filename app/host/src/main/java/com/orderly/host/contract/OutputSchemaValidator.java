@@ -131,6 +131,9 @@ public final class OutputSchemaValidator {
      * additionalProperties、items 和 enum。
      */
     private static void validateNode(JsonNode schema, JsonNode value, String path) {
+        if (value == null) {
+            throw new IllegalArgumentException(path + " 缺少 JSON 值");
+        }
         JsonNode rawType = schema.get("type");
         if (rawType != null && !matchesType(rawType.asText(), value)) {
             throw new IllegalArgumentException(path + " 类型应为 " + rawType.asText());
@@ -147,6 +150,21 @@ public final class OutputSchemaValidator {
             if (!matched) {
                 throw new IllegalArgumentException(path + " 不在 enum 允许范围内");
             }
+        }
+        if (value.isTextual()) {
+            String text = value.textValue();
+            int length = text.codePointCount(0, text.length());
+            if (length < schema.path("minLength").asInt(0)
+                    || length > schema.path("maxLength").asInt(Integer.MAX_VALUE)) {
+                throw new IllegalArgumentException(path + " 文本长度超出允许范围");
+            }
+            if (schema.has("pattern") && !java.util.regex.Pattern.compile(schema.get("pattern").asText())
+                    .matcher(text).find()) {
+                throw new IllegalArgumentException(path + " 文本格式无效");
+            }
+        }
+        if (value.isArray() && value.size() > schema.path("maxItems").asInt(Integer.MAX_VALUE)) {
+            throw new IllegalArgumentException(path + " 条目数超出允许范围");
         }
         if (value.isObject()) {
             JsonNode rawRequired = schema.get("required");
@@ -187,6 +205,11 @@ public final class OutputSchemaValidator {
                 validateNode(items, value.get(index), path + "[" + index + "]");
             }
         }
+    }
+
+    /** Validates payloads against packaged host contracts, including scalar and array bounds. */
+    public static void validateHostPayload(JsonNode schema, JsonNode value) {
+        validateNode(schema, value, "payload");
     }
 
     /** 判断 JSON 节点是否匹配受支持的单一基础类型。 */

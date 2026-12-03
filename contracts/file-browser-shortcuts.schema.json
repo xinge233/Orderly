@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orderly.local/contracts/file-browser-shortcuts.schema.json",
+  "title": "Orderly File Browser Shortcuts",
+  "description": "Local file browser references can outlive their root grants and do not confer file access.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "shortcuts"
+  ],
+  "properties": {
+    "shortcuts": {
+      "type": "array",
+      "maxItems": 80,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "rootId",
+          "path",
+          "name",
+          "directory",
+          "side"
+        ],
+        "properties": {
+          "rootId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\\s\\S])"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^(?![/\\\\])(?!.*(?:^|[/\\\\])\\.{1,2} *(?:[/\\\\]|$))[^:\\u0000-\\u001f]*(?![\\s\\S])"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "pattern": "^[^\\u0000]+$"
+          },
+          "directory": {
+            "type": "boolean"
+          },
+          "side": {
+            "enum": [
+              "left",
+              "right"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

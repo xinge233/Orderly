@@ -107,6 +107,9 @@ export default async function mount(root, context) {
         path: "",
         entries: [],
         selectedPath: "",
+        shortcuts: [],
+        shortcutsLoaded: false,
+        selectedShortcut: null,
         draft: null,
         checkingCreation: false,
         search: "",
@@ -241,7 +244,19 @@ export default async function mount(root, context) {
     const browser = make("section", "fs-ui-browser");
     const detail = make("aside", "fs-ui-detail");
     detail.setAttribute("aria-label", "文件详情");
-    layout.append(rootRail, browser, detail);
+    const shortcutRails = {};
+    const columns = [[rootRail, "left", "左侧快捷栏"], [detail, "right", "右侧快捷栏"]].map(
+        ([content, side, label]) => {
+            const column = make("div", `fs-ui-side fs-ui-side--${side}`);
+            const shortcuts = make("section", "fs-ui-shortcuts");
+            shortcuts.dataset.shortcutSide = side;
+            shortcuts.setAttribute("aria-label", label);
+            shortcutRails[side] = shortcuts;
+            column.append(content, shortcuts);
+            return column;
+        }
+    );
+    layout.append(columns[0], browser, columns[1]);
 
     panel.append(header, notice, layout, riskDialog);
     root.replaceChildren(panel);
@@ -669,6 +684,183 @@ export default async function mount(root, context) {
         return top;
     }
 
+    let shortcutSave = Promise.resolve();
+    const unavailableShortcuts = new Set();
+
+    function shortcutKey(item) {
+        return JSON.stringify([item.rootId, item.path]);
+    }
+
+    function renderShortcuts() {
+        for (const [side, rail] of Object.entries(shortcutRails)) {
+            const entries = state.shortcuts.filter((item) => item.side === side);
+            rail.replaceChildren(make("h3", "", rail.getAttribute("aria-label")));
+            rail.classList.toggle("is-empty", !entries.length);
+            for (const item of entries) {
+                const key = shortcutKey(item);
+                const row = make("div", "fs-ui-shortcut");
+                const available = state.roots.some((root) => root.id === item.rootId) && !unavailableShortcuts.has(key);
+                const name = button(item.name, item.directory ? "folder" : "file", "fs-ui-file-name");
+                name.title = available ? item.name : "原件不可用";
+                name.dataset.shortcutKey = key;
+                name.setAttribute("aria-pressed", String(state.selectedShortcut === key));
+                const remove = iconButton(`取消固定 ${item.name}`, "close");
+                name.addEventListener("click", (event) => {
+                    if (!event.detail || performance.now() >= suppressDragClickUntil) void selectShortcut(item);
+                });
+                name.addEventListener("dblclick", async () => {
+                    if (activeDrag || performance.now() < suppressDragClickUntil || name.disabled) return;
+                    const entry = await resolveShortcut(item);
+                    if (!entry || !row.isConnected) return;
+                    if (entry.directory) {
+                        state.activeRootId = item.rootId;
+                        openDirectory(entry.path);
+                    } else {
+                        await openEntry(entry, name, item.rootId);
+                    }
+                });
+                name.addEventListener("pointerdown", (event) => {
+                    if (available) startEntryDrag(event, item, row, item.rootId, true);
+                });
+                remove.addEventListener("click", () => {
+                    state.shortcuts = state.shortcuts.filter((candidate) => candidate !== item);
+                    unavailableShortcuts.delete(key);
+                    if (state.selectedShortcut === key) {
+                        state.selectedShortcut = null;
+                        renderEmptyDetail("快捷项已取消固定。");
+                    }
+                    saveShortcuts();
+                });
+                row.append(name, remove);
+                if (!available) row.append(make("small", "fs-ui-muted", "原件不可用"));
+                rail.append(row);
+            }
+        }
+    }
+
+    async function loadShortcuts() {
+        try {
+            const saved = await context.fileBrowser.getShortcuts();
+            state.shortcuts = saved.shortcuts;
+            state.shortcutsLoaded = true;
+            renderShortcuts();
+            void checkShortcuts();
+        } catch (error) {
+            fail(error);
+        }
+    }
+
+    function saveShortcuts() {
+        const entries = state.shortcuts;
+        renderShortcuts();
+        shortcutSave = shortcutSave.then(() => context.fileBrowser.saveShortcuts(entries)).catch((error) => {
+            fail(new Error(`快捷项保存失败：${error.message}`));
+        });
+    }
+
+    async function checkShortcuts() {
+        const checked = state.shortcuts;
+        const directories = new Map();
+        await Promise.all(checked.map(async (item) => {
+            const root = state.roots.find((candidate) => candidate.id === item.rootId);
+            if (!root) return;
+            const path = parentPath(item.path);
+            const key = JSON.stringify([root.id, path]);
+            if (!directories.has(key)) {
+                directories.set(key, context.query("fs.list", { rootId: root.id, path }).catch(() => null));
+            }
+            const listing = await directories.get(key);
+            if (checked !== state.shortcuts) return;
+            const id = shortcutKey(item);
+            if (listing?.entries.some((entry) => entry.path === item.path && entry.directory === item.directory)) {
+                unavailableShortcuts.delete(id);
+            } else {
+                unavailableShortcuts.add(id);
+            }
+        }));
+        if (checked === state.shortcuts && !activeDrag) renderShortcuts();
+    }
+
+    async function resolveShortcut(item) {
+        const key = shortcutKey(item);
+        try {
+            if (!state.roots.some((root) => root.id === item.rootId)) throw new Error();
+            const listing = await context.query("fs.list", { rootId: item.rootId, path: parentPath(item.path) });
+            const entry = listing.entries.find((candidate) => candidate.path === item.path
+                && candidate.directory === item.directory);
+            if (entry) {
+                unavailableShortcuts.delete(key);
+                return entry;
+            }
+        } catch {
+            // Offline and unapproved roots remain visible as shortcuts.
+        }
+        unavailableShortcuts.add(key);
+        renderShortcuts();
+        notify("原件不可用，请先打开原件所在的磁盘或目录。", true);
+        return null;
+    }
+
+    async function selectShortcut(item) {
+        const key = shortcutKey(item);
+        state.selectedShortcut = key;
+        state.selectedPath = "";
+        state.preview = null;
+        browser.querySelectorAll(".fs-ui-file-row.is-selected").forEach((row) => {
+            row.classList.remove("is-selected");
+            row.setAttribute("aria-selected", "false");
+        });
+        for (const name of layout.querySelectorAll(".fs-ui-shortcut .fs-ui-file-name")) {
+            name.setAttribute("aria-pressed", String(name.dataset.shortcutKey === key));
+        }
+        const entry = await resolveShortcut(item);
+        if (state.selectedShortcut !== key) return;
+        if (entry) renderDetail(entry, item.rootId, item);
+        else renderEmptyDetail("原件不可用。");
+    }
+
+    function pinShortcut(source, side) {
+        if (!state.shortcutsLoaded) return;
+        const item = { rootId: source.rootId, path: source.entry.path, name: source.entry.name,
+            directory: source.entry.directory, side };
+        const existing = state.shortcuts.find((candidate) => shortcutKey(candidate) === shortcutKey(item));
+        if (existing) {
+            if (source.shortcut && existing.side !== side) {
+                state.shortcuts = state.shortcuts.map((candidate) => candidate === existing ? item : candidate);
+                saveShortcuts();
+            }
+            void selectShortcut(source.shortcut && existing.side !== side ? item : existing);
+            return;
+        }
+        if (state.shortcuts.length >= 80) {
+            notify("快捷栏已满，请先取消一些固定项。", true);
+            return;
+        }
+        state.shortcuts = [...state.shortcuts, item];
+        state.selectedShortcut = shortcutKey(item);
+        saveShortcuts();
+        void selectShortcut(item);
+    }
+
+    function updateMovedShortcuts(sourceRootId, sourcePath, targetRootId, targetPath) {
+        const replacements = new Map();
+        const occupied = new Set();
+        for (const item of state.shortcuts) {
+            if (item.rootId !== sourceRootId || (item.path !== sourcePath && !item.path.startsWith(`${sourcePath}/`))) continue;
+            unavailableShortcuts.delete(shortcutKey(item));
+            const path = targetPath + item.path.slice(sourcePath.length);
+            const updated = { ...item, rootId: targetRootId, path, name: path.split("/").at(-1) };
+            replacements.set(item, updated);
+            occupied.add(shortcutKey(updated));
+            unavailableShortcuts.delete(shortcutKey(updated));
+        }
+        if (!replacements.size) return;
+        state.shortcuts = state.shortcuts
+            .filter((item) => replacements.has(item) || !occupied.has(shortcutKey(item)))
+            .map((item) => replacements.get(item) ?? item);
+        saveShortcuts();
+    }
+
     function renderFileBrowser() {
         activeDrag?.cancel();
         const headerNode = browserHeader();
@@ -689,7 +881,8 @@ export default async function mount(root, context) {
             "fs-ui-browser__summary",
             `${state.entries.length} 个项目`
         );
-        browser.replaceChildren(headerNode, searchWrap, summaryLine, tableHost);
+        const dropDirectory = make("div", "fs-ui-drop-directory", "拖到这里，移入当前目录");
+        browser.replaceChildren(headerNode, searchWrap, dropDirectory, summaryLine, tableHost);
         renderFileTable(tableHost);
     }
 
@@ -937,10 +1130,11 @@ export default async function mount(root, context) {
     const dragHoldMs = 120;
     const dragThresholdPx = 4;
 
-    function startEntryDrag(event, entry, row) {
+    function startEntryDrag(event, entry, row, rootId = state.activeRootId, shortcut = false) {
         if (!event.isPrimary || event.button !== 0 || event.pointerType === "touch"
                 || activeDrag || state.draft || row.querySelector("input")) return;
-        const source = { entry, rootId: state.activeRootId, directory: state.path, version: state.requestVersion };
+        const source = { entry, rootId, shortcut, directory: parentPath(entry.path), viewRootId: state.activeRootId,
+            viewDirectory: state.path, version: state.requestVersion };
         const { clientX: x, clientY: y, pointerId } = event;
         const document = row.ownerDocument;
         const view = document.defaultView;
@@ -958,6 +1152,7 @@ export default async function mount(root, context) {
             highlight?.classList.remove("is-drop-target");
             overlay?.remove();
             row.classList.remove("is-dragging");
+            panel.classList.remove("is-file-dragging");
             activeDrag = null;
         }
 
@@ -965,6 +1160,10 @@ export default async function mount(root, context) {
             const hit = document.elementFromPoint(pointer.clientX, pointer.clientY);
             const bubble = hit?.closest(".fs-ui-drag-bubble");
             if (bubble && overlay.contains(bubble)) return { bubble };
+            const rail = hit?.closest("[data-shortcut-side]");
+            if (rail && state.shortcutsLoaded) return { side: rail.dataset.shortcutSide, targetRow: rail };
+            const currentDirectoryDrop = hit?.closest(".fs-ui-drop-directory");
+            if (currentDirectoryDrop) return { currentDirectoryDrop, targetRow: currentDirectoryDrop };
             const targetRow = hit?.closest(".fs-ui-file-row");
             const target = targetRow && browser.contains(targetRow)
                 ? state.entries.find((item) => item.path === targetRow.dataset.path && item.directory)
@@ -980,6 +1179,7 @@ export default async function mount(root, context) {
             }
             ({ overlay, ghost } = renderDragBubbles(entry, pointerX, pointerY, view));
             row.classList.add("is-dragging");
+            panel.classList.add("is-file-dragging");
             positionGhost(pointerX, pointerY);
         }
 
@@ -1001,9 +1201,9 @@ export default async function mount(root, context) {
             pointer.preventDefault();
             if (!overlay) showBubbles(pointer.clientX, pointer.clientY);
             positionGhost(pointer.clientX, pointer.clientY);
-            const { bubble, target, targetRow } = hitTest(pointer);
+            const { bubble, target, targetRow, side, currentDirectoryDrop } = hitTest(pointer);
             highlight?.classList.remove("is-drop-target");
-            highlight = bubble ?? (target && target !== entry ? targetRow : null);
+            highlight = bubble ?? (side || currentDirectoryDrop || (target && target !== entry) ? targetRow : null);
             highlight?.classList.add("is-drop-target");
         }, options);
         view.addEventListener("pointerup", (pointer) => {
@@ -1011,9 +1211,16 @@ export default async function mount(root, context) {
             const drop = moved && overlay && row.isConnected && sourceDirectoryIsVisible(source) ? hitTest(pointer) : null;
             cancel();
             if (drop?.bubble) void applyDragAction(drop.bubble.dataset.action, source, row);
-            else if (drop?.target) {
-                if (drop.target.path === entry.path) notify("不能移入自身", true);
-                else void transferEntry("移动", source, source.rootId, drop.target.path, true);
+            else if (drop?.side) pinShortcut(source, drop.side);
+            else if (drop?.currentDirectoryDrop) {
+                if (source.rootId === source.viewRootId && source.directory === source.viewDirectory) {
+                    notify("原件已在当前目录");
+                } else {
+                    void transferEntry("移动", source, source.viewRootId, source.viewDirectory);
+                }
+            } else if (drop?.target) {
+                if (source.rootId === source.viewRootId && drop.target.path === entry.path) notify("不能移入自身", true);
+                else void transferEntry("移动", source, source.viewRootId, drop.target.path, true);
             }
         }, options);
         view.addEventListener("pointercancel", (pointer) => {
@@ -1066,8 +1273,8 @@ export default async function mount(root, context) {
     }
 
     function sourceDirectoryIsVisible(source) {
-        return browser.isConnected && state.mode === "files" && state.activeRootId === source.rootId
-            && state.path === source.directory && state.requestVersion === source.version;
+        return browser.isConnected && (source.shortcut || state.mode === "files") && state.activeRootId === source.viewRootId
+            && state.path === source.viewDirectory && state.requestVersion === source.version;
     }
 
     async function applyDragAction(action, source, row) {
@@ -1082,8 +1289,15 @@ export default async function mount(root, context) {
                 chooseTransferDirectory("移动", source);
                 break;
             case "trash":
-                selectEntry(source.entry);
-                await trashEntry(source.entry, null, confirmDragTrash);
+                if (source.shortcut) {
+                    const entry = await resolveShortcut(source.entry);
+                    if (entry && sourceDirectoryIsVisible(source)) {
+                        await trashEntry(entry, null, confirmDragTrash, source.entry);
+                    }
+                } else {
+                    selectEntry(source.entry);
+                    await trashEntry(source.entry, null, confirmDragTrash);
+                }
                 break;
         }
     }
@@ -1149,7 +1363,7 @@ export default async function mount(root, context) {
         const dialog = make("dialog", "fs-ui-transfer");
         dialog.setAttribute("aria-label", `选择${operation}目标目录`);
         const heading = make("h3", "", `${operation}“${source.entry.name}”`);
-        let targetRootId = source.rootId;
+        let targetRootId = source.viewRootId || source.rootId;
         const pathLabel = make("p", "fs-ui-muted");
         const folders = make("div", "fs-ui-transfer__folders");
         folders.setAttribute("aria-live", "polite");
@@ -1161,7 +1375,7 @@ export default async function mount(root, context) {
         dialog.append(heading, pathLabel, up, folders, footer);
         panel.append(dialog);
 
-        let directory = source.directory;
+        let directory = source.viewRootId ? source.viewDirectory : source.directory;
         let requestVersion = 0;
         async function listFolders() {
             const version = ++requestVersion;
@@ -1227,14 +1441,17 @@ export default async function mount(root, context) {
             return;
         }
         try {
+            if (source.shortcut && (!await resolveShortcut(source.entry) || !sourceDirectoryIsVisible(source))) return;
             await executeConfirmedMutation(operation === "复制" ? "fs.copy" : "fs.move", {
                 sourceRootId: source.rootId, source: source.entry.path, targetRootId, target
             });
+            if (operation !== "复制") updateMovedShortcuts(source.rootId, source.entry.path, targetRootId, target);
             notify(`${operation}完成`);
             if (!sourceDirectoryIsVisible(source)) return;
             if (openTarget) state.path = directory;
-            state.selectedPath = targetRootId === source.rootId && parentPath(target) === state.path ? target : "";
-            await loadDirectory();
+            state.selectedShortcut = null;
+            state.selectedPath = targetRootId === state.activeRootId && parentPath(target) === state.path ? target : "";
+            if (state.activeRootId && state.mode === "files") await loadDirectory({ preserveSearch: !openTarget });
         } catch (error) {
             fail(error);
         }
@@ -1288,6 +1505,9 @@ export default async function mount(root, context) {
     }
 
     function selectEntry(entry) {
+        state.selectedShortcut = null;
+        layout.querySelectorAll(".fs-ui-shortcut [aria-pressed=true]")
+            .forEach((button) => button.setAttribute("aria-pressed", "false"));
         state.selectedPath = entry.path;
         state.preview = null;
         browser.querySelectorAll(".fs-ui-file-row").forEach((row) => {
@@ -1298,7 +1518,7 @@ export default async function mount(root, context) {
         renderDetail(entry);
     }
 
-    function renderDetail(entry) {
+    function renderDetail(entry, rootId = state.activeRootId, shortcut = null) {
         detail.replaceChildren();
         const headingNode = make("header", "fs-ui-panel-heading");
         headingNode.append(make("h2", "", entry.directory ? "目录详情" : "文件详情"));
@@ -1320,7 +1540,7 @@ export default async function mount(root, context) {
         const actions = make("div", "fs-ui-detail__actions");
         if (!entry.directory) {
             const open = button("用默认应用只读打开", "arrow", "fs-ui-button--primary");
-            open.addEventListener("click", () => openEntry(entry, open));
+            open.addEventListener("click", () => openEntry(entry, open, rootId));
             const preview = button("本地预览", "file", "fs-ui-button--secondary");
             preview.disabled = !isReadableEntry(entry);
             preview.title = isReadableEntry(entry) ? "" : "该文件类型暂不提供文本提取";
@@ -1328,14 +1548,12 @@ export default async function mount(root, context) {
             const summary = button("AI 摘要", "spark", "fs-ui-button--secondary");
             summary.disabled = !isReadableEntry(entry);
             summary.addEventListener("click", () => requestSummary(entry, summary));
-            actions.append(open, preview, summary);
+            actions.append(...(shortcut ? [open] : [open, preview, summary]));
         }
         const rename = button("移动或重命名", "route", "fs-ui-button--secondary");
-        rename.disabled = !activeRoot();
-        rename.addEventListener("click", () => moveEntry(entry, rename));
+        rename.addEventListener("click", () => moveEntry(entry, rename, rootId));
         const remove = button("移入回收站", "trash", "fs-ui-button--danger");
-        remove.disabled = !activeRoot();
-        remove.addEventListener("click", () => trashEntry(entry, remove));
+        remove.addEventListener("click", () => trashEntry(entry, remove, undefined, shortcut));
         actions.append(rename, remove);
 
         const previewHost = make("div", "fs-ui-preview");
@@ -1463,6 +1681,8 @@ export default async function mount(root, context) {
                 throw new TypeError("文件根数量与结果不一致");
             }
             state.roots = roots;
+            renderShortcuts();
+            void checkShortcuts();
             if (!state.roots.some((item) => item.id === state.activeRootId)) {
                 state.activeRootId = "";
             }
@@ -1484,7 +1704,7 @@ export default async function mount(root, context) {
         }
     }
 
-    async function loadDirectory() {
+    async function loadDirectory({ preserveSearch = false } = {}) {
         if (!state.activeRootId) {
             renderRoots();
             renderEmptyDetail("请先选择文件根。");
@@ -1504,7 +1724,7 @@ export default async function mount(root, context) {
             }
             state.entries = entries;
             state.mode = "files";
-            state.search = "";
+            if (!preserveSearch) state.search = "";
             renderRoots();
             renderFileBrowser();
             const selected = currentEntry();
@@ -1539,6 +1759,7 @@ export default async function mount(root, context) {
     }
 
     function openDirectory(path) {
+        state.selectedShortcut = null;
         state.path = path;
         state.selectedPath = "";
         state.preview = null;
@@ -1656,11 +1877,11 @@ export default async function mount(root, context) {
         }
     }
 
-    async function openEntry(entry, trigger) {
+    async function openEntry(entry, trigger, rootId = state.activeRootId) {
         setBusy(trigger, true, "打开中…");
         try {
             const record = await context.executeAction("fs.open", {
-                rootId: state.activeRootId,
+                rootId,
                 path: entry.path,
                 readOnlyCopy: true
             }, true);
@@ -1766,21 +1987,22 @@ export default async function mount(root, context) {
         }
     }
 
-    async function moveEntry(entry, trigger) {
+    async function moveEntry(entry, trigger, rootId = state.activeRootId) {
         const target = window.prompt("请输入根内目标相对路径", entry.path);
         if (!target?.trim() || target.trim() === entry.path) return;
         if (!window.confirm("确认移动或重命名该对象？目标已存在时会被拒绝。")) return;
         setBusy(trigger, true, "移动中…");
         try {
             await executeConfirmedMutation("fs.move", {
-                sourceRootId: state.activeRootId,
+                sourceRootId: rootId,
                 source: entry.path,
-                targetRootId: state.activeRootId,
+                targetRootId: rootId,
                 target: target.trim()
             });
+            updateMovedShortcuts(rootId, entry.path, rootId, target.trim().replaceAll(String.fromCharCode(92), "/"));
             notify("对象已移动");
             state.selectedPath = "";
-            await loadDirectory();
+            if (state.activeRootId) await loadDirectory();
         } catch (error) {
             fail(error);
         } finally {
@@ -1788,21 +2010,27 @@ export default async function mount(root, context) {
         }
     }
 
-    async function trashEntry(entry, trigger, confirm = (item) => window.confirm(`确认把“${item.name}”移入项目回收站？`)) {
-        const rootId = state.activeRootId;
+    async function trashEntry(entry, trigger, confirm = (item) => window.confirm(`确认把“${item.name}”移入项目回收站？`), shortcut = null) {
+        const rootId = shortcut?.rootId ?? state.activeRootId;
         const directory = state.path;
         setBusy(trigger, true, "准备中…");
         try {
             const { token } = await context.fileBrowser.prepareMutation({ rootId, path: entry.path, operation: "trash" });
-            const stillSelected = () => browser.isConnected && state.mode === "files"
-                && state.activeRootId === rootId && state.path === directory && state.selectedPath === entry.path;
+            const stillSelected = () => browser.isConnected && (shortcut
+                ? state.shortcuts.includes(shortcut)
+                : state.mode === "files" && state.activeRootId === rootId
+                    && state.path === directory && state.selectedPath === entry.path);
             if (!stillSelected() || !await confirm(entry) || !stillSelected()) return;
             requireCompleted(await context.fileBrowser.commitMutation(token));
+            void checkShortcuts();
             notify("已移入项目回收站");
             if (!stillSelected()) return;
             state.selectedPath = "";
             state.preview = null;
-            await loadDirectory();
+            state.selectedShortcut = null;
+            if (state.activeRootId && state.mode === "files") await loadDirectory();
+            else if (state.mode === "trash") await loadTrash();
+            else renderEmptyDetail("原件已移入项目回收站。");
         } catch (error) {
             fail(error);
         } finally {
@@ -1816,6 +2044,7 @@ export default async function mount(root, context) {
         try {
             await executeConfirmedMutation("fs.restore", { trashId: entry.id });
             notify("对象已恢复");
+            void checkShortcuts();
             await loadTrash();
         } catch (error) {
             fail(error);
@@ -1848,6 +2077,7 @@ export default async function mount(root, context) {
     });
 
     refreshButton.addEventListener("click", () => {
+        void checkShortcuts();
         if (state.mode === "trash") loadTrash();
         else if (!state.activeRootId) loadVolumes(true);
         else loadDirectory();
@@ -1862,6 +2092,7 @@ export default async function mount(root, context) {
             loadRoots(false),
             loadVolumes(false),
             loadLastLocation(),
+            loadShortcuts(),
             loadAiRiskLevel()
         ]);
         await restoreLastLocation();

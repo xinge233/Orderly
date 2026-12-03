@@ -1,5 +1,6 @@
 package com.orderly.host.api;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.orderly.host.contract.ContractCatalog;
 import com.orderly.host.contract.ModuleUiAsset;
 import com.orderly.host.contract.ModuleEntry;
@@ -30,6 +31,7 @@ import com.orderly.host.plan.PlanService;
 import com.orderly.host.plan.PlanView;
 import com.orderly.host.reminder.ReminderScheduler;
 import com.orderly.host.runtime.FileBrowserLocationService;
+import com.orderly.host.runtime.FileBrowserShortcutsService;
 import com.orderly.host.runtime.LocalVolumeService;
 import com.orderly.host.runtime.ModuleRelationAnalysisService;
 import com.orderly.host.runtime.ModuleSummaryService;
@@ -101,6 +103,7 @@ public class OrderlyController {
     private final ModuleRelationAnalysisService moduleRelations;
     private final LocalVolumeService localVolumes;
     private final FileBrowserLocationService fileBrowserLocation;
+    private final FileBrowserShortcutsService fileBrowserShortcuts;
     private final SystemFeatureService features;
     private final AiActionService aiActions;
     private final AiServiceClient aiServiceClient;
@@ -130,6 +133,7 @@ public class OrderlyController {
             ModuleRelationAnalysisService moduleRelations,
             LocalVolumeService localVolumes,
             FileBrowserLocationService fileBrowserLocation,
+            FileBrowserShortcutsService fileBrowserShortcuts,
             SystemFeatureService features,
             AiActionService aiActions,
             AiServiceClient aiServiceClient,
@@ -158,6 +162,7 @@ public class OrderlyController {
         this.moduleRelations = moduleRelations;
         this.localVolumes = localVolumes;
         this.fileBrowserLocation = fileBrowserLocation;
+        this.fileBrowserShortcuts = fileBrowserShortcuts;
         this.features = features;
         this.aiActions = aiActions;
         this.aiServiceClient = aiServiceClient;
@@ -571,6 +576,26 @@ public class OrderlyController {
                 request.volumeId(),
                 request.path()
         ));
+    }
+
+    @GetMapping("/file-browser-shortcuts")
+    public FileBrowserShortcutsService.Shortcuts fileBrowserShortcuts() {
+        return fileBrowserShortcuts.current();
+    }
+
+    @PutMapping("/file-browser-shortcuts")
+    public FileBrowserShortcutsService.Shortcuts saveFileBrowserShortcuts(
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action,
+            @RequestBody(required = false) JsonNode request
+    ) {
+        if (!"save-file-browser-shortcuts".equals(action)) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_FILE_BROWSER_SHORTCUTS",
+                    "保存文件浏览器快捷项必须声明有效动作"
+            );
+        }
+        return fileBrowserShortcuts.save(request);
     }
 
     /** 清空上次浏览位置，用户撤销磁盘授权时同步调用。 */

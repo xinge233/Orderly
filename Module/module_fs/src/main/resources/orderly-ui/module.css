@@ -905,7 +905,7 @@
         grid-template-columns: minmax(170px, 210px) minmax(0, 1fr);
     }
 
-    .fs-ui-detail {
+    .fs-ui-side--right {
         grid-column: 1 / -1;
         min-height: 0;
     }
@@ -935,8 +935,7 @@
         grid-template-columns: minmax(0, 1fr);
     }
 
-    .fs-ui-roots,
-    .fs-ui-detail {
+    .fs-ui-side--right {
         grid-column: auto;
     }
 
@@ -1096,4 +1095,90 @@
     justify-content: flex-end;
     flex-wrap: wrap;
     gap: var(--space-2);
+}
+
+.fs-ui-side {
+    display: flex;
+    align-self: stretch;
+    flex-direction: column;
+    gap: var(--space-3);
+    min-width: 0;
+}
+
+.fs-ui.is-file-dragging .fs-ui-side > .fs-ui-roots,
+.fs-ui.is-file-dragging .fs-ui-side > .fs-ui-detail {
+    max-height: 52vh;
+    overflow: auto;
+}
+
+.fs-ui-shortcuts {
+    display: grid;
+    align-content: start;
+    flex: 1;
+    min-height: 92px;
+    gap: var(--space-2);
+    padding: var(--space-3);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-xs);
+    background: var(--color-surface);
+}
+
+.fs-ui-shortcuts.is-empty {
+    visibility: hidden;
+}
+
+.fs-ui.is-file-dragging .fs-ui-shortcuts {
+    visibility: visible;
+    border-style: dashed;
+}
+
+.fs-ui.is-file-dragging .fs-ui-shortcuts.is-empty::after {
+    content: "松手固定快捷项";
+    color: var(--color-text-soft);
+    font-size: var(--font-size-caption);
+}
+
+.fs-ui-shortcuts.is-drop-target,
+.fs-ui-drop-directory.is-drop-target {
+    border-color: var(--color-accent);
+    background: var(--color-accent-soft);
+}
+
+.fs-ui-shortcut {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 36px;
+    align-items: center;
+    gap: var(--space-1);
+}
+
+.fs-ui-shortcut .fs-ui-file-name {
+    justify-content: flex-start;
+    overflow: hidden;
+}
+
+.fs-ui-shortcut [aria-pressed="true"] {
+    background: var(--color-accent-soft);
+}
+
+.fs-ui-shortcut small {
+    grid-column: 1 / -1;
+}
+
+.fs-ui-drop-directory {
+    display: none;
+    min-height: 38px;
+    padding: var(--space-2);
+    place-items: center;
+    border: 1px dashed var(--color-line-strong);
+    border-radius: var(--radius-xs);
+    color: var(--color-text);
+    text-align: center;
+}
+
+.fs-ui.is-file-dragging .fs-ui-search {
+    display: none;
+}
+
+.fs-ui.is-file-dragging .fs-ui-drop-directory {
+    display: grid;
 }
