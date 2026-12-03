@@ -933,6 +933,9 @@ export default async function mount(root, context) {
         host.append(table);
     }
 
+    const dragHoldMs = 120;
+    const dragThresholdPx = 4;
+
     function startEntryDrag(event, entry, row) {
         if (!event.isPrimary || event.button !== 0 || event.pointerType === "touch"
                 || activeDrag || state.draft || row.querySelector("input")) return;
@@ -945,8 +948,10 @@ export default async function mount(root, context) {
         let overlay;
         let ghost;
         let highlight;
+        let moved = false;
 
         function cancel() {
+            view.clearTimeout(holdTimer);
             if (overlay) suppressDragClickUntil = performance.now() + 250;
             events.abort();
             highlight?.classList.remove("is-drop-target");
@@ -966,21 +971,35 @@ export default async function mount(root, context) {
             return { target, targetRow };
         }
 
+        function showBubbles(pointerX, pointerY) {
+            view.clearTimeout(holdTimer);
+            if (!row.isConnected || !sourceDirectoryIsVisible(source)) {
+                cancel();
+                return;
+            }
+            ({ overlay, ghost } = renderDragBubbles(entry, pointerX, pointerY, view));
+            row.classList.add("is-dragging");
+            positionGhost(pointerX, pointerY);
+        }
+
+        function positionGhost(pointerX, pointerY) {
+            ghost.style.left = `${pointerX + 14}px`;
+            ghost.style.top = `${pointerY + 14}px`;
+        }
+
         activeDrag = { cancel };
+        const holdTimer = view.setTimeout(() => showBubbles(x, y), dragHoldMs);
         view.addEventListener("pointermove", (pointer) => {
             if (pointer.pointerId !== pointerId) return;
             if (!row.isConnected || !sourceDirectoryIsVisible(source)) {
                 cancel();
                 return;
             }
-            if (!overlay && Math.hypot(pointer.clientX - x, pointer.clientY - y) < 8) return;
+            moved ||= Math.hypot(pointer.clientX - x, pointer.clientY - y) >= dragThresholdPx;
+            if (!moved) return;
             pointer.preventDefault();
-            if (!overlay) {
-                ({ overlay, ghost } = renderDragBubbles(entry, x, y, view));
-                row.classList.add("is-dragging");
-            }
-            ghost.style.left = `${pointer.clientX + 14}px`;
-            ghost.style.top = `${pointer.clientY + 14}px`;
+            if (!overlay) showBubbles(pointer.clientX, pointer.clientY);
+            positionGhost(pointer.clientX, pointer.clientY);
             const { bubble, target, targetRow } = hitTest(pointer);
             ghost.textContent = target && target !== entry ? `移入“${target.name}”` : entry.name;
             highlight?.classList.remove("is-drop-target");
@@ -989,7 +1008,7 @@ export default async function mount(root, context) {
         }, options);
         view.addEventListener("pointerup", (pointer) => {
             if (pointer.pointerId !== pointerId) return;
-            const drop = overlay && row.isConnected && sourceDirectoryIsVisible(source) ? hitTest(pointer) : null;
+            const drop = moved && overlay && row.isConnected && sourceDirectoryIsVisible(source) ? hitTest(pointer) : null;
             cancel();
             if (drop?.bubble) void applyDragAction(drop.bubble.dataset.action, source, row);
             else if (drop?.target) {
@@ -1014,8 +1033,10 @@ export default async function mount(root, context) {
         const left = Math.max(0, bounds.left);
         const right = Math.min(view.innerWidth, bounds.right);
         const radius = Math.max(0, Math.min(96, (right - left - 80) / 2, (view.innerHeight - 80) / 2));
-        ring.style.left = `${Math.min(Math.max(x, left + radius + 40), right - radius - 40)}px`;
-        ring.style.top = `${Math.min(Math.max(y, radius + 40), view.innerHeight - radius - 40)}px`;
+        const centerX = Math.min(Math.max(x, left + radius + 40), right - radius - 40);
+        const centerY = Math.min(Math.max(y, radius + 40), view.innerHeight - radius - 40);
+        ring.style.left = `${centerX}px`;
+        ring.style.top = `${centerY}px`;
         const actions = [
             ["rename", "重命名", "route"],
             ["trash", "删除", "trash"],
@@ -1027,8 +1048,12 @@ export default async function mount(root, context) {
             const bubble = make("div", "fs-ui-drag-bubble");
             bubble.dataset.action = action;
             const angle = -Math.PI / 2 + index * 2 * Math.PI / actions.length;
-            bubble.style.left = `${Math.cos(angle) * radius}px`;
-            bubble.style.top = `${Math.sin(angle) * radius}px`;
+            const offsetX = Math.cos(angle) * radius;
+            const offsetY = Math.sin(angle) * radius;
+            bubble.style.left = `${offsetX}px`;
+            bubble.style.top = `${offsetY}px`;
+            bubble.style.setProperty("--fs-drag-start-x", `${x - centerX - offsetX}px`);
+            bubble.style.setProperty("--fs-drag-start-y", `${y - centerY - offsetY}px`);
             bubble.append(iconNode(icon), make("span", "", label));
             ring.append(bubble);
         });

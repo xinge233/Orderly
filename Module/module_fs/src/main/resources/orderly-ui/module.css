@@ -993,6 +993,22 @@
     pointer-events: auto;
 }
 
+.fs-ui-drag-bubble {
+    animation: fs-ui-drag-bubble-in var(--duration-normal) var(--ease-spring) both;
+}
+
+@keyframes fs-ui-drag-bubble-in {
+    from {
+        opacity: 0;
+        transform: translate(-50%, -50%) translate(var(--fs-drag-start-x), var(--fs-drag-start-y)) scale(0.35);
+    }
+
+    to {
+        opacity: 1;
+        transform: translate(-50%, -50%) scale(1);
+    }
+}
+
 .fs-ui-drag-bubble[data-action="trash"] {
     border-color: var(--color-danger);
     background: var(--color-danger-soft);
