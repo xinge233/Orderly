@@ -85,8 +85,13 @@ final class FileContentExtractor {
     }
 
     private static String extractDocx(Path file) throws IOException {
-        try (InputStream input = Files.newInputStream(file);
-             XWPFDocument document = new XWPFDocument(input)) {
+        try (InputStream input = Files.newInputStream(file)) {
+            return extractDocx(input);
+        }
+    }
+
+    static String extractDocx(InputStream input) throws IOException {
+        try (XWPFDocument document = new XWPFDocument(input)) {
             List<String> blocks = new ArrayList<>();
             document.getParagraphs().forEach(paragraph -> blocks.add(paragraph.getText()));
             for (XWPFTable table : document.getTables()) {

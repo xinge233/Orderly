@@ -131,6 +131,81 @@ class AiEndpointIntegrationTest {
     }
 
     @Test
+    void chatAttachmentPreviewIsLocalAndOnlyValidatedTextCanReachChat() throws Exception {
+        final String route = "/api/ai/chat/attachment-preview";
+        final String header = "X-Orderly-Chat-File";
+        try {
+            mockMvc.perform(put("/api/system/features/ai-chat")
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":true}"))
+                    .andExpect(status().isOk());
+            mockMvc.perform(post(route).header(header, "notes.txt")
+                            .contentType(MediaType.APPLICATION_OCTET_STREAM).content("甲".repeat(8001)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.name").value("notes.txt"))
+                    .andExpect(jsonPath("$.truncated").value(true))
+                    .andExpect(jsonPath("$.text").value("甲".repeat(8000)));
+            mockMvc.perform(post(route).header(header, "C%3A%5Cnotes.txt")
+                            .contentType(MediaType.APPLICATION_OCTET_STREAM).content("private"))
+                    .andExpect(status().isBadRequest());
+            mockMvc.perform(post(route).header(header, "notes.txt")
+                            .contentType(MediaType.APPLICATION_OCTET_STREAM).content(new byte[]{(byte) 0xFF}))
+                    .andExpect(status().isBadRequest());
+            mockMvc.perform(post(route).header(header, "notes.txt").header("Origin", "https://other.example")
+                            .contentType(MediaType.APPLICATION_OCTET_STREAM).content("data"))
+                    .andExpect(status().isForbidden());
+            try (var pdf = new org.apache.pdfbox.pdmodel.PDDocument();
+                 var output = new java.io.ByteArrayOutputStream()) {
+                var page = new org.apache.pdfbox.pdmodel.PDPage();
+                pdf.addPage(page);
+                try (var writer = new org.apache.pdfbox.pdmodel.PDPageContentStream(pdf, page)) {
+                    writer.beginText();
+                    writer.setFont(new org.apache.pdfbox.pdmodel.font.PDType1Font(
+                            org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName.HELVETICA), 12);
+                    writer.newLineAtOffset(40, 700);
+                    writer.showText("Local PDF");
+                    writer.endText();
+                }
+                pdf.save(output);
+                mockMvc.perform(post(route).header(header, "sample.pdf")
+                                .contentType(MediaType.APPLICATION_OCTET_STREAM).content(output.toByteArray()))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.text").value("Local PDF"));
+            }
+            try (var doc = new org.apache.poi.xwpf.usermodel.XWPFDocument();
+                 var output = new java.io.ByteArrayOutputStream()) {
+                doc.createParagraph().createRun().setText("本机 DOCX");
+                doc.write(output);
+                mockMvc.perform(post(route).header(header, "sample.docx")
+                                .contentType(MediaType.APPLICATION_OCTET_STREAM).content(output.toByteArray()))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.text").value("本机 DOCX"));
+            }
+            String payload = """
+                    {"message":"总结","clientRequestId":"attach-test","attachmentContext":
+                      {"settingsVersion":42,"files":[{"name":"notes.txt","text":"摘录","truncated":true}]}}
+                    """;
+            mockMvc.perform(post("/api/ai/chat").contentType(MediaType.APPLICATION_JSON)
+                            .content(payload.replace("notes.txt", "notes.exe")))
+                    .andExpect(status().isBadRequest());
+            verify(aiService, never()).chat(any());
+
+            when(aiService.chat(any())).thenReturn(new AiContracts.ChatResponse("attach-chat", "识别结果", null));
+            mockMvc.perform(post("/api/ai/chat").contentType(MediaType.APPLICATION_JSON).content(payload))
+                    .andExpect(status().isOk());
+            var request = org.mockito.ArgumentCaptor.forClass(AiContracts.ChatRequest.class);
+            verify(aiService).chat(request.capture());
+            assertThat(request.getValue().message()).isEqualTo("总结");
+            assertThat(request.getValue().attachmentContext().settingsVersion()).isEqualTo(42);
+            assertThat(request.getValue().attachmentContext().files()).containsExactly(
+                    new AiContracts.ChatAttachment("notes.txt", "摘录", true));
+        } finally {
+            mockMvc.perform(put("/api/system/features/ai-chat")
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":false}"))
+                    .andExpect(status().isOk());
+        }
+    }
+
+    @Test
     void naturalLanguageQuestionDoesNotExecuteAnything() throws Exception {
         when(aiService.createTurn(any(), any())).thenReturn(new AiContracts.ServiceDecision(
                 "QUESTION",

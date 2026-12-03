@@ -121,10 +121,25 @@ public final class AiContracts {
 
     public record ChatRequest(String message, String conversationId, String clientRequestId,
                               @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> temporaryPreferences,
-                              @JsonInclude(JsonInclude.Include.NON_NULL) ProductContext productContext) {
+                              @JsonInclude(JsonInclude.Include.NON_NULL) ProductContext productContext,
+                              @JsonInclude(JsonInclude.Include.NON_NULL) ChatAttachmentContext attachmentContext) {
         public ChatRequest(String message, String conversationId, String clientRequestId) {
             this(message, conversationId, clientRequestId, Map.of(), null);
         }
+
+        public ChatRequest(String message, String conversationId, String clientRequestId,
+                           Map<String, String> temporaryPreferences, ProductContext productContext) {
+            this(message, conversationId, clientRequestId, temporaryPreferences, productContext, null);
+        }
+    }
+
+    public record ChatAttachment(String name, String text, boolean truncated) {
+        @Override public String toString() { return "ChatAttachment[redacted]"; }
+    }
+
+    public record ChatAttachmentContext(long settingsVersion, List<ChatAttachment> files) {
+        public ChatAttachmentContext { files = copy(files); }
+        @Override public String toString() { return "ChatAttachmentContext[redacted]"; }
     }
 
     public enum ProductInterfaceStatus { AVAILABLE, MODULE_DISABLED, AI_DISABLED, RISK_LIMIT }
