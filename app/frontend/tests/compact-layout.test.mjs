@@ -227,7 +227,7 @@ test("view navigation focuses bounded headings without framing the main canvas",
     );
     const historyRail = app.slice(
         app.indexOf("function bindHistoryViewRail"),
-        app.indexOf("function syncHistoryViewRail")
+        app.indexOf("function updateHistoryView")
     );
 
     assert.match(navigate, /async function navigate\(view, \{ focusView = false \} = \{\}\)/);
@@ -240,7 +240,8 @@ test("view navigation focuses bounded headings without framing the main canvas",
     assert.match(focusHeading, /heading\.setAttribute\("tabindex", "-1"\)/);
     assert.match(focusHeading, /\(heading \?\? main\)\.focus\(\{ preventScroll: true \}\)/);
     assert.match(renderNavigation, /navigate\(item\.id, \{ focusView: event\.detail === 0 \}\)/);
-    assert.match(historyRail, /if \(event\.detail === 0\) \{\s*focusViewHeading\(\);/);
+    assert.match(historyRail, /updateHistoryView\(\);/);
+    assert.doesNotMatch(historyRail, /focusViewHeading\(|renderHistory\(/);
     assert.match(
         appCss,
         /\.main-content:focus-visible\s*\{\s*outline:\s*none;\s*box-shadow:\s*inset 0 3px 0 var\(--color-focus\);\s*\}/

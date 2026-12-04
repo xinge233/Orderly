@@ -268,6 +268,46 @@ test("running history rows stay static instead of reusing feedback pulse motion"
     assert.match(historyTimeline, /historyStatusText\(status\)/);
 });
 
+test("live events only redraw history content when the timeline is selected", async () => {
+    const app = await read("../src/app.js");
+    const source = between(app, "function connectEventStream()", "function scheduleHistoryRefresh()");
+    const redraw = [];
+    const state = {
+        activeView: "history",
+        historyView: "summary",
+        historyLoadedAt: "2026-12-02T00:00:00Z",
+        historyHasNewEvents: false,
+        events: []
+    };
+    const connect = new Function("state", "redraw", `
+        let eventStream;
+        let eventRenderQueued = false;
+        const api = { streamEvents: (handlers) => { eventStream = handlers; return handlers; } };
+        const aiDialog = null;
+        const normalizeEvent = (event) => event;
+        const mergeEvents = (current, incoming) => [...current, ...incoming];
+        const emitFrameworkEvent = () => {};
+        const window = { requestAnimationFrame: (callback) => callback() };
+        const applyEventStatuses = () => {};
+        const renderTimeline = () => {};
+        const renderHistoryContent = () => redraw.push(state.historyView);
+        const renderHistorySyncStatus = () => {};
+        ${source}
+        connectEventStream();
+        return eventStream.onEvent;
+    `);
+    const onEvent = connect(state, redraw);
+    onEvent({ status: "RUNNING" });
+    assert.deepEqual(redraw, []);
+    assert.equal(state.historyHasNewEvents, false);
+
+    state.historyView = "timeline";
+    onEvent({ status: "RUNNING" });
+    assert.deepEqual(redraw, ["timeline"]);
+    assert.equal(state.historyHasNewEvents, true);
+    assert.equal(state.events.length, 2);
+});
+
 test("motion preview iframes do not hold host event-stream connections", async () => {
     const app = await read("../src/app.js");
     const bootstrap = between(app, "async function bootstrap", "async function loadModuleUis");
