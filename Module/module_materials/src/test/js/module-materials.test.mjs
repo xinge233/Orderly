@@ -251,3 +251,13 @@ test("module_materials exposes guarded import, open, batch trash and cleanup pat
     assert.match(source, /context\.executeAction\(\s*"materials\.import"/);
     assert.doesNotMatch(source, /openAiWithText/);
 });
+
+test("materials list recognizes double-clicks without rebuilding the selected row", async () => {
+    const source = await readFile(moduleUrl, "utf8");
+    const row = source.slice(source.indexOf("function materialRow("), source.indexOf("async function openMaterial("));
+    const click = row.slice(row.indexOf('row.addEventListener("click"'), row.indexOf('row.addEventListener("dblclick"'));
+    assert.match(click, /renderDetail\(item\)/);
+    assert.doesNotMatch(click, /renderView\(|replaceChildren\(/);
+    assert.match(row, /dblclick[\s\S]*?state\.view !== "active" \|\| state\.selectionMode[\s\S]*?closest\("\.materials-ui-row-actions"\)[\s\S]*?void openMaterial\(item\)/);
+    assert.match(row, /event\.detail <= 1\) void openMaterial\(item\)/);
+});
