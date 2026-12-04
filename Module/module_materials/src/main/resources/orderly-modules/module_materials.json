@@ -182,11 +182,14 @@
     {
       "id": "materials.relation.update",
       "title": "修改资料关系",
-      "description": "修改已有有效资料关系的类型或说明，不改变关系端点。",
+      "description": "修改已有有效资料关系的端点、显示标签、类型或说明。",
       "risk": "WRITE",
       "confirmationRequired": true,
       "parameters": [
         { "name": "id", "type": "string", "required": true, "description": "关系 ID" },
+        { "name": "sourceId", "type": "string", "required": false, "description": "新的起点资料 ID" },
+        { "name": "targetId", "type": "string", "required": false, "description": "新的终点资料 ID" },
+        { "name": "label", "type": "string", "required": false, "description": "新的显示标签，留空恢复关系类型的默认标签" },
         { "name": "relationType", "type": "string", "required": false, "description": "新的关系类型" },
         { "name": "note", "type": "string", "required": false, "description": "新的关系说明，可留空" }
       ],

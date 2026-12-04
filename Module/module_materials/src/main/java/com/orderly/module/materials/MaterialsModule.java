@@ -51,6 +51,7 @@ public final class MaterialsModule implements OrderlyModule {
     private static final int MAX_TAGS = 12;
     private static final int MAX_TAG_LENGTH = 40;
     private static final int MAX_RELATION_NOTE = 400;
+    private static final int MAX_RELATION_LABEL = 80;
     private static final Set<String> UNDIRECTED_RELATION_TYPES = Set.of(
             "related",
             "same_topic"
@@ -148,7 +149,7 @@ public final class MaterialsModule implements OrderlyModule {
 
     /**
      * 根据正向动作执行幂等逆操作。导入回滚会回收已创建目录；删除回滚会恢复回收站对象；
-     * 恢复回滚会再次把对象移入回收站。其余写入动作按执行前集合快照整体恢复。
+     * 恢复回滚会再次把对象移入回收站。资料关系回滚只恢复对应记录。
      */
     @Override
     public synchronized ModuleResult rollback(
@@ -178,6 +179,9 @@ public final class MaterialsModule implements OrderlyModule {
                     executionOutput,
                     runtime
             );
+            case "materials.relation.create", "materials.relation.update",
+                    "materials.relation.archive", "materials.relation.restore" ->
+                    rollbackRelation(invocation, snapshot, executionOutput, runtime);
             default -> {
                 runtime.writeItems(ITEMS, castItems(snapshot.get("items")));
                 runtime.writeItems(RELATIONS, castItems(snapshot.get("relations")));
@@ -517,7 +521,7 @@ public final class MaterialsModule implements OrderlyModule {
         return new ModuleResult("已新增资料关系", Map.of("item", immutable));
     }
 
-    /** 修改关系类型或说明；端点不得通过更新动作隐式替换。 */
+    /** 在同一次可回滚写入中更新有效关系。 */
     private ModuleResult updateRelation(ModuleInvocation invocation, ModuleRuntime runtime) {
         String id = safeId(required(invocation, "id"));
         List<Map<String, Object>> relations = new ArrayList<>(runtime.readItems(RELATIONS));
@@ -529,19 +533,42 @@ public final class MaterialsModule implements OrderlyModule {
         if (!"ACTIVE".equals(text(before.get("status")))) {
             throw new IllegalArgumentException("只能修改有效资料关系");
         }
-        if (!invocation.arguments().containsKey("relationType")
-                && !invocation.arguments().containsKey("note")) {
+        Map<String, Object> arguments = invocation.arguments();
+        if (List.of("relationType", "note", "sourceId", "targetId", "label")
+                .stream().noneMatch(arguments::containsKey)) {
             throw new IllegalArgumentException("至少提供一个需要修改的关系字段");
         }
         Map<String, Object> after = new LinkedHashMap<>(before);
-        String sourceId = text(after.get("sourceItemId"));
-        String targetId = text(after.get("targetItemId"));
-        if (invocation.arguments().containsKey("relationType")) {
-            String type = relationType(required(invocation, "relationType"));
+        boolean endpointsChanged = arguments.containsKey("sourceId") || arguments.containsKey("targetId");
+        String sourceId = arguments.containsKey("sourceId")
+                ? safeId(required(invocation, "sourceId")) : text(before.get("sourceItemId"));
+        String targetId = arguments.containsKey("targetId")
+                ? safeId(required(invocation, "targetId")) : text(before.get("targetItemId"));
+        String type = arguments.containsKey("relationType")
+                ? relationType(required(invocation, "relationType")) : text(before.get("relationType"));
+        if (endpointsChanged) {
+            if (sourceId.equals(targetId)) {
+                throw new IllegalArgumentException("资料不能与自身建立关系");
+            }
+            List<Map<String, Object>> items = runtime.readItems(ITEMS);
+            requireActiveItem(items, sourceId);
+            requireActiveItem(items, targetId);
+            after.put("sourceItemId", sourceId);
+            after.put("targetItemId", targetId);
+        }
+        if (endpointsChanged || arguments.containsKey("relationType")) {
             requireUniqueRelation(relations, index, sourceId, targetId, type);
+        }
+        if (arguments.containsKey("relationType")) {
             after.put("relationType", type);
             after.put("directed", DIRECTED_RELATION_TYPES.contains(type));
-            after.put("label", relationLabel(type));
+            if (relationLabel(text(before.get("relationType"))).equals(text(before.get("label")))) {
+                after.put("label", relationLabel(type));
+            }
+        }
+        if (arguments.containsKey("label")) {
+            String label = bounded(optional(invocation, "label"), "关系显示标签", MAX_RELATION_LABEL);
+            after.put("label", label.isEmpty() ? relationLabel(type) : label);
         }
         if (invocation.arguments().containsKey("note")) {
             after.put(
@@ -607,6 +634,51 @@ public final class MaterialsModule implements OrderlyModule {
         relations.set(index, immutableAfter);
         runtime.writeItems(RELATIONS, relations);
         return new ModuleResult("已恢复资料关系", Map.of("item", immutableAfter));
+    }
+
+    private ModuleResult rollbackRelation(
+            ModuleInvocation invocation,
+            Map<String, Object> snapshot,
+            Map<String, Object> output,
+            ModuleRuntime runtime
+    ) {
+        boolean created = invocation.actionId().equals("materials.relation.create");
+        Map<String, Object> after = nestedMap(output,
+                invocation.actionId().equals("materials.relation.update") ? "after" : "item");
+        if (after.isEmpty()) {
+            return ModuleResult.completed("资料关系没有已执行的变更");
+        }
+        String id = safeId(text(after.get("id")));
+        Map<String, Object> before = Map.of();
+        if (!created) {
+            before = nestedMap(output, "before");
+            if (before.isEmpty()) {
+                var previous = castItems(snapshot.get("relations"));
+                int previousIndex = findById(previous, id);
+                if (previousIndex < 0) throw new IllegalStateException("缺少资料关系回滚快照");
+                before = previous.get(previousIndex);
+            }
+        }
+        List<Map<String, Object>> relations = new ArrayList<>(runtime.readItems(RELATIONS));
+        int index = findById(relations, id);
+        Map<String, Object> current = index < 0 ? Map.of() : relations.get(index);
+        if (current.equals(before)) {
+            return ModuleResult.completed("资料关系已恢复到执行前状态");
+        }
+        if (!current.equals(after)) {
+            throw new IllegalStateException("资料关系已被后续操作修改，无法覆盖");
+        }
+        if (created) {
+            relations.remove(index);
+        } else {
+            if ("ACTIVE".equals(text(before.get("status")))) {
+                requireUniqueRelation(relations, index, text(before.get("sourceItemId")),
+                        text(before.get("targetItemId")), text(before.get("relationType")));
+            }
+            relations.set(index, before);
+        }
+        runtime.writeItems(RELATIONS, relations);
+        return ModuleResult.completed("已撤销资料关系变更");
     }
 
     /** 导入回滚只回收本动作新建目录，并恢复执行前元数据。 */

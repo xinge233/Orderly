@@ -1484,16 +1484,52 @@ textarea.materials-ui-field-control {
 }
 
 @keyframes materials-ui-graph-detail-open {
-    0% {
-        clip-path: inset(0 100% 90% 0);
+    from {
+        clip-path: inset(0 100% 0 0);
         transform: translateX(-8px);
     }
-    40% {
-        clip-path: inset(0 0 90% 0);
-        transform: translateX(0);
-    }
-    100% {
+    to {
         clip-path: inset(0);
         transform: translateX(0);
     }
+}
+
+.materials-ui-graph-node-icon-box {
+    cursor: grab;
+}
+
+.materials-ui-graph-file-icon {
+    pointer-events: none;
+}
+
+.materials-ui-graph-port {
+    fill: var(--color-surface);
+    stroke: var(--materials-ui-accent);
+    stroke-width: 2;
+    cursor: crosshair;
+}
+
+.materials-ui-graph-port:hover,
+.materials-ui-graph-port[aria-pressed="true"] {
+    fill: var(--materials-ui-accent);
+}
+
+.materials-ui-graph-edge-hit {
+    fill: none;
+    stroke: transparent;
+    stroke-width: 14;
+    vector-effect: non-scaling-stroke;
+    pointer-events: stroke;
+    cursor: grab;
+}
+
+.materials-ui-graph-edge-label.is-editable {
+    pointer-events: auto;
+    cursor: text;
+    user-select: none;
+}
+
+.materials-ui-graph-edge[data-dragging="true"],
+.materials-ui-graph-edge-label[data-dragging="true"] {
+    opacity: 0.2;
 }

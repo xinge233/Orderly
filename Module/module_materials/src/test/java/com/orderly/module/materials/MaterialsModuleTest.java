@@ -254,20 +254,46 @@ class MaterialsModuleTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("已经存在");
 
+        String newTargetId = importTextMaterial("新目标", "替换关系端点");
+        assertThatThrownBy(() -> module.execute(invocation("materials.relation.update", Map.of(
+                "id", relationId,
+                "targetId", sourceId
+        )), runtime)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("自身");
+        assertThatThrownBy(() -> module.execute(invocation("materials.relation.update", Map.of(
+                "id", relationId,
+                "targetId", "missing-material"
+        )), runtime)).isInstanceOf(IllegalArgumentException.class);
+
         ModuleInvocation update = invocation("materials.relation.update", Map.of(
                 "id", relationId,
                 "relationType", "supports",
+                "targetId", newTargetId,
+                "label", "引用背景",
                 "note", "源资料支撑目标资料"
         ));
         Map<String, Object> updateSnapshot = module.prepareSnapshot(update, runtime);
         ModuleResult updated = module.execute(update, runtime);
         assertThat(nested(updated.output(), "after"))
+                .containsEntry("targetItemId", newTargetId)
+                .containsEntry("label", "引用背景")
                 .containsEntry("relationType", "supports")
                 .containsEntry("directed", true);
+        ModuleInvocation independent = invocation("materials.relation.create", Map.of(
+                "sourceId", sourceId, "targetId", newTargetId, "relationType", "related"
+        ));
+        ModuleResult independentCreated = module.execute(independent, runtime);
+        assertThatThrownBy(() -> module.execute(invocation("materials.relation.update", Map.of(
+                "id", relationId, "relationType", "related"
+        )), runtime)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("已经存在");
+        module.rollback(update, updateSnapshot, updated.output(), runtime);
         module.rollback(update, updateSnapshot, updated.output(), runtime);
         assertThat(runtime.readItems(MaterialsModule.RELATIONS))
+                .contains(nested(independentCreated.output(), "item"))
+                .filteredOn(item -> relationId.equals(item.get("id")))
                 .singleElement()
                 .satisfies(item -> assertThat(item)
+                        .containsEntry("targetItemId", targetId)
+                        .containsEntry("label", "同一主题")
                         .containsEntry("relationType", "same_topic")
                         .containsEntry("directed", false));
 
@@ -278,7 +304,7 @@ class MaterialsModuleTest {
         ModuleResult archived = module.execute(archive, runtime);
         assertThat(nested(archived.output(), "item")).containsEntry("status", "ARCHIVED");
         assertThat(module.query("materials.relations", Map.of(), runtime))
-                .containsEntry("count", 0);
+                .containsEntry("count", 1);
 
         ModuleResult restored = module.execute(
                 invocation("materials.relation.restore", Map.of("id", relationId)),
@@ -286,8 +312,12 @@ class MaterialsModuleTest {
         );
         assertThat(nested(restored.output(), "item")).containsEntry("status", "ACTIVE");
 
-        module.rollback(create, createSnapshot, created.output(), runtime);
-        assertThat(runtime.readItems(MaterialsModule.RELATIONS)).isEmpty();
+        module.rollback(independent, Map.of(), independentCreated.output(), runtime);
+        // A later archive/restore changed the same record and must not be overwritten.
+        assertThatThrownBy(() -> module.rollback(create, createSnapshot, created.output(), runtime))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("后续操作");
+        assertThat(runtime.readItems(MaterialsModule.RELATIONS))
+                .containsExactly(nested(restored.output(), "item"));
     }
 
     @Test
