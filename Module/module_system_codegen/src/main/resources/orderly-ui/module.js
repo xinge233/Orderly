@@ -34,6 +34,15 @@ export function moduleTokenRate(task) {
     return finished ? "Token 速率 · 服务未提供" : "Token 速率 · 等待用量";
 }
 
+export function modelApiKeyInputError(value) {
+    const key = text(value);
+    if (!key) return "请输入 API Key。";
+    if (/^(?:[a-z][a-z0-9+.-]*:\/\/|\/\/)/i.test(key)) {
+        return "API Key 不是网址。请填写模型平台提供的密钥；服务地址应填在 Base URL 栏。";
+    }
+    return "";
+}
+
 export function moduleGenerationPhase(task, session, manual = null, now = Date.now()) {
     if (manual) return manual;
     if (!task) return session ? "build" : "plan";
@@ -747,11 +756,17 @@ export default async function mount(root, context) {
 
     async function connectModuleModel(input) {
         const apiKey = input.value.trim();
-        if (!apiKey || state.busy) return;
+        if (state.busy) return;
+        const validation = modelApiKeyInputError(apiKey);
+        if (validation) {
+            notify(validation, { error: true });
+            input.focus();
+            return;
+        }
         const source = state.modelSource;
         input.value = "";
         state.busy = true;
-        state.status = "正在接入模型…";
+        state.status = "正在保存 API Key…";
         render();
         try {
             const path = modelSettingsPath(source);
@@ -760,9 +775,11 @@ export default async function mount(root, context) {
                 method: "PUT", action: "configure-codegen-model", body: { mode: "DEEPSEEK", apiKey }
             });
             applyModelSettings(source, settings);
-            if (!settings?.configured) throw new Error("模型服务未返回已接入状态。");
+            if (!settings?.configured) throw new Error("模型服务未确认保存 API Key。");
             if (source === "global") void context.refreshAiSettings?.();
-            notify("模型已接入。");
+            notify(existing?.configured
+                ? "已沿用现有配置，未更改密钥，也未测试连接。"
+                : "API Key 已保存，未验证连接。");
         } catch (error) {
             notify(error.message, { error: true });
         } finally {
@@ -816,8 +833,9 @@ export default async function mount(root, context) {
         form.addEventListener("submit", async (event) => {
             event.preventDefault();
             const apiKey = input.value.trim();
-            if (!apiKey) {
-                error.textContent = "请输入 API Key。";
+            const validation = modelApiKeyInputError(apiKey);
+            if (validation) {
+                error.textContent = validation;
                 error.hidden = false;
                 input.focus();
                 return;
@@ -1266,9 +1284,14 @@ export default async function mount(root, context) {
 
     async function saveMotionApiKey(apiKey) {
         const value = text(apiKey);
-        if (!value || state.busy) return;
+        if (state.busy) return;
+        const validation = modelApiKeyInputError(value);
+        if (validation) {
+            notify(validation, { error: true });
+            return;
+        }
         state.busy = true;
-        state.status = "正在验证 API 连接…";
+        state.status = "正在保存 API Key…";
         render();
         try {
             const settings = await request("/api/ai/settings", {
@@ -1277,10 +1300,10 @@ export default async function mount(root, context) {
             });
             applyModelSettings("global", settings);
             if (!state.globalModelConfigured) {
-                throw new Error("模型服务未返回已连接状态");
+                throw new Error("模型服务未确认保存 API Key。");
             }
             void context.refreshAiSettings?.();
-            notify("AI 连接成功");
+            notify("API Key 已保存，未验证连接。");
         } catch (error) {
             notify(error.message, { error: true });
         } finally {
@@ -2643,7 +2666,7 @@ export default async function mount(root, context) {
                 if (event.key === "Enter") void connectModuleModel(prompt);
             });
         }
-        const generateButton = button(configured ? "生成候选" : "接入", "spark", "module-codegen-ui-button is-primary");
+        const generateButton = button(configured ? "生成候选" : "保存 Key", "spark", "module-codegen-ui-button is-primary");
         generateButton.disabled = state.busy || state.readingAttachments;
         generateButton.addEventListener("click", () => configured ? generate("module") : connectModuleModel(prompt));
         composer.append(attachment, picker, prompt, generateButton);
@@ -4136,7 +4159,12 @@ export default async function mount(root, context) {
             const body = clearCredentials ? undefined : {
                 mode: "CUSTOM", baseUrl: baseUrl.value.trim(), model: model.value.trim(), apiKey: apiKey.value.trim()
             };
-            if (body && !body.apiKey) return;
+            const validation = body ? modelApiKeyInputError(body.apiKey) : "";
+            if (validation) {
+                error.textContent = validation;
+                apiKey.focus();
+                return;
+            }
             apiKey.value = "";
             source.disabled = true;
             save.disabled = true;
@@ -4148,7 +4176,7 @@ export default async function mount(root, context) {
                 });
                 applyModelSettings("module", settings);
                 showSource(settings);
-                notify(clearCredentials ? "模组凭据已清除。" : "模组 API 设置已保存。");
+                notify(clearCredentials ? "模组凭据已清除。" : "模组 API 设置已保存，未验证连接。");
                 render();
             } catch (failure) {
                 error.textContent = failure.message;

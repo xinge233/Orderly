@@ -5818,8 +5818,8 @@ async function persistAiSettings(panel, { test = false } = {}) {
             setSettingsStatus(result?.message || "模型连接成功");
             toast(result?.message || "模型连接成功");
         } else {
-            setSettingsStatus("AI 临时设置已保存；API Key 不会写入磁盘。");
-            toast("AI 临时设置已保存。");
+            setSettingsStatus("AI 临时设置已保存，未验证连接。API Key 不会写入磁盘。");
+            toast("AI 临时设置已保存，未验证连接。");
         }
         renderSettings({ focusPanel: true });
     } catch (error) {

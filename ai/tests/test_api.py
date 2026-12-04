@@ -549,3 +549,17 @@ def test_model_stream_content_deltas_require_internal_opt_in(upstream_json):
     assert events[2:-1] == [{"type": "content_delta", "content": part}
                            for part in ([content] if upstream_json else parts)]
     assert events[-1] == {"type": "result", "content": content}
+
+
+@pytest.mark.parametrize("path", ["/v1/settings", "/v1/configuration/module/settings"])
+def test_url_is_rejected_as_api_key_and_preserves_existing_settings(make_client, path):
+    client = make_client()
+    saved = client.put(path, headers=AUTH_HEADERS, json={"mode": "DEEPSEEK", "apiKey": "opaque-test-key"})
+    assert saved.status_code == 200
+    before = saved.json()
+    pasted = "http://127.0.0.1:18178"
+    rejected = client.put(path, headers=AUTH_HEADERS, json={"mode": "DEEPSEEK", "apiKey": pasted})
+    assert rejected.status_code == 400
+    assert rejected.json()["code"] == "AI_INVALID_API_KEY"
+    assert pasted not in rejected.text
+    assert client.get(path, headers=AUTH_HEADERS).json() == before

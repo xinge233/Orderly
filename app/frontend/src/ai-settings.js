@@ -51,7 +51,11 @@ export function validateAiSettingsDraft(draft, {
     allowLocalProvider = false
 } = {}) {
     const mode = AI_MODE_VALUES.has(draft?.mode) ? draft.mode : "DEEPSEEK";
-    if (!String(draft?.apiKey ?? "").trim() && configured !== true) {
+    const apiKey = String(draft?.apiKey ?? "").trim();
+    if (/^(?:[a-z][a-z0-9+.-]*:\/\/|\/\/)/i.test(apiKey)) {
+        return "API Key 不是网址。请填写模型平台提供的密钥；服务地址应填在 Base URL 栏。";
+    }
+    if (!apiKey && configured !== true) {
         return "请输入 API Key。";
     }
     if (mode === "CUSTOM") {

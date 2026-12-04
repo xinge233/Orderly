@@ -10,9 +10,9 @@
       "enum": ["DEEPSEEK", "CUSTOM"]
     },
     "apiKey": {
-      "description": "临时凭据；留空或省略时保留当前进程内已有的 Key。",
+      "description": "临时凭据，不接受网址；留空或省略时保留当前进程内已有的 Key。",
       "oneOf": [
-        { "type": "string" },
+        { "type": "string", "not": { "pattern": "^\\s*(?:[A-Za-z][A-Za-z0-9+.-]*://|//)" } },
         { "type": "null" }
       ],
       "writeOnly": true

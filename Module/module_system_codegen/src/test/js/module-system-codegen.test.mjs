@@ -723,3 +723,12 @@ test("module phase follows validated planning but respects a manually selected v
     assert.equal(phase(null, { buildStatus: "READY" }), "build");
     assert.equal(codegenModule.generationProgress({ stage: "PLANNING" }, null).stage, "生成构建计划");
 });
+
+test("module API Key rejects pasted URLs without enforcing a provider-specific prefix", () => {
+    const error = codegenModule.modelApiKeyInputError;
+    assert.match(error(" http://127.0.0.1:18178 "), /API Key 不是网址/);
+    assert.match(error("HTTPS://example.invalid/v1"), /Base URL/);
+    assert.match(error("//example.invalid"), /API Key 不是网址/);
+    assert.match(error("   "), /请输入/);
+    assert.equal(error("opaque-model-secret_12"), "");
+});

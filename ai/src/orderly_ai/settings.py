@@ -9,6 +9,7 @@ Base URL 与模型标识；自定义模式默认只允许 HTTPS，只有显式�
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import threading
 from urllib.parse import urlsplit, urlunsplit
@@ -89,6 +90,13 @@ class SettingsStore:
                     400,
                     "AI_API_KEY_REQUIRED",
                     "请输入 API Key。",
+                )
+
+            if re.match(r"^(?:[a-z][a-z0-9+.-]*://|//)", api_key, flags=re.IGNORECASE):
+                raise ServiceError(
+                    400,
+                    "AI_INVALID_API_KEY",
+                    "API Key 不是网址。请填写模型平台提供的密钥；服务地址应填在 Base URL 栏。",
                 )
 
             allow_delete_direct = (

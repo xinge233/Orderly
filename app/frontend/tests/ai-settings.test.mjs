@@ -114,3 +114,9 @@ test("settings dialog exposes a dedicated AI partition", async () => {
     assert.doesNotMatch(app, /allowSendQueryResultsToModel/);
     assert.doesNotMatch(app, /queryResultsInput\.checked/);
 });
+
+test("AI settings reject an endpoint pasted into the API Key field", () => {
+    assert.match(validateAiSettingsDraft({ mode: "DEEPSEEK", apiKey: "http://127.0.0.1:18178" }), /API Key 不是网址/);
+    assert.match(validateAiSettingsDraft({ mode: "CUSTOM", apiKey: "//example.invalid" }, { configured: true }), /Base URL/);
+    assert.equal(validateAiSettingsDraft({ mode: "DEEPSEEK", apiKey: "opaque-test-key" }), "");
+});
