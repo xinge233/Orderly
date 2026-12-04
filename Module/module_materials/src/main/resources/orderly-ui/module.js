@@ -484,6 +484,7 @@ export default async function mount(root, context) {
     viewSwitch.append(activeTab, trashTab, relationTab);
     controls.append(searchField, formatSelect, sortSelect, autoSummaryLabel, viewSwitch);
 
+    const content = make("div", "materials-ui-content");
     const body = make("div", "materials-ui-body");
     const categoryRail = make("aside", "materials-ui-categories");
     const listPanel = make("section", "materials-ui-list-panel");
@@ -590,7 +591,9 @@ export default async function mount(root, context) {
         make("strong", "materials-ui-drop-title", "释放文件立即上传"),
         make("span", "materials-ui-drop-copy", "仅限当前支持的资料格式，单文件不超过 64 MB")
     );
-    workspace.append(header, controls, body, moreMenu, dropOverlay);
+    controls.append(graphActions);
+    content.append(controls, body);
+    workspace.append(header, content, moreMenu, dropOverlay);
 
     const uploadAlert = createUploadAlert();
     document.body.append(uploadAlert.alert);
@@ -819,13 +822,11 @@ export default async function mount(root, context) {
         const isGraph = state.view === "relations";
         formatSelect.hidden = isGraph;
         sortSelect.hidden = isGraph;
+        graphActions.hidden = !isGraph;
+        content.dataset.view = state.view;
         if (isGraph && categoryRail.parentElement !== graphCanvas) {
-            graphPanel.prepend(controls);
-            controls.append(graphActions);
             graphCanvas.append(categoryRail, categoryResize, detailPanel);
         } else if (!isGraph && categoryRail.parentElement === graphCanvas) {
-            graphActions.remove();
-            workspace.insertBefore(controls, body);
             body.prepend(categoryRail);
             body.append(detailPanel);
         }

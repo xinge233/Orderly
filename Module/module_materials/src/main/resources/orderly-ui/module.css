@@ -127,7 +127,6 @@
 }
 
 .materials-ui-header,
-.materials-ui-controls,
 .materials-ui-body,
 .materials-ui-detail-header,
 .materials-ui-header-actions,
@@ -177,14 +176,33 @@
     flex: 0 0 auto;
 }
 
-.materials-ui-controls {
-    display: grid;
-    grid-template-columns: minmax(220px, 1fr) minmax(130px, auto) minmax(130px, auto) auto auto;
-    gap: var(--space-3);
-    padding: var(--space-3);
+.materials-ui-content {
+    min-width: 0;
     border: 1px solid var(--color-line);
     border-radius: var(--radius-sm);
     background: var(--color-surface-raised);
+}
+
+.materials-ui-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: var(--space-2);
+    padding: var(--space-3);
+}
+
+.materials-ui-controls .materials-ui-search {
+    flex: 1 1 230px;
+    min-height: 36px;
+}
+
+.materials-ui-controls .materials-ui-view-switch {
+    flex: 0 0 auto;
+    max-width: 100%;
+}
+
+.materials-ui-content:not([data-view="relations"]) > .materials-ui-body {
+    padding: 0 var(--space-3) var(--space-3);
 }
 
 .materials-ui-search {
@@ -984,34 +1002,7 @@ textarea.materials-ui-field-control {
 }
 
 .materials-ui-graph-panel {
-    display: flex;
     min-width: 0;
-    min-height: 520px;
-    flex-direction: column;
-    overflow: hidden;
-    border: 1px solid var(--color-line);
-    border-radius: var(--radius-sm);
-    background: var(--color-surface);
-}
-
-.materials-ui-graph-panel > .materials-ui-controls {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: stretch;
-    gap: var(--space-2);
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-}
-
-.materials-ui-graph-panel .materials-ui-search {
-    flex: 1 1 230px;
-    min-height: 36px;
-}
-
-.materials-ui-graph-panel .materials-ui-view-switch {
-    flex: 0 0 auto;
-    max-width: 100%;
 }
 
 .materials-ui-graph-actions {
@@ -1051,7 +1042,7 @@ textarea.materials-ui-field-control {
     overflow: hidden;
 }
 
-.materials-ui-graph-panel {
+.materials-ui-content[data-view="relations"] {
     background:
         radial-gradient(circle, color-mix(in srgb, var(--color-line) 60%, transparent) 1px, transparent 1px);
     background-color: var(--color-surface-raised);
@@ -1217,16 +1208,6 @@ textarea.materials-ui-field-control {
     }
 
     .materials-ui-upload-cancel {
-        grid-column: 1 / -1;
-    }
-
-    .materials-ui-controls {
-        grid-template-columns: 1fr 1fr;
-    }
-
-    .materials-ui-search,
-    .materials-ui-auto-summary,
-    .materials-ui-view-switch {
         grid-column: 1 / -1;
     }
 
