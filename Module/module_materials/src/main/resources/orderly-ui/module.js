@@ -2078,14 +2078,31 @@ export default async function mount(root, context) {
             copy,
             make("span", "materials-ui-row-date", context.formatDate?.(item.updatedAt) || "")
         );
-        select.addEventListener("click", () => {
+        row.addEventListener("click", (event) => {
+            if (event.target.closest(".materials-ui-row-actions")) return;
             if (state.selectionMode) {
                 toggleMaterialSelection(item);
                 return;
             }
-            state.selectedId = item.id;
             closeMoreMenu();
-            renderView();
+            if (state.selectedId === item.id) return;
+
+            // Keep both click targets mounted so the browser can deliver dblclick.
+            const previous = list.querySelector('.materials-ui-row[data-selected="true"]');
+            if (previous) {
+                previous.dataset.selected = "false";
+                previous.querySelector(".materials-ui-row-main").setAttribute("aria-pressed", "false");
+            }
+            state.selectedId = item.id;
+            row.dataset.selected = "true";
+            select.setAttribute("aria-pressed", "true");
+            renderDetail(item);
+        });
+        row.addEventListener("dblclick", (event) => {
+            if (state.view !== "active" || state.selectionMode
+                || event.target.closest(".materials-ui-row-actions")) return;
+            event.preventDefault();
+            void openMaterial(item);
         });
         row.append(select);
 
@@ -2094,7 +2111,9 @@ export default async function mount(root, context) {
             const openButton = make("button", "materials-ui-row-open");
             openButton.type = "button";
             openButton.append(iconNode(context, "arrow", 14), make("span", "", "打开"));
-            openButton.addEventListener("click", () => void openMaterial(item));
+            openButton.addEventListener("click", (event) => {
+                if (event.detail <= 1) void openMaterial(item);
+            });
 
             const moreButton = make("button", "materials-ui-row-more");
             moreButton.type = "button";
