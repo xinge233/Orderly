@@ -98,6 +98,7 @@ themes/
 | `app-shell` | `ready`、`busy` | 全局忙碌提示、低强度状态反馈 |
 | `sidebar` | `collapsed`、`expanded`、`open`、`attention` | 桌面 `clip-path` 展开、移动 `transform`、短暂注意提示 |
 | `main` | `loading`、`view-change`、`error` | 加载指示、视图切换、错误出现 |
+| `history-view` | `data-view="timeline"`、`data-view="summary"` | 切换器选中底板滑动和文字颜色过渡 |
 | `overview` | `entering` | 总览内容首次进入 |
 | `module-card` | `entering`、`reordering` | 卡片进入、拖动排序和落位反馈 |
 | `settings-dialog` | `open`、`closing`、`closed` | 设置弹窗出现和退场 |

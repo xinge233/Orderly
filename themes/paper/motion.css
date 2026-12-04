@@ -3,6 +3,14 @@
         scroll-behavior: smooth;
     }
 
+    html[data-theme="paper"] [data-motion-scope="history-view"]::before {
+        transition: transform var(--duration-normal) var(--ease-out);
+    }
+
+    html[data-theme="paper"] [data-motion-scope="history-view"] button {
+        transition: color var(--duration-fast) var(--ease-out);
+    }
+
     html[data-theme="paper"] [data-motion-scope="module-card"][data-motion-state="entering"] {
         animation: orderly-view-enter var(--duration-normal) var(--ease-out) both;
     }

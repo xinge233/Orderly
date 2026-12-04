@@ -842,35 +842,6 @@ body.is-navigation-dragging * {
     height: 44px;
 }
 
-.history-view-rail {
-    display: flex;
-    width: min(100%, var(--content-max));
-    margin: var(--space-4) auto 0;
-    padding-inline: clamp(var(--space-6), 4vw, var(--space-12));
-    gap: var(--space-1);
-}
-
-.history-view-rail[hidden] {
-    display: none;
-}
-
-.history-view-rail button {
-    min-height: 38px;
-    padding: var(--space-2) var(--space-4);
-    border: 1px solid var(--color-line);
-    border-radius: var(--radius-xs);
-    background: var(--color-surface);
-    color: var(--color-text-soft);
-    font-size: var(--font-size-body);
-    font-weight: 700;
-}
-
-.history-view-rail button[aria-pressed="true"] {
-    border-color: var(--color-accent);
-    background: var(--color-accent-soft);
-    color: var(--color-accent-strong);
-}
-
 .eyebrow {
     margin: 0 0 var(--space-1);
     color: var(--color-accent-strong);
@@ -4200,33 +4171,54 @@ body.motion-preview-mode .main-content {
     gap: var(--space-4);
 }
 
+.history-page > .page-heading {
+    align-items: center;
+}
+
 .history-view-rail {
-    display: inline-flex;
-    width: fit-content;
-    margin: 0;
-    padding: 3px;
-    gap: 2px;
+    --history-rail-inset: 3px;
+    position: relative;
+    isolation: isolate;
+    display: inline-grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: var(--history-rail-inset);
     border: 1px solid var(--color-line);
     border-radius: var(--radius-sm);
     background: var(--color-surface-muted);
 }
 
+.history-view-rail::before {
+    position: absolute;
+    z-index: -1;
+    inset-block: var(--history-rail-inset);
+    inset-inline-start: var(--history-rail-inset);
+    width: calc(50% - var(--history-rail-inset));
+    border-radius: var(--radius-xs);
+    background: var(--color-accent-soft);
+    pointer-events: none;
+    transform: translateX(0);
+    content: "";
+}
+
+.history-view-rail[data-view="summary"]::before {
+    transform: translateX(100%);
+}
+
 .history-view-rail button {
-    min-height: 38px;
+    min-height: 40px;
+    padding: var(--space-2) var(--space-4);
     border: 0;
+    border-radius: var(--radius-xs);
     background: transparent;
+    color: var(--color-text-soft);
+    font-family: var(--font-display);
+    font-size: 1.15rem;
+    font-weight: 750;
+    white-space: nowrap;
 }
 
 .history-view-rail button[aria-pressed="true"] {
-    border-color: transparent;
-    background: var(--color-surface);
-    box-shadow: var(--shadow-card);
-}
-
-.history-controls {
-    display: grid;
-    gap: var(--space-3);
-    padding: var(--space-3) 0 var(--space-1);
+    color: var(--color-accent-strong);
 }
 
 .history-toolbar {
@@ -4335,8 +4327,8 @@ body.motion-preview-mode .main-content {
 
 .history-surface {
     display: grid;
-    gap: var(--space-4);
-    padding: clamp(var(--space-4), 3vw, var(--space-6));
+    gap: var(--space-3);
+    padding: clamp(var(--space-4), 2vw, var(--space-5));
     border: 1px solid var(--color-line);
     border-radius: var(--radius-md);
     background: var(--color-surface);
@@ -4345,25 +4337,29 @@ body.motion-preview-mode .main-content {
 
 .history-surface__head {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
-    gap: var(--space-4);
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-4);
 }
 
-.history-surface__head > * {
+.history-surface__meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: var(--space-2) var(--space-3);
     min-width: 0;
+    margin-inline-start: auto;
 }
 
-.history-surface__head h2 {
-    margin: 0 0 var(--space-1);
-    font-family: var(--font-display);
-    font-size: 1.45rem;
+.history-count {
+    margin-inline-start: auto;
+    white-space: nowrap;
 }
 
-.history-surface__head p:not(.eyebrow) {
-    margin: 0;
-    color: var(--color-text-soft);
-    line-height: 1.6;
+.history-issues:empty {
+    display: none;
 }
 
 .history-surface__body {
@@ -4873,9 +4869,12 @@ body.motion-preview-mode .main-content {
 
 @media (max-width: 620px) {
     .history-view-rail {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
         width: 100%;
+    }
+
+    .history-view-rail button {
+        padding-inline: var(--space-2);
+        white-space: normal;
     }
 
     .history-toolbar {
@@ -4892,8 +4891,9 @@ body.motion-preview-mode .main-content {
         padding: var(--space-4);
     }
 
-    .history-surface__head {
-        flex-direction: column;
+    .history-surface__meta {
+        width: 100%;
+        margin-inline-start: 0;
     }
 
     .history-event {
