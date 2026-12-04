@@ -136,8 +136,8 @@ export function invocationEventModuleId(event, startedAt = 0) {
 /**
  * 计算收起态 Dock 周围可摆放的输入区与计划面板几何。
  *
- * 该函数只做纯布局决策：先根据左右可用空间选择伸展方向，再根据上下空间选择面板
- * 次序，并返回视口内夹紧后的矩形与可用宽度/高度。调用方负责把结果写入 CSS 变量。
+ * 优先向左伸展，输入区与球心对齐，靠近窗口边缘时再夹紧。
+ * 计划面板仍放在输入区上方或下方空间较大的一侧。
  *
  * 副作用：无。
  *
@@ -158,7 +158,6 @@ export function invocationEventModuleId(event, startedAt = 0) {
  * @returns {{
  *     horizontal: "left" | "right",
  *     vertical: "above" | "below",
- *     surfaceY: "above" | "below",
  *     availableWidth: number,
  *     composerOpen: boolean,
  *     composerWidth: number,
@@ -189,19 +188,18 @@ export function resolveAiSurfaceLayout({
     const dockBottom = dockTop + dockHeight;
     const spaceOnRight = Math.max(0, viewportWidth - margin - dockLeft);
     const spaceOnLeft = Math.max(0, dockRight - margin);
-    const horizontal = spaceOnRight > spaceOnLeft ? "right" : "left";
+    const preferredLeftWidth = Math.min(composerWidth, AI_PANEL_WIDTH_LIMITS.default, safeWidth);
+    const horizontal = spaceOnLeft >= preferredLeftWidth || spaceOnLeft >= spaceOnRight
+        ? "left"
+        : "right";
     const availableWidth = Math.max(
         1,
         Math.min(safeWidth, horizontal === "right" ? spaceOnRight : spaceOnLeft)
     );
     const resolvedComposerWidth = Math.min(composerWidth, availableWidth);
     const resolvedPlanWidth = Math.min(planWidth, availableWidth);
-    const roomAbove = Math.max(0, dockTop - margin);
-    const roomBelow = Math.max(0, viewportHeight - margin - dockBottom);
-    const surfaceY = roomAbove >= roomBelow ? "above" : "below";
-    const composerTop = surfaceY === "above"
-        ? dockBottom - composerHeight
-        : dockTop;
+    const centeredTop = dockBottom - (dockHeight + composerHeight) / 2;
+    const composerTop = Math.max(margin, Math.min(centeredTop, viewportHeight - margin - composerHeight));
     const composerBottom = composerTop + composerHeight;
     const composerBox = horizontal === "right"
         ? {
@@ -238,7 +236,6 @@ export function resolveAiSurfaceLayout({
     return {
         horizontal,
         vertical,
-        surfaceY,
         availableWidth,
         composerOpen,
         composerWidth: resolvedComposerWidth,
@@ -826,7 +823,7 @@ export function mountAiDialog({
         const composerHeight = nodes.composer.offsetHeight
             || cssPixels(style.getPropertyValue("--ai-composer-height"), 68);
         const gap = cssPixels(style.getPropertyValue("--space-3"), 12);
-        const layout = resolveAiSurfaceLayout({
+        const geometry = {
             dockLeft: rect.left,
             dockTop: rect.top,
             dockWidth: rect.width,
@@ -840,14 +837,16 @@ export function mountAiDialog({
             planWidth: basePlanWidth,
             planContentHeight: nodes.plan.scrollHeight || 420,
             composerOpen: dialog.composerOpen
-        });
+        };
+        const preferred = resolveAiSurfaceLayout(geometry);
+        dock.style.setProperty("--ai-composer-current-width", `${preferred.composerWidth}px`);
+        // Width changes can wrap attachment chips or the composer controls.
+        const measuredHeight = nodes.composer.offsetHeight || composerHeight;
+        const layout = measuredHeight === composerHeight
+            ? preferred
+            : resolveAiSurfaceLayout({ ...geometry, composerHeight: measuredHeight });
         dock.dataset.surfaceX = layout.horizontal;
         dock.dataset.surfaceY = layout.vertical;
-        dock.dataset.expandY = layout.surfaceY;
-        dock.style.setProperty(
-            "--ai-composer-current-width",
-            `${layout.composerWidth}px`
-        );
         nodes.plan.style.width = `${layout.planWidth}px`;
         nodes.plan.style.maxHeight = `${layout.maxPlanHeight}px`;
         nodes.progress.style.width = `${Math.min(280, layout.availableWidth)}px`;
@@ -858,9 +857,7 @@ export function mountAiDialog({
         const horizontalAxis = layout.horizontal === "right"
             ? { left: "0px", right: "auto" }
             : { left: "auto", right: "0px" };
-        const verticalAxis = layout.surfaceY === "above"
-            ? { top: "auto", bottom: "0px" }
-            : { top: "0px", bottom: "auto" };
+        const composerTopOffset = layout.composerBox.top - rect.top;
         const placeSurface = (node, offset) => {
             node.style.left = horizontalAxis.left;
             node.style.right = horizontalAxis.right;
@@ -877,17 +874,14 @@ export function mountAiDialog({
         };
         nodes.launcher.style.left = horizontalAxis.left;
         nodes.launcher.style.right = horizontalAxis.right;
-        nodes.launcher.style.top = verticalAxis.top;
-        nodes.launcher.style.bottom = verticalAxis.bottom;
+        nodes.launcher.style.top = `${dialog.composerOpen ? composerTopOffset : 0}px`;
+        nodes.launcher.style.bottom = "auto";
         nodes.composer.style.left = horizontalAxis.left;
         nodes.composer.style.right = horizontalAxis.right;
-        nodes.composer.style.top = verticalAxis.top;
-        nodes.composer.style.bottom = verticalAxis.bottom;
-        nodes.composer.style.transformOrigin = `${
-            layout.horizontal === "right" ? "left" : "right"
-        } ${layout.surfaceY === "above" ? "bottom" : "top"}`;
-        dock.style.setProperty("--ai-composer-surface-height", nodes.composer.offsetHeight + "px");
-        const composerTopOffset = layout.composerBox.top - rect.top;
+        nodes.composer.style.top = `${composerTopOffset}px`;
+        nodes.composer.style.bottom = "auto";
+        nodes.composer.style.transformOrigin = `${layout.horizontal === "right" ? "left" : "right"} center`;
+        dock.style.setProperty("--ai-composer-surface-height", layout.composerHeight + "px");
         const composerBottomOffset = layout.composerBox.bottom - rect.top;
         const planOffset = layout.vertical === "above"
             ? rect.height - composerTopOffset + gap
@@ -2109,12 +2103,10 @@ export function mountAiDialog({
         const remaining = Math.min(1, Math.abs(end.shell.width - before.shell.width) / fullDistance);
         const duration = interrupted ? fullDuration * Math.max(0.42, remaining) : fullDuration;
         const right = dock.dataset.surfaceX === "left";
-        const bottom = dock.dataset.expandY === "above";
         const translate = (x, y) => "translate3d(" + x + "px, " + y + "px, 0)";
-        const origin = translate(
-            right ? before.shell.right - end.shell.right : before.shell.left - end.shell.left,
-            bottom ? before.shell.bottom - end.shell.bottom : before.shell.top - end.shell.top
-        );
+        const deltaX = right ? before.shell.right - end.shell.right : before.shell.left - end.shell.left;
+        const deltaY = before.shell.top - end.shell.top;
+        const origin = translate(deltaX, deltaY);
         const center = (rect) => ({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
         const fromIcon = center(before.icon);
         // During closing the icon is already back in the stretching shell, centered by its grid.
@@ -2126,10 +2118,20 @@ export function mountAiDialog({
         const to = shellFrame(end, translate(0, 0));
         const press = expanded && !interrupted && before.shell.width <= dock.offsetWidth + 1;
         const pressOffset = 0.12;
+        // Stretch along the original centerline before settling into the clamped box.
+        const stretchOffset = 0.64;
+        const pressed = {
+            ...from, width: before.shell.width * 0.97 + "px", height: before.shell.height * 0.97 + "px",
+            transform: translate(deltaX + (right ? -1 : 1) * before.shell.width * 0.015,
+                deltaY + before.shell.height * 0.015),
+            offset: pressOffset, easing
+        };
+        const stretched = {
+            ...to, width: before.shell.width + (end.shell.width - before.shell.width) * 0.96 + "px",
+            height: from.height, transform: origin, offset: stretchOffset, easing: "ease-out"
+        };
         const shellFrames = press
-            ? [{ ...from, offset: 0, easing: "ease-out" },
-                { ...from, width: before.shell.width * 0.97 + "px",
-                    height: before.shell.height * 0.97 + "px", offset: pressOffset, easing }, to]
+            ? [{ ...from, offset: 0, easing: "ease-out" }, pressed, stretched, to]
             : [from, to];
 
         dialog.morphing = true;
@@ -2143,12 +2145,16 @@ export function mountAiDialog({
             + " scale(" + before.icon.width / end.icon.width + ")" };
         const iconEnd = { transform: translate(0, 0) + " scale(1)" };
         const iconAnimation = nodes.launcherIcon.animate(
-            press ? [iconStart, { ...iconStart, offset: pressOffset, easing }, iconEnd] : [iconStart, iconEnd],
+            press ? [
+                iconStart, { ...iconStart, offset: pressOffset, easing },
+                { transform: translate(0, fromIcon.y - toIcon.y) + " scale(1)",
+                    offset: stretchOffset, easing: "ease-out" }, iconEnd
+            ] : [iconStart, iconEnd],
             { duration, easing: press ? "linear" : easing, fill: "both" }
         );
         const contentAnimation = nodes.composer.animate(
             expanded && !interrupted
-                ? [{ opacity: before.opacity }, { opacity: 0, offset: 0.32 }, { opacity: 1 }]
+                ? [{ opacity: before.opacity }, { opacity: 0, offset: stretchOffset }, { opacity: 1 }]
                 : [{ opacity: before.opacity }, { opacity: expanded ? 1 : 0 }],
             { duration, easing: expanded ? "linear" : "ease-out", fill: "both" }
         );

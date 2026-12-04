@@ -634,6 +634,23 @@ test("AI surfaces stay inside four viewport corners without overlapping", () => 
     }
 });
 
+test("AI composer prefers left and stays vertically centered until clamped", () => {
+    const layoutAt = (dockLeft, dockTop, composerHeight = 122) => resolveAiSurfaceLayout({
+        dockLeft, dockTop, composerHeight, viewportWidth: 1440, viewportHeight: 900,
+        dockWidth: 58, dockHeight: 58, margin: 12
+    });
+    const center = layoutAt(480, 520);
+    assert.equal(center.horizontal, "left");
+    assert.equal(center.composerBox.right, 538);
+    assert.equal((center.composerBox.top + center.composerBox.bottom) / 2, 549);
+    assert.equal(layoutAt(12, 520).horizontal, "right");
+    assert.equal(layoutAt(1200, 12).composerBox.top, 12);
+    assert.equal(layoutAt(1200, 830).composerBox.bottom, 888);
+    const tall = layoutAt(1200, 640, 400);
+    assert.equal((tall.composerBox.top + tall.composerBox.bottom) / 2, 669);
+    assert.ok(tall.planBox.bottom <= tall.composerBox.top - 12);
+});
+
 test("AI composer and plan panel coexist while outside clicks only close the plan", async () => {
     const component = await read("../src/ai-dialog.js");
     const surfaces = between(component, "function updateSurfaces", "function riskLabel");
