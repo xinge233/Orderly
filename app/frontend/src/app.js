@@ -1635,7 +1635,7 @@ function guardExternalDrag(event) {
  */
 function bindHistoryViewRail() {
     document.querySelectorAll("[data-history-view]").forEach((button) => {
-        button.addEventListener("click", (event) => {
+        button.addEventListener("click", () => {
             const view = String(button.dataset.historyView ?? "");
             if (!HISTORY_VIEWS.has(view) || state.historyView === view) {
                 return;
@@ -1644,33 +1644,43 @@ function bindHistoryViewRail() {
             state.historyEventLimit = HISTORY_EVENT_LIMIT;
             state.historyRunLimit = HISTORY_EVENT_LIMIT;
             state.historyHasNewEvents = false;
-            syncHistoryViewRail();
-            if (state.activeView === "history") {
-                renderHistory();
-                if (event.detail === 0) {
-                    focusViewHeading();
-                }
-            }
+            updateHistoryView();
         });
     });
-    syncHistoryViewRail();
 }
 
 /**
- * 同步历史记录视图切换栏的可见性和选中态。
+ * 同步选中态、筛选提示和当前视图的数据。
  */
-function syncHistoryViewRail() {
+function updateHistoryView() {
     const rail = document.querySelector("#history-view-rail");
     if (!rail) {
         return;
     }
-    rail.hidden = state.activeView !== "history";
+    rail.dataset.view = state.historyView;
     rail.querySelectorAll("[data-history-view]").forEach((button) => {
         button.setAttribute(
             "aria-pressed",
             String(button.dataset.historyView === state.historyView)
         );
     });
+    const content = document.querySelector("#history-content");
+    content.setAttribute("aria-labelledby", `history-view-${state.historyView}`);
+    const search = document.querySelector("#history-search");
+    search.placeholder = state.historyView === "timeline"
+        ? "搜索事件消息、模块或动作"
+        : "搜索执行目标或标识";
+    search.setAttribute("aria-label", search.placeholder);
+    const origin = document.querySelector("#history-origin-filter");
+    const options = historyOriginOptions();
+    if (origin.length !== options.length
+        || options.some((option, index) => origin.options[index].value !== option.value)) {
+        origin.replaceChildren();
+        appendHistorySelectOptions(origin, options, state.historyFilters.origin);
+    }
+    renderHistoryIssues();
+    renderHistorySyncStatus();
+    renderHistoryContent();
 }
 
 /**
@@ -2730,7 +2740,6 @@ function syncAiModuleActivity(button, moduleId) {
 async function navigate(view, { focusView = false } = {}) {
     const isCurrent = navigationSequencer.begin();
     state.activeView = view;
-    syncHistoryViewRail();
     closeMobileNav();
     renderNavigation(document.querySelector("#nav-search")?.value ?? "");
     const selectedModule = moduleForView(view);
@@ -4141,32 +4150,43 @@ function renderHistory({ preserveScroll = false } = {}) {
         return;
     }
     const scrollTop = window.scrollY;
+    if (!main.querySelector(".history-page")) {
+        mountHistory(main);
+    }
+    main.dataset.motionState = state.historyLoading ? "loading" : "ready";
+    main.dataset.motionPhase = "active";
+    updateHistoryView();
+    if (preserveScroll && window.scrollY !== scrollTop) {
+        window.scrollTo({ top: scrollTop });
+    }
+}
+
+function mountHistory(main) {
     const page = element("div", "view-stack history-page");
     const heading = element("header", "page-heading");
     const headingIcon = element("span", "page-heading__icon");
     headingIcon.innerHTML = icon("history", 25);
-    const headingCopy = element("div");
-    headingCopy.append(
-        element("p", "eyebrow", "LOCAL HISTORY"),
-        element("h1", "", "历史记录"),
-        element("p", "", "回溯本地操作，检查执行结果，并在需要时安全回滚。")
-    );
-    heading.append(headingIcon, headingCopy);
+    heading.append(headingIcon, element("h1", "", "历史记录"));
 
-    const controls = element("section", "history-controls");
-    controls.setAttribute("aria-label", "历史记录筛选与视图");
-    const rail = element("nav", "history-view-rail");
+    const surface = element("section", "history-surface");
+    const header = element("header", "history-surface__head");
+    const rail = element("div", "history-view-rail");
     rail.id = "history-view-rail";
+    rail.dataset.motionScope = "history-view";
+    rail.setAttribute("role", "group");
     rail.setAttribute("aria-label", "历史记录视图");
     [["timeline", "事件时间线"], ["summary", "运行摘要"]].forEach(([view, label]) => {
         const button = element("button", "", label);
         button.type = "button";
+        button.id = `history-view-${view}`;
         button.dataset.historyView = view;
-        button.setAttribute("aria-pressed", String(state.historyView === view));
+        button.setAttribute("aria-controls", "history-content");
         rail.append(button);
     });
 
     const tools = element("div", "history-toolbar");
+    tools.setAttribute("role", "group");
+    tools.setAttribute("aria-label", "历史记录筛选");
     const searchLabel = element("label", "history-search");
     const searchIcon = element("span", "history-search__icon");
     searchIcon.innerHTML = icon("search", 16);
@@ -4174,17 +4194,12 @@ function renderHistory({ preserveScroll = false } = {}) {
     search.type = "search";
     search.id = "history-search";
     search.autocomplete = "off";
-    search.placeholder = state.historyView === "timeline"
-        ? "搜索事件消息、模块或动作"
-        : "搜索执行目标或标识";
-    search.setAttribute("aria-label", search.placeholder);
     search.value = state.historyFilters.query;
     searchLabel.append(searchIcon, search);
 
     const originSelect = element("select", "history-filter");
     originSelect.id = "history-origin-filter";
     originSelect.setAttribute("aria-label", "按来源筛选");
-    appendHistorySelectOptions(originSelect, historyOriginOptions(), state.historyFilters.origin);
     const statusSelect = element("select", "history-filter");
     statusSelect.id = "history-status-filter";
     statusSelect.setAttribute("aria-label", "按状态筛选");
@@ -4199,24 +4214,22 @@ function renderHistory({ preserveScroll = false } = {}) {
     syncStatus.id = "history-sync-status";
     syncStatus.setAttribute("role", "status");
     syncStatus.setAttribute("aria-live", "polite");
+    const count = element("span", "status-chip history-count");
+    count.id = "history-count";
+    const meta = element("div", "history-surface__meta");
+    meta.append(syncStatus, count);
+    header.append(rail, meta);
+
     const issues = element("div", "history-issues");
     issues.id = "history-issues";
-    const content = element("section", "history-content");
+    const content = element("section", "history-content history-surface__body");
     content.id = "history-content";
-    controls.append(rail, tools, syncStatus, issues);
-    page.append(heading, controls, content);
+    surface.append(header, tools, issues, content);
+    page.append(heading, surface);
     main.replaceChildren(page);
     hydrateIcons(main);
-    main.dataset.motionState = state.historyLoading ? "loading" : "ready";
-    main.dataset.motionPhase = "active";
     bindHistoryViewRail();
     bindHistoryControls();
-    renderHistoryIssues();
-    renderHistorySyncStatus();
-    renderHistoryContent();
-    if (preserveScroll) {
-        window.requestAnimationFrame(() => window.scrollTo({ top: scrollTop }));
-    }
 }
 
 function appendHistorySelectOptions(select, options, current) {
@@ -4305,14 +4318,14 @@ function renderHistorySyncStatus() {
     const stream = element("span", "history-sync__stream", streamLabel);
     stream.dataset.state = state.historyStreamState;
     container.append(sync, stream);
-    if (state.historyHasNewEvents) {
+    if (state.historyView === "timeline" && state.historyHasNewEvents) {
         const newEvents = element("button", "text-button history-sync__new", "有新事件");
         newEvents.type = "button";
         newEvents.addEventListener("click", () => {
             state.historyHasNewEvents = false;
             document.querySelector("#history-content")?.scrollIntoView({ block: "start" });
             renderHistorySyncStatus();
-            renderHistoryEvents();
+            renderHistoryContent();
         });
         container.append(newEvents);
     }
@@ -4321,11 +4334,18 @@ function renderHistorySyncStatus() {
 function renderHistoryContent() {
     const content = document.querySelector("#history-content");
     if (!content) return;
+    const count = document.querySelector("#history-count");
     content.replaceChildren();
     if (state.historyView === "summary") {
-        renderHistoryRuns(filterHistoryRuns(state.historyRuns, state.historyFilters));
+        const runs = filterHistoryRuns(state.historyRuns, state.historyFilters);
+        const visible = runs.slice(0, state.historyRunLimit);
+        count.textContent = `${visible.length} / ${runs.length} 次执行`;
+        renderHistoryRuns(content, visible, runs.length);
     } else {
-        renderHistoryEvents();
+        const events = filterHistoryEvents(state.events, state.historyFilters);
+        const visible = events.slice(0, state.historyEventLimit);
+        count.textContent = `${visible.length} / ${events.length} 条事件`;
+        renderHistoryEvents(content, visible, events.length);
     }
 }
 
@@ -4363,50 +4383,17 @@ function bindHistoryControls() {
     });
 }
 
-function historySurface(eyebrow, title, description, count) {
-    const surface = element("section", "history-surface");
-    const header = element("header", "history-surface__head");
-    const copy = element("div");
-    copy.append(
-        element("p", "eyebrow", eyebrow),
-        element("h2", "", title),
-        element("p", "", description)
-    );
-    const chip = element("span", "status-chip", count);
-    header.append(copy, chip);
-    const body = element("div", "history-surface__body");
-    surface.append(header, body);
-    return { surface, body, chip };
-}
-
 /**
  * 渲染运行记录。
- *
- * @param {Array<object>} runs 运行列表
  */
-function renderHistoryRuns(runs) {
-    const container = document.querySelector("#history-content");
-    if (!container) {
-        return;
-    }
-    container.replaceChildren();
-    const visibleRuns = runs.slice(0, state.historyRunLimit);
-    const surface = historySurface(
-        "EXECUTION SUMMARY",
-        "运行摘要",
-        state.historySource === "executions"
-            ? "按执行目标查看状态、步骤和可回滚性。"
-            : "执行记录接口不可用时，仅展示可用的旧版运行摘要。",
-        `${visibleRuns.length} / ${runs.length} 次执行`
-    );
-    container.append(surface.surface);
+function renderHistoryRuns(container, visibleRuns, total) {
     if (state.historyLoading && !state.historyLoadedAt) {
         const loading = element("div", "history-loading-note", "正在读取运行摘要…");
         loading.setAttribute("role", "status");
-        surface.body.append(loading);
+        container.append(loading);
         return;
     }
-    if (!runs.length) {
+    if (!visibleRuns.length) {
         const filtering = hasActiveHistoryFilters(state.historyFilters);
         const empty = emptyState(
             filtering ? "没有匹配的执行" : "尚无运行摘要",
@@ -4417,13 +4404,10 @@ function renderHistoryRuns(runs) {
         if (filtering) {
             const reset = element("button", "text-button", "清除筛选");
             reset.type = "button";
-            reset.addEventListener("click", () => {
-                state.historyFilters = normalizeHistoryFilters();
-                renderHistory({ preserveScroll: true });
-            });
+            reset.addEventListener("click", () => document.querySelector("#history-clear-filters").click());
             empty.append(reset);
         }
-        surface.body.append(empty);
+        container.append(empty);
         return;
     }
     const list = element("div", "history-run-list");
@@ -4482,15 +4466,15 @@ function renderHistoryRuns(runs) {
         row.append(copy, actions);
         list.append(row);
     });
-    surface.body.append(list);
-    if (runs.length > visibleRuns.length) {
+    container.append(list);
+    if (total > visibleRuns.length) {
         const more = element("button", "secondary-button history-load-more", "显示更多执行");
         more.type = "button";
         more.addEventListener("click", () => {
             state.historyRunLimit += HISTORY_EVENT_LIMIT;
-            renderHistoryRuns(runs);
+            renderHistoryContent();
         });
-        surface.body.append(more);
+        container.append(more);
     }
 }
 
@@ -4734,25 +4718,11 @@ async function rollbackHistoryExecution(run) {
 /**
  * 渲染历史事件。
  */
-function renderHistoryEvents() {
-    const container = document.querySelector("#history-content");
-    if (!container) {
-        return;
-    }
-    container.replaceChildren();
-    const filtered = filterHistoryEvents(state.events, state.historyFilters);
-    const events = filtered.slice(0, state.historyEventLimit);
-    const surface = historySurface(
-        "EVENT TIMELINE",
-        "事件时间线",
-        "从最新事件开始，查看本地操作、来源和诊断信息。",
-        `${events.length} / ${filtered.length} 条`
-    );
-    container.append(surface.surface);
+function renderHistoryEvents(container, events, total) {
     if (state.historyLoading && !state.historyLoadedAt) {
         const loading = element("div", "history-loading-note", "正在读取事件时间线…");
         loading.setAttribute("role", "status");
-        surface.body.append(loading);
+        container.append(loading);
         return;
     }
     if (!events.length) {
@@ -4766,13 +4736,10 @@ function renderHistoryEvents() {
         if (filtering) {
             const reset = element("button", "text-button", "清除筛选");
             reset.type = "button";
-            reset.addEventListener("click", () => {
-                state.historyFilters = normalizeHistoryFilters();
-                renderHistory({ preserveScroll: true });
-            });
+            reset.addEventListener("click", () => document.querySelector("#history-clear-filters").click());
             empty.append(reset);
         }
-        surface.body.append(empty);
+        container.append(empty);
         return;
     }
     const groups = groupHistoryEventsByDay(events);
@@ -4824,16 +4791,16 @@ function renderHistoryEvents() {
             timeline.append(item);
         });
         section.append(groupHeader, timeline);
-        surface.body.append(section);
+        container.append(section);
     });
-    if (filtered.length > events.length) {
+    if (total > events.length) {
         const more = element("button", "secondary-button history-load-more", "显示更多事件");
         more.type = "button";
         more.addEventListener("click", () => {
             state.historyEventLimit += HISTORY_EVENT_LIMIT;
-            renderHistoryEvents();
+            renderHistoryContent();
         });
-        surface.body.append(more);
+        container.append(more);
     }
 }
 
@@ -4919,7 +4886,7 @@ function connectEventStream() {
             aiDialog?.handleInvocationEvent?.(event);
             state.events = mergeEvents(state.events, [event]);
             emitFrameworkEvent(event);
-            if (state.activeView === "history" && state.historyLoadedAt) {
+            if (state.activeView === "history" && state.historyView === "timeline" && state.historyLoadedAt) {
                 state.historyHasNewEvents = true;
             }
             if (["COMPLETED", "FAILED", "ROLLED_BACK", "PARTIALLY_ROLLED_BACK",
@@ -4932,8 +4899,8 @@ function connectEventStream() {
                     eventRenderQueued = false;
                     applyEventStatuses();
                     renderTimeline();
-                    if (state.activeView === "history") {
-                        renderHistoryEvents();
+                    if (state.activeView === "history" && state.historyView === "timeline") {
+                        renderHistoryContent();
                         renderHistorySyncStatus();
                     }
                 });
