@@ -521,7 +521,7 @@ test("launcher surface morphs into the composer and reuses its icon in Generate"
     assert.match(dialog, /<span>确认<\/span>/);
     assert.match(
         css,
-        /\.ai-dock\[data-composer="open"\] \.ai-launcher\s*\{[\s\S]*?width:\s*var\(--ai-composer-current-width\);[\s\S]*?height:\s*var\(--ai-composer-height\);[\s\S]*?border-radius:\s*var\(--ai-composer-radius\);/
+        /\.ai-dock\[data-composer="open"\] \.ai-launcher\s*\{[\s\S]*?width:\s*var\(--ai-composer-current-width\);[\s\S]*?height:\s*var\(--ai-composer-surface-height, var\(--ai-composer-height\)\);[\s\S]*?border-radius:\s*var\(--ai-composer-radius\);/
     );
     assert.match(
         css,

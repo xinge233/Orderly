@@ -2282,6 +2282,18 @@ body.is-navigation-dragging * {
     pointer-events: none;
 }
 
+#ai-morph-hit { display: none; }
+
+.ai-dock[data-morph="opening"] #ai-morph-hit {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    border-radius: 50%;
+    cursor: pointer;
+    pointer-events: auto;
+}
+
 .ai-dock[data-morph="closing"] .ai-composer[aria-hidden="true"] {
     visibility: visible;
     opacity: 1;
@@ -2349,7 +2361,7 @@ body.is-navigation-dragging * {
 
 .ai-dock[data-composer="open"] .ai-launcher {
     width: var(--ai-composer-current-width);
-    height: var(--ai-composer-height);
+    height: var(--ai-composer-surface-height, var(--ai-composer-height));
     border-width: 1px;
     border-color: color-mix(in srgb, var(--color-accent) 34%, var(--color-line));
     border-radius: var(--ai-composer-radius);
