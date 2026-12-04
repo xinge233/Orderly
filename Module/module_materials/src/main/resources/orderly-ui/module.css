@@ -180,7 +180,10 @@
     min-width: 0;
     border: 1px solid var(--color-line);
     border-radius: var(--radius-sm);
-    background: var(--color-surface-raised);
+    background:
+        radial-gradient(circle, color-mix(in srgb, var(--color-line) 60%, transparent) 1px, transparent 1px);
+    background-color: var(--color-surface-raised);
+    background-size: 22px 22px;
 }
 
 .materials-ui-controls {
@@ -1005,11 +1008,22 @@ textarea.materials-ui-field-control {
     min-width: 0;
 }
 
-.materials-ui-graph-actions {
+/* Both groups share the same grid cell so switching views cannot move the tabs. */
+.materials-ui-toolbar-actions {
+    display: grid;
+    max-width: 100%;
+}
+
+.materials-ui-toolbar-action-group {
+    grid-area: 1 / 1;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-2);
+}
+
+.materials-ui-toolbar-action-group[inert] {
+    visibility: hidden;
 }
 
 .materials-ui-graph-notice {
@@ -1040,13 +1054,6 @@ textarea.materials-ui-field-control {
     position: relative;
     min-height: 520px;
     overflow: hidden;
-}
-
-.materials-ui-content[data-view="relations"] {
-    background:
-        radial-gradient(circle, color-mix(in srgb, var(--color-line) 60%, transparent) 1px, transparent 1px);
-    background-color: var(--color-surface-raised);
-    background-size: 22px 22px;
 }
 
 .materials-ui-graph-svg {

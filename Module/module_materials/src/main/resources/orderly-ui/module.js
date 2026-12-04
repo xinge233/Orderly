@@ -482,7 +482,10 @@ export default async function mount(root, context) {
     trashTab.type = "button";
     relationTab.type = "button";
     viewSwitch.append(activeTab, trashTab, relationTab);
-    controls.append(searchField, formatSelect, sortSelect, autoSummaryLabel, viewSwitch);
+    const viewActions = make("div", "materials-ui-toolbar-actions");
+    const listActions = make("div", "materials-ui-toolbar-action-group");
+    listActions.append(formatSelect, sortSelect);
+    controls.append(searchField, autoSummaryLabel, viewSwitch, viewActions);
 
     const content = make("div", "materials-ui-content");
     const body = make("div", "materials-ui-body");
@@ -518,7 +521,7 @@ export default async function mount(root, context) {
     listPanel.append(listHeader, list, batchBar);
 
     const graphPanel = make("section", "materials-ui-graph-panel");
-    const graphActions = make("div", "materials-ui-graph-actions");
+    const graphActions = make("div", "materials-ui-toolbar-action-group");
     const analyzeButton = iconTextButton(
         context,
         "spark",
@@ -591,7 +594,7 @@ export default async function mount(root, context) {
         make("strong", "materials-ui-drop-title", "释放文件立即上传"),
         make("span", "materials-ui-drop-copy", "仅限当前支持的资料格式，单文件不超过 64 MB")
     );
-    controls.append(graphActions);
+    viewActions.append(listActions, graphActions);
     content.append(controls, body);
     workspace.append(header, content, moreMenu, dropOverlay);
 
@@ -820,9 +823,8 @@ export default async function mount(root, context) {
         renderCategories();
 
         const isGraph = state.view === "relations";
-        formatSelect.hidden = isGraph;
-        sortSelect.hidden = isGraph;
-        graphActions.hidden = !isGraph;
+        listActions.inert = isGraph;
+        graphActions.inert = !isGraph;
         content.dataset.view = state.view;
         if (isGraph && categoryRail.parentElement !== graphCanvas) {
             graphCanvas.append(categoryRail, categoryResize, detailPanel);
