@@ -388,3 +388,29 @@ def test_oversized_module_catalog_preserves_target_source(monkeypatch):
     result = json.loads(agent._fit_user_message(context, source, "module", "module_demo", []))
     assert result["existingFiles"] == source
     assert result["moduleCatalog"] == [{"moduleId": "module_other", "title": "Other"}]
+
+
+def test_plan_uses_separate_prompt_and_build_receives_the_validated_plan(monkeypatch):
+    agent = load_agent()
+    plan = [{"title": "Add input", "goal": "Validate the input"}]
+    calls = []
+
+    def complete(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return json.dumps({"plan": plan})
+        return json.dumps({"kind": "NO_CANDIDATE", "reason": "OUT_OF_SCOPE"})
+
+    monkeypatch.setattr(agent, "_complete", complete)
+    payload = {"mode": "module", "prompt": "Improve input validation", "interactivePreview": True,
+               "modelSource": "module", "modelSettingsVersion": 3,
+               "attachments": [{"name": "context.txt", "content": "fixture"}]}
+    assert agent.build_proposal({**payload, "planSchema": {"type": "object"}}) == {"plan": plan}
+    assert "planSchema" in json.loads(calls[0]["user_content"])
+    assert "proposalSchema" not in json.loads(calls[0]["user_content"])
+    assert "interactive_preview" not in calls[0]
+    assert calls[0]["model_source"] == "module"
+    assert calls[0]["settings_version"] == 3
+    assert agent.build_proposal({**payload, "buildPlan": plan})["kind"] == "NO_CANDIDATE"
+    assert json.loads(calls[1]["user_content"])["buildPlan"] == plan
+    assert calls[1]["interactive_preview"] is True

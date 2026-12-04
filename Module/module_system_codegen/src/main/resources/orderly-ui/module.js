@@ -34,6 +34,13 @@ export function moduleTokenRate(task) {
     return finished ? "Token 速率 · 服务未提供" : "Token 速率 · 等待用量";
 }
 
+export function moduleGenerationPhase(task, session, manual = null, now = Date.now()) {
+    if (manual) return manual;
+    if (!task) return session ? "build" : "plan";
+    if (task.planRevealUntil > now) return "plan";
+    return task.sessionId || (task.plan?.length && task.stage !== "PLANNING") ? "build" : "plan";
+}
+
 export function moduleModelLabel(source, model, configured) {
     if (!configured || !model) return "模型未选择";
     return (source === "module" ? "模组:" : "全局:") + model;
@@ -238,7 +245,10 @@ export function generationProgress(task, session) {
     if (rollback) return rollback;
     const build = session?.buildStatus;
     const producing = task?.stage === "MODEL_OUTPUT" && !session;
-    const current = Math.max(0, GENERATION_STAGES.findIndex(([stage]) =>
+    const stages = task?.stage === "PLANNING" || task?.plan?.length
+        ? [GENERATION_STAGES[0], ["PLANNING", "生成构建计划"], ...GENERATION_STAGES.slice(1)]
+        : GENERATION_STAGES;
+    const current = Math.max(0, stages.findIndex(([stage]) =>
         stage === (session ? "BUILDING" : producing ? "WAITING_FOR_MODEL" : task?.stage)));
     const stopped = Boolean(task?.cancelled || task?.noCandidate);
     const failed = build === "FAILED" || Boolean(task?.error);
@@ -246,13 +256,13 @@ export function generationProgress(task, session) {
     const stage = task?.noCandidate ? "未生成候选" : stopped ? "已停止" : build === "FAILED" ? "候选构建失败" : failed ? "生成失败" : ready ? "候选就绪"
         : build === "QUEUED" || build === "PENDING" ? "排队构建"
         : build === "BUILDING" ? "正在构建"
-        : producing ? "模型正在生成" : GENERATION_STAGES[current][1];
+        : producing ? "模型正在生成" : stages[current][1];
     return {
         stage,
         message: task?.reconnecting ? "连接暂时中断，正在重连"
             : task?.message || task?.error || session?.buildMessage || "",
         active: !failed && !ready && !stopped && Boolean(task || session),
-        steps: GENERATION_STAGES.map(([, label], index) => [
+        steps: stages.map(([, label], index) => [
             producing && index === current ? "模型正在生成" : label,
             index < current || ready ? "done" : index > current ? "pending"
                 : stopped ? "stopped" : failed ? "failed" : "active"
@@ -560,6 +570,7 @@ export default async function mount(root, context) {
         generation: latestGeneration,
         moduleProgressExpanded: true,
         moduleSideView: "progress",
+        moduleManualPhase: null,
         interfaceSearch: "",
         interfaceKind: "",
         busy: Boolean(latestGeneration && !latestGeneration.finishedAt),
@@ -1024,13 +1035,28 @@ export default async function mount(root, context) {
                 return;
             }
             const previous = [task.stage, task.session?.buildStatus, task.reconnecting, task.events?.length,
-                task.previewFrame?.stage];
+                task.previewFrame?.stage, task.plan?.length ?? 0];
             try {
                 const options = { signal: AbortSignal.timeout(8000) };
                 if (!task.sessionId) {
                     const current = await request(`/api/codegen/tasks/${task.taskId}`, options);
                     if (!root.isConnected || state.generation !== task || task.finishedAt) return;
                     task.stage = current.stage;
+                    const plan = listOf(current.plan);
+                    if (task.mode === "module" && plan.length && !task.plan?.length && task.animatePlan) {
+                        const viewingPlan = state.mode === "module" && state.moduleSideView === "progress"
+                            && state.moduleManualPhase !== "build" && !root.closest('[data-motion="none"]');
+                        task.animatePlan = viewingPlan;
+                        if (viewingPlan && !state.moduleManualPhase) {
+                            // Let the cards land before the view follows the already-running build.
+                            task.planRevealUntil = Date.now() + 720;
+                            setTimeout(() => {
+                                if (root.isConnected && state.mode === "module" && state.generation === task
+                                        && !state.moduleManualPhase && modulePhase(task) === "build") render();
+                            }, 725);
+                        }
+                    }
+                    task.plan = plan;
                     task.events = listOf(current.events);
                     task.modelUsage = current.modelUsage;
                     acceptModulePreviewFrames(task, current.previewFrames);
@@ -1080,7 +1106,7 @@ export default async function mount(root, context) {
             if (task.finishedAt || previous[0] !== task.stage
                     || previous[1] !== task.session?.buildStatus || previous[2] !== task.reconnecting
                     || previous[3] !== task.events?.length
-                    || previous[4] !== task.previewFrame?.stage) {
+                    || previous[4] !== task.previewFrame?.stage || previous[5] !== (task.plan?.length ?? 0)) {
                 if (task.finishedAt || state.mode === task.mode) render();
             }
             const elapsed = root.querySelector("[data-generation-elapsed]");
@@ -1122,7 +1148,9 @@ export default async function mount(root, context) {
         state.busy = true;
         if (kind === "module") rememberRollbackSession(null);
         if (attachments.length) state.attachments = [];
+        if (kind === "module") state.moduleManualPhase = null;
         const task = {
+            animatePlan: kind === "module",
             taskId: globalThis.crypto.randomUUID(),
             mode: kind,
             prompt,
@@ -1156,6 +1184,7 @@ export default async function mount(root, context) {
                     ...(kind === "module" ? {
                         ...(sourceSessionId ? { sourceSessionId } : {}),
                         interactivePreview: true,
+                        planBeforeBuild: true,
                         ...(model ? { model } : {}),
                         ...(reasoningEffort ? { reasoningEffort } : {}),
                         ...(attachments.length ? { attachments, attachmentsConfirmed: true } : {}),
@@ -2394,7 +2423,7 @@ export default async function mount(root, context) {
             const dialog = make("dialog", "module-codegen-ui-api-dialog");
             const body = make("div", "module-codegen-ui-api-dialog-form module-codegen-ui-attachment-review");
             body.append(make("h2", "", "确认发送附件正文"), make("p", "",
-                `以下正文将发送至 ${settings?.baseUrl ?? ""}（${moduleModelLabel(source, model, true)}）。`));
+                `以下正文将发送至 ${settings?.baseUrl ?? ""}（${moduleModelLabel(source, model, true)}），用于计划和后续构建。`));
             for (const file of attachments) {
                 body.append(make("strong", "", file.name), make("pre", "", file.content));
             }
@@ -2424,7 +2453,7 @@ export default async function mount(root, context) {
         const task = generation?.mode === "module" && (!session || generation.sessionId === session.sessionId)
             ? generation : null;
         const labels = {
-            PREPARING: "准备生成上下文", WAITING_FOR_MODEL: "等待模型输出",
+            PREPARING: "准备生成上下文", PLANNING: "生成构建计划", WAITING_FOR_MODEL: "等待模型输出",
             MODEL_OUTPUT: "收到模型首段输出", VALIDATING: "校验模型提案",
             GENERATED: "候选已创建", NO_CANDIDATE: "未生成候选", FAILED: "生成失败", CANCELLED: "已停止生成"
         };
@@ -2454,6 +2483,116 @@ export default async function mount(root, context) {
         }
         report.append(list.children.length ? list : make("p", "module-codegen-ui-empty", "暂无进度报告。"));
         return report;
+    }
+
+    function modulePhase(task = state.generation?.mode === "module" ? state.generation : null) {
+        return moduleGenerationPhase(task, state.session, state.moduleManualPhase);
+    }
+
+    function buildModulePhaseSwitch() {
+        const control = make("div", "module-codegen-ui-phase-switch");
+        const phase = modulePhase();
+        control.dataset.codegenPhase = phase;
+        control.setAttribute("role", "group");
+        control.setAttribute("aria-label", "计划与构建视图");
+        for (const [key, title] of [["plan", "计划"], ["build", "构建"]]) {
+            const tab = make("button", "module-codegen-ui-phase-button", title);
+            tab.type = "button";
+            tab.dataset.phaseChoice = key;
+            tab.setAttribute("aria-pressed", String(phase === key));
+            tab.addEventListener("click", () => {
+                state.moduleManualPhase = key;
+                state.moduleSideView = "progress";
+                render();
+            });
+            control.append(tab);
+        }
+        const follow = make("button", "module-codegen-ui-phase-follow", "跟随");
+        follow.type = "button";
+        follow.dataset.phaseChoice = "follow";
+        follow.title = "跟随任务自动切换";
+        follow.setAttribute("aria-pressed", String(!state.moduleManualPhase));
+        follow.addEventListener("click", () => {
+            state.moduleManualPhase = null;
+            state.moduleSideView = "progress";
+            render();
+        });
+        const row = make("div", "module-codegen-ui-phase-tools");
+        row.append(control, follow);
+        return row;
+    }
+
+    function buildModulePlanPanel(task) {
+        const panel = make("section", "module-codegen-ui-plan-panel");
+        panel.append(make("h3", "", "构建计划"));
+        const items = listOf(task?.plan);
+        if (!items.length) {
+            const label = task?.reconnecting ? "正在恢复任务连接…"
+                : task?.error ? task.error
+                : task?.cancelled ? "已取消生成。"
+                : task?.finishedAt ? task.message || "本次未生成计划。"
+                : task ? "正在整理需求，生成计划…" : "提交需求后，计划会逐条显示在这里。";
+            const status = make("p", "module-codegen-ui-empty", label);
+            status.setAttribute("role", "status");
+            panel.append(status);
+        } else {
+            const cards = make("ol", "module-codegen-ui-plan-list");
+            items.forEach((item, index) => {
+                const card = make("li", "module-codegen-ui-plan-card");
+                card.style.setProperty("--codegen-plan-index", String(index));
+                const words = make("div", "module-codegen-ui-plan-copy");
+                words.append(make("strong", "", text(item.title)), make("p", "", text(item.goal)));
+                card.append(make("span", "module-codegen-ui-plan-index", String(index + 1).padStart(2, "0")), words);
+                cards.append(card);
+            });
+            panel.append(cards);
+        }
+        if (task && !task.finishedAt && !task.sessionId) {
+            const cancel = button("取消生成", "", "module-codegen-ui-button is-small");
+            cancel.disabled = Boolean(task.submitting || task.stopping);
+            cancel.addEventListener("click", () => void stopGeneration(task));
+            panel.append(cancel);
+        }
+        return panel;
+    }
+
+    function animateModulePlan() {
+        const task = state.generation;
+        const cards = root.querySelector(".module-codegen-ui-plan-list");
+        const first = cards?.firstElementChild;
+        const source = root.querySelector(".module-codegen-ui-module-input");
+        if (!task?.animatePlan || !first || !source) return;
+        task.animatePlan = false;
+        if (root.closest('[data-motion="none"]')) return;
+        const from = source.getBoundingClientRect();
+        const to = first.getBoundingClientRect();
+        if (first.animate && from.width && to.width && to.left > from.left + 80
+                && to.top >= 0 && to.top < innerHeight && from.top >= 0 && from.top < innerHeight) {
+            const flying = first.cloneNode(true);
+            flying.classList.add("module-codegen-ui-plan-flight");
+            flying.setAttribute("aria-hidden", "true");
+            Object.assign(flying.style, { left: to.left + "px", top: to.top + "px", width: to.width + "px" });
+            document.body.append(flying);
+            first.classList.add("is-flight-target");
+            const x = from.right - from.width * .24 - to.left;
+            const y = from.top + 10 - to.top;
+            const flight = flying.animate([
+                { transform: `translate(${x}px, ${y}px) scale(.4) rotate(-5deg)`, opacity: 0 },
+                { transform: `translate(${x * .58}px, ${y * .38 - 20}px) scale(.78) rotate(-3deg)`, opacity: .95, offset: .53 },
+                { transform: "translate(0, 0) scale(1)", opacity: 1 }
+            ], { duration: 540, easing: "cubic-bezier(.2,.72,.35,1)", fill: "both" });
+            const reveal = () => {
+                flying.remove();
+                first.classList.remove("is-flight-target");
+            };
+            flight.onfinish = reveal;
+            flight.oncancel = reveal;
+        }
+        cards.classList.add("is-arriving");
+        // Give the owning list a lifetime independent of status polling.
+        setTimeout(() => {
+            cards.classList.remove("is-arriving");
+        }, 700);
     }
 
     function buildModulePromptPanel() {
@@ -2508,7 +2647,9 @@ export default async function mount(root, context) {
         generateButton.disabled = state.busy || state.readingAttachments;
         generateButton.addEventListener("click", () => configured ? generate("module") : connectModuleModel(prompt));
         composer.append(attachment, picker, prompt, generateButton);
-        body.append(options, composer);
+        const toolbar = make("div", "module-codegen-ui-composer-options");
+        toolbar.append(options, buildModulePhaseSwitch());
+        body.append(toolbar, composer);
         if (state.attachments.length) {
             const files = make("div", "module-codegen-ui-module-toolbar");
             state.attachments.forEach((file, index) => {
@@ -2522,7 +2663,11 @@ export default async function mount(root, context) {
             });
             body.append(files);
         }
-        body.append(make("p", "module-codegen-ui-module-metric", moduleTokenRate(state.generation?.mode === "module" ? state.generation : null)));
+        const metric = make("div", "module-codegen-ui-composer-meta");
+        if (configured) metric.append(make("span", "", "生成时先请求计划，验证通过后再请求构建。"));
+        metric.append(make("p", "module-codegen-ui-module-metric",
+            moduleTokenRate(state.generation?.mode === "module" ? state.generation : null)));
+        body.append(metric);
         panel.append(head, body);
         return panel;
     }
@@ -2541,6 +2686,7 @@ export default async function mount(root, context) {
                 const updated = buildModuleSidePanel();
                 side.replaceWith(updated);
                 updated.querySelector('[aria-pressed="true"]').focus();
+                animateModulePlan();
             });
             views.append(control);
         }
@@ -2549,11 +2695,15 @@ export default async function mount(root, context) {
             side.append(buildRevisionPanel());
         } else {
             const timeline = make("div", "module-codegen-ui-module-timeline");
-            timeline.append(buildModuleProgressReport());
-            if (state.generation?.mode === "module" || state.session) {
-                timeline.append(buildGenerationProgressPanel("module"));
+            const phase = modulePhase();
+            timeline.dataset.codegenTimelinePhase = phase;
+            const task = state.generation?.mode === "module" ? state.generation : null;
+            if (phase === "plan") {
+                timeline.append(buildModulePlanPanel(task));
             } else {
-                timeline.append(make("p", "module-codegen-ui-empty", "提交生成需求后，这里会显示生成阶段和已用时。"));
+                timeline.append(buildModuleProgressReport());
+                if (task || state.session) timeline.append(buildGenerationProgressPanel("module"));
+                else timeline.append(make("p", "module-codegen-ui-empty", "提交需求并完成计划后，才会开始构建。"));
             }
             side.append(timeline);
         }
@@ -4070,6 +4220,12 @@ export default async function mount(root, context) {
         }
         if (previousKey) previousKey.value = "";
 
+        const previousSwitch = root.querySelector("[data-codegen-phase]");
+        const previousPhase = previousSwitch?.dataset.codegenPhase;
+        const nextSwitch = shell.querySelector("[data-codegen-phase]");
+        const focusedEntry = root.querySelector("textarea.module-codegen-ui-module-entry");
+        const restoreEntry = focusedEntry && focusedEntry === document.activeElement;
+        const restorePhaseFocus = root.contains(document.activeElement) ? document.activeElement?.dataset.phaseChoice : null;
         const previous = root.querySelector(".is-module-workspace-shell");
         if (state.mode === "module" && previous) {
             const [previousHeader, previousWorkspace, previousStatus] = previous.children;
@@ -4088,6 +4244,11 @@ export default async function mount(root, context) {
                         nextViewport.querySelector(".module-codegen-ui-preview-expand").disabled;
                     old.children[2].replaceWith(status);
                 } else {
+                    const arrivingCards = old.querySelector(".module-codegen-ui-plan-list.is-arriving");
+                    const nextCards = next.querySelector(".module-codegen-ui-plan-list");
+                    if (arrivingCards && nextCards && arrivingCards.textContent === nextCards.textContent) {
+                        nextCards.replaceWith(arrivingCards);
+                    }
                     old.replaceWith(next);
                 }
             }
@@ -4097,6 +4258,17 @@ export default async function mount(root, context) {
             root.replaceChildren(shell);
         }
         if (restoreKeyFocus && nextKey?.isConnected) nextKey.focus({ preventScroll: true });
+        if (restoreEntry) {
+            const entry = root.querySelector("textarea.module-codegen-ui-module-entry");
+            entry?.focus({ preventScroll: true });
+            entry?.setSelectionRange(focusedEntry.selectionStart, focusedEntry.selectionEnd, focusedEntry.selectionDirection);
+        }
+        if (restorePhaseFocus) root.querySelector(`[data-phase-choice="${restorePhaseFocus}"]`)?.focus({ preventScroll: true });
+        if (previousPhase && nextSwitch && previousPhase !== nextSwitch.dataset.codegenPhase) {
+            nextSwitch.classList.add("is-switching");
+            root.querySelector("[data-codegen-timeline-phase]")?.classList.add("is-phase-entering");
+        }
+        if (state.mode === "module") animateModulePlan();
         ensureModuleMirror();
         syncModuleMirrorFrames();
     }

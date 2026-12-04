@@ -343,6 +343,87 @@ class CodegenServiceTest {
         }
     }
 
+    @Test
+    void validatesPlanBeforeStartingCandidateAndReusesItInTheBuildRequest() throws Exception {
+        var context = contextWithTheme();
+        var runner = mock(CodegenProposalRunner.class);
+        var plan = context.mapper().readTree("""
+                [{"title":"设计入口","goal":"接入现有表单"},{"title":"验证行为","goal":"覆盖空输入"}]
+                """);
+        var result = context.mapper().createObjectNode().set("plan", plan);
+        var noCandidate = context.mapper().readTree("""
+                {"kind":"NO_CANDIDATE","reason":"OUT_OF_SCOPE"}
+                """);
+        var planning = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var build = new CountDownLatch(1);
+        when(runner.propose(any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+            Map<String, Object> payload = invocation.getArgument(0);
+            if (payload.containsKey("planSchema")) {
+                assertThat(payload).doesNotContainKeys("interactivePreview", "buildPlan");
+                planning.countDown();
+                assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
+                return result;
+            }
+            assertThat(payload).containsEntry("buildPlan", plan).containsEntry("interactivePreview", true);
+            build.countDown();
+            invocation.<Runnable>getArgument(1).run();
+            return noCandidate;
+        });
+        var service = service(context, runner, mock(CodegenPreviewService.class));
+        UUID id = UUID.randomUUID();
+        try {
+            service.startGeneration(id, planBuildRequest());
+            assertThat(planning.await(5, TimeUnit.SECONDS)).isTrue();
+            var waiting = service.generationTask(id.toString());
+            assertThat(waiting.stage()).isEqualTo(CodegenService.GenerationStage.PLANNING);
+            assertThat(waiting.plan()).isEmpty();
+            assertThat(waiting.sessionId()).isBlank();
+            release.countDown();
+            assertThat(build.await(5, TimeUnit.SECONDS)).isTrue();
+            var complete = awaitGeneration(service, id);
+            assertThat(complete.status()).isEqualTo(CodegenService.GenerationStatus.NO_CANDIDATE);
+            assertThat(complete.plan()).containsExactly(plan.get(0), plan.get(1));
+            assertThat(complete.events()).extracting(CodegenService.ProgressEvent::stage).containsSubsequence(
+                    CodegenService.GenerationStage.PLANNING, CodegenService.GenerationStage.WAITING_FOR_MODEL,
+                    CodegenService.GenerationStage.MODEL_OUTPUT, CodegenService.GenerationStage.VALIDATING);
+            assertThat(service.sessions()).isEmpty();
+        } finally {
+            release.countDown();
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void invalidPlanNeverStartsCandidateGeneration() throws Exception {
+        var context = contextWithTheme();
+        var runner = mock(CodegenProposalRunner.class);
+        when(runner.propose(any(), any(), any(), any(), any()))
+                .thenReturn(context.mapper().readTree("""
+                        {"plan":[{"title":"有效标题","goal":"  "}]}
+                        """));
+        var service = service(context, runner, mock(CodegenPreviewService.class));
+        UUID id = UUID.randomUUID();
+        try {
+            service.startGeneration(id, planBuildRequest());
+            var failed = awaitGeneration(service, id);
+            assertThat(failed.stage()).isEqualTo(CodegenService.GenerationStage.PLANNING);
+            assertThat(failed.status()).isEqualTo(CodegenService.GenerationStatus.FAILED);
+            assertThat(failed.message()).contains("未启动构建");
+            assertThat(failed.plan()).isEmpty();
+            assertThat(service.sessions()).isEmpty();
+            verify(runner).propose(any(), any(), any(), any(), any());
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    private static CodegenService.GenerateRequest planBuildRequest() {
+        return new CodegenService.GenerateRequest("module", "add form", "", "", "paper",
+                List.of(), List.of(), List.of(), List.of(), null, null, List.of(),
+                false, null, true, null, null, true);
+    }
+
     private CodegenService.GenerationTaskView awaitGeneration(CodegenService service, UUID id)
             throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);

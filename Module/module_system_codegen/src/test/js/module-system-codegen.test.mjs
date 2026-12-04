@@ -709,3 +709,17 @@ test("framework mount context exposes read-only module, theme and motion catalog
     assert.match(app, /function openSettings\(section = ""\)/);
     assert.match(app, /state\.settingsSection = section/);
 });
+
+test("module phase follows validated planning but respects a manually selected view", () => {
+    const phase = codegenModule.moduleGenerationPhase;
+    const plan = [{ title: "整理接口", goal: "验证现有输入输出" }];
+    assert.equal(phase(null, null), "plan");
+    assert.equal(phase({ stage: "PLANNING", error: "invalid" }, null), "plan");
+    assert.equal(phase({ stage: "PLANNING", plan }, null), "plan");
+    assert.equal(phase({ stage: "WAITING_FOR_MODEL", plan, planRevealUntil: 500 }, null, null, 499), "plan");
+    assert.equal(phase({ stage: "WAITING_FOR_MODEL", plan, planRevealUntil: 500 }, null, null, 501), "build");
+    assert.equal(phase({ stage: "MODEL_OUTPUT", plan }, null, "plan"), "plan");
+    assert.equal(phase({ stage: "PLANNING" }, null, "build"), "build");
+    assert.equal(phase(null, { buildStatus: "READY" }), "build");
+    assert.equal(codegenModule.generationProgress({ stage: "PLANNING" }, null).stage, "生成构建计划");
+});

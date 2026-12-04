@@ -3053,3 +3053,176 @@
 .module-codegen-ui-module-timeline { border-inline-start: 2px solid var(--color-line-strong); }
 .module-codegen-ui-step-row { border-radius: var(--radius-sm); }
 .module-codegen-ui-step-status { font-variant-numeric: tabular-nums; }
+
+/* Generation phase controls live beside the model controls, never inside the preview. */
+.module-codegen-ui-composer-options,
+.module-codegen-ui-composer-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+}
+
+.module-codegen-ui-composer-meta {
+    color: var(--color-text-soft);
+    font-size: .78rem;
+}
+
+.module-codegen-ui-phase-tools {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-inline-start: auto;
+}
+
+.module-codegen-ui-phase-switch {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(3.2rem, 1fr));
+    padding: 3px;
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-md);
+    background: var(--color-surface-muted, var(--color-surface-raised));
+}
+
+.module-codegen-ui-phase-switch::before {
+    position: absolute;
+    z-index: -1;
+    content: "";
+    inset: 3px auto 3px 3px;
+    width: calc((100% - 6px) / 2);
+    border-radius: var(--radius-sm);
+    border: 1px solid color-mix(in srgb, var(--color-accent) 32%, transparent);
+    background: color-mix(in srgb, var(--color-accent) 12%, var(--color-surface-raised));
+    box-sizing: border-box;
+    --codegen-phase-enter: 100%;
+}
+
+.module-codegen-ui-phase-switch[data-codegen-phase="build"]::before {
+    transform: translateX(100%);
+    --codegen-phase-enter: -100%;
+}
+
+.module-codegen-ui-phase-button,
+.module-codegen-ui-phase-follow {
+    min-height: 1.8rem;
+    padding: 0 .65rem;
+    border: 0;
+    border-radius: var(--radius-sm);
+    font: inherit;
+    font-size: .8rem;
+    color: var(--color-text-soft);
+    background: transparent;
+    cursor: pointer;
+}
+
+.module-codegen-ui-phase-button[aria-pressed="true"],
+.module-codegen-ui-phase-follow[aria-pressed="true"] {
+    color: var(--color-accent);
+    font-weight: 650;
+}
+
+.module-codegen-ui-phase-button:focus-visible,
+.module-codegen-ui-phase-follow:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 1px;
+}
+
+.module-codegen-ui-phase-switch.is-switching::before {
+    animation: module-codegen-phase-slide .26s cubic-bezier(.22,.8,.23,1) both;
+}
+
+.module-codegen-ui-module-timeline.is-phase-entering > * {
+    animation: module-codegen-phase-in .24s ease-out both;
+}
+
+.module-codegen-ui-plan-panel {
+    display: grid;
+    row-gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+}
+
+.module-codegen-ui-plan-panel h3,
+.module-codegen-ui-plan-copy p { margin: 0; }
+
+.module-codegen-ui-plan-panel h3 { font-size: .91rem; }
+.module-codegen-ui-plan-panel button { justify-self: start; }
+
+.module-codegen-ui-plan-list {
+    display: grid;
+    gap: var(--space-2);
+    list-style: none;
+    padding: 0;
+    margin: 0;
+}
+
+.module-codegen-ui-plan-card {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-md);
+    color: var(--color-text);
+    background: var(--color-surface-raised);
+    box-shadow: 0 3px 10px color-mix(in srgb, var(--color-text) 9%, transparent);
+    box-sizing: border-box;
+}
+
+.module-codegen-ui-plan-index {
+    min-width: 1.8rem;
+    border-radius: var(--radius-sm);
+    color: var(--color-accent);
+    background: color-mix(in srgb, var(--color-accent) 10%, transparent);
+    font-size: .73rem;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.75;
+    text-align: center;
+}
+
+.module-codegen-ui-plan-copy {
+    font-size: .84rem;
+    overflow-wrap: anywhere;
+}
+
+.module-codegen-ui-plan-copy p {
+    margin-top: .18rem;
+    font-size: .78rem;
+    color: var(--color-text-soft);
+}
+
+.module-codegen-ui-plan-flight {
+    position: fixed;
+    pointer-events: none;
+    transform-origin: left top;
+    z-index: 25;
+}
+
+.module-codegen-ui-plan-card.is-flight-target { visibility: hidden; }
+
+.module-codegen-ui-plan-list.is-arriving .module-codegen-ui-plan-card:not(.is-flight-target) {
+    animation: module-codegen-phase-in .22s ease-out both;
+    animation-delay: calc(var(--codegen-plan-index, 0) * 45ms);
+}
+
+@keyframes module-codegen-phase-slide {
+    from { translate: var(--codegen-phase-enter) 0; }
+    to { translate: 0 0; }
+}
+
+@keyframes module-codegen-phase-in {
+    from { opacity: 0; transform: translateY(7px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+[data-motion="none"] .module-codegen-ui-phase-switch.is-switching::before,
+[data-motion="none"] .module-codegen-ui-module-timeline.is-phase-entering > *,
+[data-motion="none"] .module-codegen-ui-plan-list.is-arriving .module-codegen-ui-plan-card {
+    animation: none;
+}
+
+[data-motion="none"] .module-codegen-ui-plan-card.is-flight-target { visibility: visible; }
+[data-motion="none"] .module-codegen-ui-plan-flight { display: none; }
