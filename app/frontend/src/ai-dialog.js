@@ -574,6 +574,11 @@ export function mountAiDialog({
         throw new Error(`AI 对话框缺少节点：${missing[0]}`);
     }
 
+    // WAAPI owns these surfaces; theme transitions must not compete for the same properties.
+    nodes.launcher.style.transitionProperty = "none";
+    nodes.composer.style.transitionProperty = "none";
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const morphHit = dock.querySelector("#ai-morph-hit");
     const timers = new Set();
     const memoryCard = dock.querySelector("#ai-memory-confirmation");
     const memoryContexts = new Map();
@@ -882,6 +887,7 @@ export function mountAiDialog({
         nodes.composer.style.transformOrigin = `${
             layout.horizontal === "right" ? "left" : "right"
         } ${layout.surfaceY === "above" ? "bottom" : "top"}`;
+        dock.style.setProperty("--ai-composer-surface-height", nodes.composer.offsetHeight + "px");
         const composerTopOffset = layout.composerBox.top - rect.top;
         const composerBottomOffset = layout.composerBox.bottom - rect.top;
         const planOffset = layout.vertical === "above"
@@ -2051,20 +2057,42 @@ export function mountAiDialog({
         updateSurfaces();
     }
 
-    // 先用变更后布局测量终点，再以旧尺寸和颜色作为首帧做“入口形变”；新动画会取消
-    // 上一组动画，finished 回调还会核对句柄，防止旧动画把新状态提前标记为完成。
-    function animateDockTransition({
-        expanded,
-        beforeRect,
-        beforeStyle,
-        beforeIconRect
-    }) {
-        dialog.morphAnimation?.cancel();
-        dialog.iconAnimation?.cancel();
-        dialog.contentAnimation?.cancel();
+    function captureDockFrame() {
+        const shell = nodes.launcher.getBoundingClientRect();
+        const style = getComputedStyle(nodes.launcher);
+        // ComputedStyle is live. Copy the values before cancelling a running animation.
+        const radius = style.borderRadius.endsWith("%")
+            ? Math.min(shell.width, shell.height) * Number.parseFloat(style.borderRadius) / 100 + "px"
+            : style.borderRadius;
+        return {
+            shell,
+            icon: nodes.launcherIcon.getBoundingClientRect(),
+            opacity: Number(getComputedStyle(nodes.composer).opacity),
+            paint: {
+                borderColor: style.borderColor, borderWidth: style.borderWidth,
+                borderRadius: radius, backgroundColor: style.backgroundColor, color: style.color
+            }
+        };
+    }
+
+    function stopDockMorph() {
+        const active = [dialog.morphAnimation, dialog.iconAnimation, dialog.contentAnimation];
         dialog.morphAnimation = null;
         dialog.iconAnimation = null;
         dialog.contentAnimation = null;
+        dialog.morphing = false;
+        dock.dataset.morphing = "false";
+        delete dock.dataset.morph;
+        dock.dataset.draggable = String(canDragAiDock(dialog));
+        active.forEach((animation) => animation?.cancel());
+    }
+
+    function onReducedMotionChange(event) {
+        if (event.matches) stopDockMorph();
+    }
+
+    function animateDockTransition(expanded, before, interrupted) {
+        stopDockMorph();
         const iconInSendButton = nodes.sendIcon.contains(nodes.launcherIcon);
         if (expanded && !iconInSendButton) {
             nodes.sendIcon.append(nodes.launcherIcon);
@@ -2074,137 +2102,90 @@ export function mountAiDialog({
         renderAiIcon();
 
         const style = getComputedStyle(dock);
-        const duration = parseCssDuration(
-            style.getPropertyValue("--duration-normal"),
-            240
-        );
-        if (duration <= 0
-            || typeof nodes.launcher.animate !== "function"
-            || typeof nodes.launcherIcon.animate !== "function") {
-            dialog.morphing = false;
-            dock.dataset.morphing = "false";
-            dock.dataset.draggable = String(canDragAiDock(dialog));
-            delete dock.dataset.morph;
-            return;
-        }
+        const themedDuration = parseCssDuration(style.getPropertyValue("--duration-normal"), 240);
+        if (reducedMotion.matches || themedDuration <= 0
+            || typeof nodes.launcher.animate !== "function") return;
 
-        const afterRect = nodes.launcher.getBoundingClientRect();
-        const afterStyle = getComputedStyle(nodes.launcher);
-        const afterIconRect = nodes.launcherIcon.getBoundingClientRect();
-        if (!beforeRect.width || !afterRect.width
-            || !beforeIconRect.width || !afterIconRect.width) {
-            dialog.morphing = false;
-            dock.dataset.morphing = "false";
-            delete dock.dataset.morph;
-            return;
-        }
-        const easing = style.getPropertyValue("--ease-out").trim()
-            || "cubic-bezier(0.22, 1, 0.36, 1)";
-        const iconDx = (beforeIconRect.left + (beforeIconRect.width / 2))
-            - (afterIconRect.left + (afterIconRect.width / 2));
-        const iconDy = (beforeIconRect.top + (beforeIconRect.height / 2))
-            - (afterIconRect.top + (afterIconRect.height / 2));
-        const iconScale = beforeIconRect.width / afterIconRect.width;
+        const end = captureDockFrame();
+        if (!before.shell.width || !end.shell.width || !before.icon.width || !end.icon.width) return;
+        const easing = style.getPropertyValue("--ease-out").trim() || "cubic-bezier(0.22, 1, 0.36, 1)";
+        const fullDuration = Math.min(260, themedDuration);
+        const fullDistance = Math.max(1, nodes.composer.offsetWidth - dock.offsetWidth);
+        const remaining = Math.min(1, Math.abs(end.shell.width - before.shell.width) / fullDistance);
+        const duration = interrupted ? fullDuration * Math.max(0.42, remaining) : fullDuration;
+        const right = dock.dataset.surfaceX === "left";
+        const bottom = dock.dataset.expandY === "above";
+        const translate = (x, y) => "translate3d(" + x + "px, " + y + "px, 0)";
+        const origin = translate(
+            right ? before.shell.right - end.shell.right : before.shell.left - end.shell.left,
+            bottom ? before.shell.bottom - end.shell.bottom : before.shell.top - end.shell.top
+        );
+        const center = (rect) => ({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+        const fromIcon = center(before.icon);
+        // During closing the icon is already back in the stretching shell, centered by its grid.
+        const toIcon = center(expanded ? end.icon : before.shell);
+        const shellFrame = (frame, transform) => ({
+            width: frame.shell.width + "px", height: frame.shell.height + "px", ...frame.paint, transform
+        });
+        const from = shellFrame(before, origin);
+        const to = shellFrame(end, translate(0, 0));
+        const press = expanded && !interrupted && before.shell.width <= dock.offsetWidth + 1;
+        const pressOffset = 0.12;
+        const shellFrames = press
+            ? [{ ...from, offset: 0, easing: "ease-out" },
+                { ...from, width: before.shell.width * 0.97 + "px",
+                    height: before.shell.height * 0.97 + "px", offset: pressOffset, easing }, to]
+            : [from, to];
 
         dialog.morphing = true;
         dock.dataset.morphing = "true";
         dock.dataset.draggable = "false";
         dock.dataset.morph = expanded ? "opening" : "closing";
-        const morphAnimation = nodes.launcher.animate(
-            [
-                {
-                    width: `${beforeRect.width}px`,
-                    height: `${beforeRect.height}px`,
-                    borderColor: beforeStyle.borderColor,
-                    borderWidth: beforeStyle.borderWidth,
-                    borderRadius: beforeStyle.borderRadius,
-                    backgroundColor: beforeStyle.backgroundColor,
-                    color: beforeStyle.color
-                },
-                {
-                    width: `${afterRect.width}px`,
-                    height: `${afterRect.height}px`,
-                    borderColor: afterStyle.borderColor,
-                    borderWidth: afterStyle.borderWidth,
-                    borderRadius: afterStyle.borderRadius,
-                    backgroundColor: afterStyle.backgroundColor,
-                    color: afterStyle.color
-                }
-            ],
-            { duration, easing, fill: "none" }
-        );
+        const morphAnimation = nodes.launcher.animate(shellFrames, {
+            duration, easing: press ? "linear" : easing, fill: "both"
+        });
+        const iconStart = { transform: translate(fromIcon.x - toIcon.x, fromIcon.y - toIcon.y)
+            + " scale(" + before.icon.width / end.icon.width + ")" };
+        const iconEnd = { transform: translate(0, 0) + " scale(1)" };
         const iconAnimation = nodes.launcherIcon.animate(
-            [
-                {
-                    transform: `translate3d(${iconDx}px, ${iconDy}px, 0) scale(${iconScale})`
-                },
-                { transform: "translate3d(0, 0, 0) scale(1)" }
-            ],
-            { duration, easing, fill: "none" }
+            press ? [iconStart, { ...iconStart, offset: pressOffset, easing }, iconEnd] : [iconStart, iconEnd],
+            { duration, easing: press ? "linear" : easing, fill: "both" }
         );
         const contentAnimation = nodes.composer.animate(
-            expanded
-                ? [
-                    { opacity: 0, offset: 0 },
-                    { opacity: 0, offset: 0.42 },
-                    { opacity: 1, offset: 1 }
-                ]
-                : [
-                    { opacity: 1, offset: 0 },
-                    { opacity: 0.12, offset: 0.58 },
-                    { opacity: 0, offset: 1 }
-                ],
-            { duration, easing, fill: "forwards" }
+            expanded && !interrupted
+                ? [{ opacity: before.opacity }, { opacity: 0, offset: 0.32 }, { opacity: 1 }]
+                : [{ opacity: before.opacity }, { opacity: expanded ? 1 : 0 }],
+            { duration, easing: expanded ? "linear" : "ease-out", fill: "both" }
         );
         dialog.morphAnimation = morphAnimation;
         dialog.iconAnimation = iconAnimation;
         dialog.contentAnimation = contentAnimation;
-        void Promise.allSettled([
-            morphAnimation.finished,
-            iconAnimation.finished,
-            contentAnimation.finished
-        ])
+        void Promise.allSettled([morphAnimation.finished, iconAnimation.finished, contentAnimation.finished])
             .then(() => {
-                if (dialog.morphAnimation !== morphAnimation) return;
-                dialog.morphAnimation = null;
-                dialog.iconAnimation = null;
-                dialog.contentAnimation = null;
-                dialog.morphing = false;
-                dock.dataset.morphing = "false";
-                dock.dataset.draggable = String(canDragAiDock(dialog));
-                delete dock.dataset.morph;
+                if (dialog.morphAnimation === morphAnimation) stopDockMorph();
             });
     }
 
-    // 状态入口集中触发一次派生渲染，并在浏览器完成布局后应用目标焦点。focus 参数
-    // 仅指定面板内安全目标；隐藏或不存在的节点不会被强行聚焦。
     function setState({
         mode = dialog.mode,
         composerOpen = dialog.composerOpen,
         panelOpen = dialog.panelOpen,
         focus = null
     } = {}) {
-        const wasComposerOpen = dialog.composerOpen;
-        const beforeRect = nodes.launcher.getBoundingClientRect();
-        const beforeStyle = getComputedStyle(nodes.launcher);
-        const beforeIconRect = nodes.launcherIcon.getBoundingClientRect();
+        const before = dialog.composerOpen !== composerOpen ? captureDockFrame() : null;
+        const interrupted = dialog.morphing;
         dialog.mode = mode;
         dialog.composerOpen = composerOpen;
         dialog.panelOpen = panelOpen;
-        if (!["running", "completed"].includes(mode)) {
-            dialog.popoverOpen = false;
-        }
+        if (!["running", "completed"].includes(mode)) dialog.popoverOpen = false;
         renderAll();
-        if (wasComposerOpen !== composerOpen) {
-            animateDockTransition({
-                expanded: composerOpen,
-                beforeRect,
-                beforeStyle,
-                beforeIconRect
-            });
-        }
+        if (before) animateDockTransition(composerOpen, before, interrupted);
         if (focus) {
-            window.requestAnimationFrame(() => focus.focus({ preventScroll: true }));
+            window.requestAnimationFrame(() => {
+                if (dialog.composerOpen === composerOpen && !focus.closest("[inert]")) {
+                    focus.focus({ preventScroll: true });
+                }
+            });
         }
     }
 
@@ -3159,7 +3140,7 @@ export function mountAiDialog({
     function onLauncherClick() {
         if (Date.now() < dialog.suppressClickUntil
             || dialog.dragging
-            || dialog.morphing
+            || (dialog.morphing && dialog.composerOpen)
             || dialog.snapAnimating) {
             return;
         }
@@ -3200,6 +3181,14 @@ export function mountAiDialog({
         if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
             event.preventDefault();
             submitGoal();
+        }
+    }
+
+    function onMorphKeyDown(event) {
+        if (event.key === "Escape" && !event.defaultPrevented && dialog.morphing
+            && dialog.composerOpen && !dock.contains(event.target)) {
+            event.preventDefault();
+            collapseAndReset();
         }
     }
 
@@ -3529,6 +3518,11 @@ export function mountAiDialog({
     nodes.taskMode?.addEventListener("click", () => switchConversationMode("task"));
     nodes.chatMode?.addEventListener("click", () => switchConversationMode("chat"));
     nodes.newChat?.addEventListener("click", () => void startNewChat());
+    morphHit.addEventListener("click", () => {
+        if (dialog.morphing && dialog.composerOpen) collapseAndReset();
+    });
+    reducedMotion.addEventListener("change", onReducedMotionChange);
+    document.addEventListener("keydown", onMorphKeyDown);
     dock.addEventListener("keydown", onDockKeyDown);
     document.addEventListener("pointerdown", onDocumentPointerDown);
     window.addEventListener("resize", onWindowResize);
@@ -3644,6 +3638,8 @@ export function mountAiDialog({
             dialog.runGeneration += 1;
             stop();
             attachments.destroy();
+            reducedMotion.removeEventListener("change", onReducedMotionChange);
+            document.removeEventListener("keydown", onMorphKeyDown);
             window.removeEventListener("pagehide", stop);
             window.removeEventListener("resize", onWindowResize);
             document.removeEventListener("pointerdown", onDocumentPointerDown);
