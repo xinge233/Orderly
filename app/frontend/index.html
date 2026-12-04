@@ -132,9 +132,6 @@
                 <p id="ai-chat-attachment-status" role="status"></p>
             </div>
             <form class="ai-composer__form" id="ai-composer-form">
-                <button class="text-button ai-chat-attach-button" id="ai-chat-attach" type="button" hidden
-                        aria-label="添加文件（也可拖入对话框或 AI 球）">＋附件</button>
-                <input id="ai-chat-attachment-input" type="file" accept=".txt,.md,.csv,.json,.pdf,.docx" multiple hidden />
                 <input
                     class="ai-inline-api-key"
                     id="ai-inline-api-key"
@@ -151,17 +148,22 @@
                     maxlength="600"
                     placeholder="告诉 AI 你想整理什么；当前仅演示界面，不会执行操作"
                 ></textarea>
-                <span class="ai-demo-badge">
-                    <span class="ai-demo-badge__full">输入 API Key 接入</span>
-                    <span class="ai-demo-badge__compact">接入 AI</span>
-                </span>
-                <button class="ai-icon-button" id="ai-composer-close" type="button" aria-label="收起 AI 输入框">
-                    <span data-icon="close" aria-hidden="true"></span>
-                </button>
-                <button class="ai-send-button" id="ai-send-button" type="submit">
-                    <span class="ai-send-button__icon" id="ai-send-icon" aria-hidden="true"></span>
-                    <span>确认</span>
-                </button>
+                <div class="ai-composer__actions">
+                    <button class="text-button ai-chat-attach-button" id="ai-chat-attach" type="button" hidden
+                            aria-label="添加文件（也可拖入对话框或 AI 球）">＋附件</button>
+                    <input id="ai-chat-attachment-input" type="file" accept=".txt,.md,.csv,.json,.pdf,.docx" multiple hidden />
+                    <span class="ai-demo-badge">
+                        <span class="ai-demo-badge__full">输入 API Key 接入</span>
+                        <span class="ai-demo-badge__compact">接入 AI</span>
+                    </span>
+                    <button class="ai-icon-button" id="ai-composer-close" type="button" aria-label="收起 AI 输入框">
+                        <span data-icon="close" aria-hidden="true"></span>
+                    </button>
+                    <button class="ai-send-button" id="ai-send-button" type="submit">
+                        <span class="ai-send-button__icon" id="ai-send-icon" aria-hidden="true"></span>
+                        <span>确认</span>
+                    </button>
+                </div>
             </form>
         </section>
 

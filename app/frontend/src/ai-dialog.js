@@ -152,6 +152,7 @@ export function invocationEventModuleId(event, startedAt = 0) {
  * @param {number} [input.gap=12] 面板间距
  * @param {number} [input.composerWidth=720] 首选输入区宽度
  * @param {number} [input.composerHeight=68] 输入区高度
+ * @param {number} [input.composerAnchorOffset] 输入行中心距输入区顶部的距离
  * @param {number} [input.planWidth=460] 首选面板宽度
  * @param {number} [input.planContentHeight=420] 计划内容自然高度
  * @param {boolean} [input.composerOpen=true] 输入区是否打开
@@ -179,6 +180,7 @@ export function resolveAiSurfaceLayout({
     gap = 12,
     composerWidth = 720,
     composerHeight = 68,
+    composerAnchorOffset = composerHeight / 2,
     planWidth = AI_PANEL_WIDTH_LIMITS.default,
     planContentHeight = 420,
     composerOpen = true
@@ -198,7 +200,7 @@ export function resolveAiSurfaceLayout({
     );
     const resolvedComposerWidth = Math.min(composerWidth, availableWidth);
     const resolvedPlanWidth = Math.min(planWidth, availableWidth);
-    const centeredTop = dockBottom - (dockHeight + composerHeight) / 2;
+    const centeredTop = dockBottom - dockHeight / 2 - composerAnchorOffset;
     const composerTop = Math.max(margin, Math.min(centeredTop, viewportHeight - margin - composerHeight));
     const composerBottom = composerTop + composerHeight;
     const composerBox = horizontal === "right"
@@ -839,13 +841,16 @@ export function mountAiDialog({
             composerOpen: dialog.composerOpen
         };
         const preferred = resolveAiSurfaceLayout(geometry);
+        dock.dataset.surfaceX = preferred.horizontal;
+        // Leave auxiliary rows toward the roomier vertical side, and align the
+        // editable row rather than the entire panel with the launcher center.
+        dock.dataset.composerRow = rect.top + rect.height / 2 < viewportHeight / 2 ? "first" : "last";
         dock.style.setProperty("--ai-composer-current-width", `${preferred.composerWidth}px`);
-        // Width changes can wrap attachment chips or the composer controls.
-        const measuredHeight = nodes.composer.offsetHeight || composerHeight;
-        const layout = measuredHeight === composerHeight
-            ? preferred
-            : resolveAiSurfaceLayout({ ...geometry, composerHeight: measuredHeight });
-        dock.dataset.surfaceX = layout.horizontal;
+        const layout = resolveAiSurfaceLayout({
+            ...geometry,
+            composerHeight: nodes.composer.offsetHeight || composerHeight,
+            composerAnchorOffset: nodes.composerForm.offsetTop + nodes.composerForm.offsetHeight / 2
+        });
         dock.dataset.surfaceY = layout.vertical;
         nodes.plan.style.width = `${layout.planWidth}px`;
         nodes.plan.style.maxHeight = `${layout.maxPlanHeight}px`;
@@ -2474,7 +2479,7 @@ export function mountAiDialog({
         }
     }
 
-    function switchConversationMode(mode) {
+    function switchConversationMode(mode, { focusInput = true } = {}) {
         if (dialog.busy || (mode === "chat" && !dialog.chatEnabled)) return;
         if (mode === "chat") expireChatContext();
         dialog.conversationMode = mode;
@@ -2486,7 +2491,7 @@ export function mountAiDialog({
             mode: chatting ? "chatting" : configured ? "composing" : "unconfigured",
             composerOpen: true,
             panelOpen: chatting,
-            focus: configured ? nodes.composerInput : nodes.inlineKey
+            focus: focusInput ? (configured ? nodes.composerInput : nodes.inlineKey) : null
         });
     }
 
@@ -2559,11 +2564,11 @@ export function mountAiDialog({
         }
     }
 
-    function openComposer() {
+    function openComposer({ focusInput = true } = {}) {
         if (!dialog.enabled) return;
         void showMemoryGreeting();
         if (dialog.conversationMode === "chat") {
-            switchConversationMode("chat");
+            switchConversationMode("chat", { focusInput });
             return;
         }
         clearPlan();
@@ -2575,7 +2580,7 @@ export function mountAiDialog({
             mode: configured ? "composing" : "unconfigured",
             composerOpen: true,
             panelOpen: false,
-            focus: configured ? nodes.composerInput : nodes.inlineKey
+            focus: focusInput ? (configured ? nodes.composerInput : nodes.inlineKey) : null
         });
     }
 
@@ -3456,7 +3461,7 @@ export function mountAiDialog({
             opened: dialog.composerOpen,
             busy: dialog.busy || memoryPending
         }),
-        openComposer,
+        openComposer: () => openComposer({ focusInput: false }),
         changed: updateSurfaces,
         notice: (message) => onNotice(message, { error: true })
     });

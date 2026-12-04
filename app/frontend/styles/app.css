@@ -2408,6 +2408,8 @@ body.is-navigation-dragging * {
 }
 
 .ai-composer {
+    display: flex;
+    flex-direction: column;
     right: 0;
     bottom: 0;
     width: min(var(--ai-composer-current-width), calc(100vw - var(--space-6)));
@@ -2498,18 +2500,38 @@ body.is-navigation-dragging * {
 
 .ai-composer__form {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "input actions";
+    flex: 1;
     align-items: center;
     gap: var(--space-2);
     min-height: var(--ai-composer-height);
-    padding: 6px 7px 6px var(--space-4);
+    padding: 6px var(--space-3);
     border: 0;
     border-radius: var(--ai-composer-radius);
     background: transparent;
 }
 
-.ai-composer__form:has(.ai-chat-attach-button:not([hidden])) {
-    grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+.ai-dock[data-surface-x="left"] .ai-composer__form {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: "actions input";
+}
+
+.ai-dock[data-composer-row="first"] .ai-composer__form {
+    order: -1;
+}
+
+.ai-composer__form :is(textarea, .ai-inline-api-key) {
+    grid-area: input;
+    min-width: 0;
+}
+
+.ai-composer__actions {
+    grid-area: actions;
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    white-space: nowrap;
 }
 
 .ai-launcher[data-file-drop], .ai-composer[data-file-drop] {
@@ -4133,10 +4155,6 @@ body.is-navigation-dragging * {
 
     .ai-demo-badge__compact {
         display: inline;
-    }
-
-    .ai-composer__form {
-        grid-template-columns: minmax(0, 1fr) auto auto auto;
     }
 
     .ai-plan-panel {
