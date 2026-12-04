@@ -1533,3 +1533,63 @@ textarea.materials-ui-field-control {
 .materials-ui-graph-edge-label[data-dragging="true"] {
     opacity: 0.2;
 }
+
+
+.materials-ui-graph-edge[data-trace="dim"] {
+    opacity: 0.16;
+}
+
+.materials-ui-graph-edge[data-trace="lit"] {
+    opacity: 1;
+}
+
+.materials-ui-graph-edge[data-dragging="true"] {
+    opacity: 0.2;
+}
+
+.materials-ui-graph-trace-glow {
+    fill: none;
+    stroke: color-mix(in srgb, var(--materials-ui-accent) 48%, var(--color-surface-raised));
+    filter: drop-shadow(0 0 3px var(--materials-ui-accent));
+    stroke-width: 3;
+    stroke-linecap: round;
+    stroke-dasharray: 12 112;
+    vector-effect: non-scaling-stroke;
+    pointer-events: none;
+    animation: materials-ui-graph-trace-flow var(--duration-normal) linear
+        calc(var(--duration-fast) * var(--materials-trace-delay, 0)) both;
+}
+
+.materials-ui-graph-trace-glow[data-reverse="true"] {
+    animation-direction: reverse;
+}
+
+@keyframes materials-ui-graph-trace-flow {
+    from { stroke-dashoffset: 12; }
+    to { stroke-dashoffset: -100; }
+}
+
+.materials-ui-graph-trace-notice {
+    position: absolute;
+    z-index: 4;
+    padding: var(--space-1) var(--space-2);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-xs);
+    box-shadow: var(--shadow-soft);
+    background: var(--color-surface);
+    color: var(--color-text);
+    font-size: var(--font-size-caption);
+    white-space: nowrap;
+    pointer-events: none;
+}
+
+.materials-ui-graph-trace-notice.is-leaving {
+    animation: materials-ui-graph-trace-notice-out var(--duration-normal) var(--ease-out) both;
+}
+
+@keyframes materials-ui-graph-trace-notice-out {
+    to {
+        opacity: 0;
+        transform: translateX(12px);
+    }
+}

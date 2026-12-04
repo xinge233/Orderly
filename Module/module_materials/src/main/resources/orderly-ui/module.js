@@ -346,6 +346,27 @@ export function materialAutoSummaryCandidates(
  * @param {{keyword?: string, category?: string, format?: string}} filters 过滤条件
  * @returns {boolean} 是否匹配
  */
+// Relationship reachability follows both ends, even when the displayed edge has an arrow.
+export function materialGraphHopLevels(sourceId, edges) {
+    const neighbors = new Map();
+    for (const { sourceItemId, targetItemId } of edges) {
+        if (!neighbors.has(sourceItemId)) neighbors.set(sourceItemId, []);
+        if (!neighbors.has(targetItemId)) neighbors.set(targetItemId, []);
+        neighbors.get(sourceItemId).push(targetItemId);
+        neighbors.get(targetItemId).push(sourceItemId);
+    }
+    const depths = new Map([[sourceId, 0]]);
+    const queue = [sourceId];
+    for (const node of queue) {
+        for (const neighbor of neighbors.get(node) || []) {
+            if (depths.has(neighbor)) continue;
+            depths.set(neighbor, depths.get(node) + 1);
+            queue.push(neighbor);
+        }
+    }
+    return depths;
+}
+
 export function materialMatches(item, filters = {}) {
     if (!item || typeof item !== "object") {
         return false;
@@ -577,7 +598,14 @@ export default async function mount(root, context) {
     let ignoreCanvasClick = false;
     let graphNodes = [];
     let graphEdgeViews = [];
-    let graphPreview = null;
+    let graphTrace = null;
+    let traceNoticeTimer;
+    const traceNotice = make("div", "materials-ui-graph-trace-notice");
+    traceNotice.setAttribute("role", "status");
+    traceNotice.hidden = true;
+    const traceGlow = document.createElementNS(graphSvg.namespaceURI, "g");
+    traceGlow.setAttribute("aria-hidden", "true");
+    traceNotice.addEventListener("animationend", () => { traceNotice.hidden = true; });
     let graphMutationPending = false;
     const graphStorageKey = "orderly.materials.graph-nodes";
     const nodePreferences = new Map();
@@ -592,7 +620,7 @@ export default async function mount(root, context) {
     connectionPreview.classList.add("materials-ui-graph-connection-preview");
     connectionPreview.style.display = "none";
     const graphEmpty = make("p", "materials-ui-state", "当前分类没有可展示的资料。");
-    graphCanvas.append(graphSvg, graphEmpty, graphTools, overview, graphNotice);
+    graphCanvas.append(graphSvg, graphEmpty, graphTools, overview, graphNotice, traceNotice);
     graphPanel.append(graphCanvas);
 
     const detailPanel = make("aside", "materials-ui-detail");
@@ -685,6 +713,7 @@ export default async function mount(root, context) {
     const disconnectObserver = new MutationObserver(() => {
         if (!workspace.isConnected) {
             cleanupRefresh();
+            clearTimeout(traceNoticeTimer);
             graphResizeObserver.disconnect();
             viewResizeObserver.disconnect();
             disconnectObserver.disconnect();
@@ -781,7 +810,7 @@ export default async function mount(root, context) {
         resetBatchSelection();
         closeMoreMenu();
         state.view = view;
-        graphPreview = null;
+        clearGraphTrace();
         detailOpen = false;
         connectMode = false;
         cancelConnectionDrag();
@@ -885,9 +914,7 @@ export default async function mount(root, context) {
             if (target && !top.some((item) => item.id === target.id)) {
                 top.splice(Math.min(top.length, MAX_RELATION_NODES - 1), 1, target);
             }
-            visible = graphPreview
-                ? graphPreview.ids.map((id) => state.activeItems.find((item) => item.id === id)).filter(Boolean)
-                : top;
+            visible = top;
         }
         if (isGraph && !visible.some((item) => item.id === state.selectedId)) {
             state.selectedId = visible[0]?.id || "";
@@ -1065,8 +1092,8 @@ export default async function mount(root, context) {
                 return;
             }
             if (event.target.closest("[data-node-id], [data-relation-hit]")) return;
-            if (graphPreview) {
-                closeGraphPreview();
+            if (graphTrace) {
+                clearGraphTrace();
             } else if (detailOpen) {
                 detailOpen = false;
                 detailPanel.hidden = true;
@@ -1170,7 +1197,7 @@ export default async function mount(root, context) {
             ignoreCanvasClick = true;
             if (drag.moveNode) {
                 const position = graphPositions.get(drag.sourceId);
-                if (!graphPreview) rememberGraphNode(drag.sourceId, { position });
+                rememberGraphNode(drag.sourceId, { position });
                 cancelConnectionDrag();
                 return;
             }
@@ -1196,7 +1223,7 @@ export default async function mount(root, context) {
         graphCanvas.addEventListener("keydown", (event) => {
             if (event.key !== "Escape") return;
             if (connectionDrag) cancelConnectionDrag(true);
-            else closeGraphPreview();
+            else clearGraphTrace();
         });
     }
 
@@ -1299,38 +1326,92 @@ export default async function mount(root, context) {
         }
     }
 
-    function toggleGraphPreview(item) {
-        if (graphPreview?.id === item.id) {
-            closeGraphPreview();
-            return;
-        }
-        const edges = [...graphEdges(sortedFilteredItems({ keyword: "" }).slice(0, MAX_RELATION_NODES)),
-            ...activeSavedRelations(state.activeItems)];
-        const neighbors = new Set();
+    function graphTraceDetails(id) {
+        const edges = graphEdgeViews.map(({ edge }) => edge);
+        const depths = materialGraphHopLevels(id, edges);
+        const crossings = new Map();
         for (const edge of edges) {
-            if (edge.sourceItemId === item.id) neighbors.add(edge.targetItemId);
-            if (edge.targetItemId === item.id) neighbors.add(edge.sourceItemId);
+            const source = depths.get(edge.sourceItemId);
+            const target = depths.get(edge.targetItemId);
+            if (source === undefined || target === undefined) continue;
+            crossings.set(edge, { level: Math.min(source, target) + 1, reverse: source > target });
         }
-        graphPreview = {
-            id: item.id, ids: [item.id, ...neighbors].slice(0, MAX_RELATION_NODES),
-            camera: graphPreview?.camera || { ...camera }, fit: graphPreview?.fit ?? fitGraph
+        return {
+            crossings,
+            maximum: Math.max(0, ...Array.from(crossings.values(), ({ level }) => level))
         };
-        detailOpen = false;
-        fitGraph = true;
-        renderView();
-        graphSvg.focus({ preventScroll: true });
     }
 
-    function closeGraphPreview() {
-        if (!graphPreview) return;
-        const sourceId = graphPreview.id;
-        camera = graphPreview.camera;
-        fitGraph = graphPreview.fit;
-        graphPreview = null;
-        detailOpen = false;
-        renderView();
-        graphSvg.querySelector(`[data-node-id="${CSS.escape(sourceId)}"] .materials-ui-graph-port`)
-            ?.focus({ preventScroll: true });
+    function advanceGraphTrace(item, port) {
+        const { crossings, maximum } = graphTraceDetails(item.id);
+        const prior = graphTrace?.id === item.id ? graphTrace.level : 0;
+        const level = Math.min(maximum, prior + 1);
+        graphTrace = { id: item.id, level, crossings, port };
+        paintGraphTrace(true);
+        showTraceNotice(!maximum ? "无关联" : level === prior
+            ? `已显示全部 ${level} 级关联` : `${level} 级关联`);
+    }
+
+    function paintGraphTrace(animate = false) {
+        traceGlow.replaceChildren();
+        for (const port of graphSvg.querySelectorAll(".materials-ui-graph-port")) {
+            port.setAttribute("aria-pressed",
+                String(port.closest("[data-node-id]").dataset.nodeId === graphTrace?.id));
+        }
+        for (const view of graphEdgeViews) {
+            const { edge, line } = view;
+            const crossing = graphTrace?.crossings.get(edge);
+            const lit = Boolean(crossing && crossing.level <= graphTrace.level);
+            line.dataset.trace = graphTrace ? (lit ? "lit" : "dim") : "";
+            view.glow = null;
+            if (!animate || !lit || document.documentElement.dataset.motion === "none") continue;
+            const glow = document.createElementNS(graphSvg.namespaceURI, "path");
+            glow.classList.add("materials-ui-graph-trace-glow");
+            glow.setAttribute("pathLength", "100");
+            glow.dataset.reverse = String(crossing.reverse);
+            glow.style.setProperty("--materials-trace-delay",
+                String((crossing.level - 1) / Math.max(1, graphTrace.level / 8)));
+            glow.setAttribute("d", line.getAttribute("d"));
+            view.glow = glow;
+            glow.addEventListener("animationend", () => {
+                glow.remove();
+                if (view.glow === glow) view.glow = null;
+            }, { once: true });
+            traceGlow.append(glow);
+        }
+    }
+
+    function clearGraphTrace() {
+        if (!graphTrace) return;
+        graphTrace = null;
+        clearTimeout(traceNoticeTimer);
+        traceNotice.hidden = true;
+        paintGraphTrace();
+    }
+
+    function showTraceNotice(message) {
+        clearTimeout(traceNoticeTimer);
+        traceNotice.classList.remove("is-leaving");
+        traceNotice.textContent = message;
+        traceNotice.hidden = false;
+        positionTraceNotice();
+        traceNoticeTimer = setTimeout(() => {
+            if (document.documentElement.dataset.motion === "none") {
+                traceNotice.hidden = true;
+            } else {
+                traceNotice.classList.add("is-leaving");
+            }
+        }, 850);
+    }
+
+    function positionTraceNotice() {
+        if (traceNotice.hidden || !graphTrace?.port?.isConnected) return;
+        const anchor = graphTrace.port.getBoundingClientRect();
+        const canvas = graphCanvas.getBoundingClientRect();
+        const left = Math.min(anchor.right - canvas.left + 8, canvas.width - traceNotice.offsetWidth - 8);
+        const top = Math.min(anchor.top - canvas.top - 8, canvas.height - traceNotice.offsetHeight - 8);
+        traceNotice.style.left = `${Math.max(8, left)}px`;
+        traceNotice.style.top = `${Math.max(8, top)}px`;
     }
 
     function moveGraphNode(node, position) {
@@ -1341,7 +1422,7 @@ export default async function mount(root, context) {
         updateGraphCamera();
     }
 
-    function positionGraphEdge({ edge, line, hit, label }) {
+    function positionGraphEdge({ edge, line, hit, label, glow }) {
         const { x: x1, y: y1 } = graphPositions.get(edge.sourceItemId);
         const { x: x2, y: y2 } = graphPositions.get(edge.targetItemId);
         const vertical = Math.abs(y2 - y1) >= Math.abs(x2 - x1) / 2;
@@ -1352,6 +1433,7 @@ export default async function mount(root, context) {
         const path = `M ${x1 + dx} ${y1 + dy} Q ${middleX + (vertical ? 24 : 0)} ${middleY + (vertical ? 0 : -18)} ${x2 - dx} ${y2 - dy}`;
         line.setAttribute("d", path);
         hit?.setAttribute("d", path);
+        glow?.setAttribute("d", path);
         label?.setAttribute("x", middleX);
         label?.setAttribute("y", middleY - 6);
     }
@@ -1423,7 +1505,7 @@ export default async function mount(root, context) {
         if (!width || !height) return;
         if (fitGraph) {
             const leftSpace = Math.min(250, width * 0.28);
-            camera.scale = Math.min(graphPreview ? 1.35 : 1.1,
+            camera.scale = Math.min(1.1,
                 (width - leftSpace) / graphBounds.width, height / graphBounds.height);
             camera.x = graphBounds.width / 2 - leftSpace / (2 * camera.scale);
             camera.y = graphBounds.height / 2;
@@ -1434,6 +1516,7 @@ export default async function mount(root, context) {
         const top = camera.y - worldHeight / 2;
         graphSvg.setAttribute("viewBox", [left, top, worldWidth, worldHeight].join(" "));
         if (connectionDrag?.active) updateConnectionPreview();
+        positionTraceNotice();
         const viewport = miniSvg.lastElementChild;
         if (viewport) {
             viewport.setAttribute("x", left);
@@ -1501,7 +1584,7 @@ export default async function mount(root, context) {
                 y: 120 + row * 185
             }];
         }));
-        if (!graphPreview && nodes.length === 3 && edges.length) {
+        if (nodes.length === 3 && edges.length) {
             const center = [...nodes].sort((left, right) => {
                 const degree = (item) => edges.filter((edge) =>
                     edge.sourceItemId === item.id || edge.targetItemId === item.id).length;
@@ -1512,27 +1595,13 @@ export default async function mount(root, context) {
                 positions.set(item.id, { x: width / 2 + (index ? 130 : -130), y: 365 });
             });
         }
-        if (graphPreview) {
-            const center = { x: width / 2, y: height / 2 };
-            positions.set(graphPreview.id, center);
-            const neighbors = nodes.filter((item) => item.id !== graphPreview.id);
-            const radius = Math.min(width, height) * 0.32;
-            neighbors.forEach((item, index) => {
-                const angle = 2 * Math.PI * index / neighbors.length - Math.PI / 2;
+        for (const item of nodes) {
+            const position = nodePreferences.get(item.id)?.position;
+            if (Number.isFinite(position?.x) && Number.isFinite(position?.y)) {
                 positions.set(item.id, {
-                    x: center.x + Math.cos(angle) * radius,
-                    y: center.y + Math.sin(angle) * radius
+                    x: Math.max(30, Math.min(width - 30, position.x)),
+                    y: Math.max(55, Math.min(height - 45, position.y))
                 });
-            });
-        } else {
-            for (const item of nodes) {
-                const position = nodePreferences.get(item.id)?.position;
-                if (Number.isFinite(position?.x) && Number.isFinite(position?.y)) {
-                    positions.set(item.id, {
-                        x: Math.max(30, Math.min(width - 30, position.x)),
-                        y: Math.max(55, Math.min(height - 45, position.y))
-                    });
-                }
             }
         }
         graphPositions = positions;
@@ -1645,14 +1714,13 @@ export default async function mount(root, context) {
             port.classList.add("materials-ui-graph-port");
             port.setAttribute("tabindex", "0");
             port.setAttribute("role", "button");
-            port.setAttribute("aria-label", `预览关联：${title}`);
-            port.setAttribute("aria-pressed", String(graphPreview?.id === item.id));
-            const preview = () => toggleGraphPreview(item);
-            port.addEventListener("click", preview);
+            port.setAttribute("aria-label", `逐级查看关联：${title}`);
+            const trace = () => advanceGraphTrace(item, port);
+            port.addEventListener("click", trace);
             port.addEventListener("keydown", (event) => {
                 if (event.key === "Enter" || event.key === " ") {
                     event.preventDefault();
-                    preview();
+                    trace();
                 }
             });
             const editName = () => graphLabelDialog.open(
@@ -1709,6 +1777,16 @@ export default async function mount(root, context) {
             });
             graphSvg.append(group);
         });
+        graphSvg.append(traceGlow);
+        if (graphTrace && !positions.has(graphTrace.id)) clearGraphTrace();
+        if (graphTrace) {
+            const { crossings, maximum } = graphTraceDetails(graphTrace.id);
+            graphTrace.crossings = crossings;
+            graphTrace.level = Math.min(graphTrace.level, maximum);
+            graphTrace.port = graphSvg.querySelector(
+                `[data-node-id="${CSS.escape(graphTrace.id)}"] .materials-ui-graph-port`);
+        }
+        paintGraphTrace();
         updateMinimap(edges);
         if (pendingSearch) {
             pendingSearch = false;
@@ -1864,7 +1942,7 @@ export default async function mount(root, context) {
         );
         button.addEventListener("click", () => {
             state.category = value;
-            graphPreview = null;
+            clearGraphTrace();
             detailOpen = false;
             fitGraph = true;
             searchCamera = null;

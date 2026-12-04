@@ -175,6 +175,7 @@ test("module_materials refreshes only on terminal module events", async () => {
 
 test("module_materials builds stable local graph edges without duplicates", async () => {
     const {
+        materialGraphHopLevels,
         materialLocalRelations,
         materialRelationKey
     } = await import(moduleUrl);
@@ -195,6 +196,13 @@ test("module_materials builds stable local graph edges without duplicates", asyn
         )).size,
         edges.length
     );
+
+    const network = [
+        ["b", "a"], ["a", "c"], ["b", "c"], ["b", "d"], ["e", "d"], ["x", "y"]
+    ].map(([sourceItemId, targetItemId]) => ({ sourceItemId, targetItemId }));
+    assert.deepEqual(materialGraphHopLevels("a", network),
+        new Map([["a", 0], ["b", 1], ["c", 1], ["d", 2], ["e", 3]]));
+    assert.deepEqual(materialGraphHopLevels("isolated", network), new Map([["isolated", 0]]));
 });
 
 test("module_materials exposes guarded import, open, batch trash and cleanup paths", async () => {
