@@ -1,10 +1,19 @@
 .codegen-e2e-smoke,
 [data-orderly-view="codegen-e2e-smoke"] {
   box-sizing: border-box;
-  padding: var(--orderly-space-4);
-  color: var(--orderly-color-text);
-  background: var(--orderly-color-surface);
-  border: var(--orderly-border-width) solid var(--orderly-color-border);
-  border-radius: var(--orderly-radius-md);
+  padding: var(--space-4);
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
   font: inherit;
 }
+/* 验收样例同样只消费宿主暴露的设计令牌。 */
+.codegen-e2e-smoke {
+    display: grid;
+    gap: var(--space-4);
+    border-inline-start-width: 3px;
+    border-inline-start-color: var(--color-accent);
+    line-height: 1.6;
+}
+.codegen-e2e-smoke > :is(p, ul, dl) { margin: 0; }

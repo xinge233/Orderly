@@ -673,3 +673,25 @@ textarea.calendar-field {
         grid-template-columns: 1fr;
     }
 }
+/* 工作日历：左侧纸签、时间网格与等宽数字。 */
+.calendar-concept :is(.calendar-mini, .calendar-panel) {
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-lg);
+    background: var(--color-surface);
+}
+.calendar-concept :is(.calendar-mini, .calendar-panel):not(.calendar-schedule-panel) {
+    padding: var(--space-4);
+}
+.calendar-concept .calendar-schedule-panel {
+    padding: clamp(var(--space-3), 2.2vw, var(--space-6));
+    box-shadow: var(--shadow-card);
+}
+.calendar-concept .calendar-clock { font-variant-numeric: tabular-nums; letter-spacing: -0.045em; }
+.calendar-date-chip:not(.is-active) { border-color: var(--color-line); background: var(--color-surface-muted); }
+.calendar-date-chip.is-active { box-shadow: var(--shadow-card); }
+.calendar-concept-agenda-head { padding-block: var(--space-2); }
+.calendar-concept-slot > time { font-variant-numeric: tabular-nums; color: var(--color-text-soft); }
+.calendar-agenda-item {
+    background: color-mix(in srgb, var(--color-surface-raised) 80%, var(--color-secondary-soft));
+    border-inline-start: 3px solid var(--color-secondary);
+}

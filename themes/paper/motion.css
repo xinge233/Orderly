@@ -134,7 +134,7 @@
     @keyframes orderly-view-enter {
         from {
             opacity: 0;
-            transform: translateY(8px);
+            transform: translateY(6px);
         }
         to {
             opacity: 1;

@@ -3029,3 +3029,27 @@
     border: 1px solid var(--color-line);
     border-radius: var(--radius-sm);
 }
+/* 生成器：把编辑器、目标选择和执行记录组织为一套控制台。 */
+.module-codegen-ui-header {
+    padding-block-end: var(--space-4);
+    border-block-end: 1px solid var(--color-line);
+}
+.module-codegen-ui-tabs {
+    background: var(--color-surface-muted);
+    border-radius: var(--radius-md);
+}
+.module-codegen-ui-tab:focus-visible { outline-offset: 1px; }
+.module-codegen-ui-shell :is(.module-codegen-ui-composer, .module-codegen-ui-target-panel) {
+    border-color: var(--color-line);
+    border-radius: var(--radius-lg);
+    background-color: var(--color-surface-raised);
+    box-shadow: var(--shadow-card);
+}
+.module-codegen-ui-editor {
+    border-color: var(--color-line);
+    background-color: var(--color-surface);
+    line-height: 1.65;
+}
+.module-codegen-ui-module-timeline { border-inline-start: 2px solid var(--color-line-strong); }
+.module-codegen-ui-step-row { border-radius: var(--radius-sm); }
+.module-codegen-ui-step-status { font-variant-numeric: tabular-nums; }

@@ -1183,3 +1183,29 @@
 .fs-ui.is-file-dragging .fs-ui-drop-directory {
     display: grid;
 }
+/* 文件工作区：路径工具条与阅读面板分层，保留列表、预览和拖放状态。 */
+.fs-ui-header {
+    padding-block-end: var(--space-4);
+    border-block-end: 1px solid var(--color-line);
+}
+.fs-ui-heading__icon {
+    border: 1px solid var(--color-line);
+    background: var(--color-secondary-soft);
+    color: var(--color-secondary);
+}
+.fs-ui-toolbar {
+    padding: var(--space-2);
+    border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--color-surface) 84%, var(--color-surface-muted));
+}
+.fs-ui-detail {
+    border-color: var(--color-line);
+    border-radius: var(--radius-lg);
+    background-color: var(--color-surface-raised);
+    box-shadow: var(--shadow-card);
+}
+.fs-ui-preview__editor {
+    background-color: var(--color-surface-muted);
+    line-height: 1.7;
+}
+.fs-ui-file-name { color: var(--color-text); }

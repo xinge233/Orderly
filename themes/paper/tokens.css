@@ -1,22 +1,22 @@
 @layer orderly.theme {
     html[data-theme="paper"] {
-        --color-canvas: #f1f2ee;
-        --color-canvas-deep: #e5e8e2;
-        --color-sidebar: #f5f6f2;
-        --color-surface: #fbfcf9;
-        --color-surface-raised: #ffffff;
-        --color-surface-muted: #eef1ec;
-        --color-surface-strong: #dfe4dd;
-        --color-text: #202723;
-        --color-text-soft: #58645d;
-        --color-text-faint: #68746d;
-        --color-line: #d8ded8;
-        --color-line-strong: #bec8c1;
-        --color-accent: #a84f35;
-        --color-accent-strong: #7f3926;
-        --color-accent-soft: #f2e3dc;
-        --color-accent-contrast: #fffaf7;
-        --color-secondary: #2e675b;
+        --color-canvas: #f4f1ea;
+        --color-canvas-deep: #e9e2d5;
+        --color-sidebar: #f5f0e7;
+        --color-surface: #faf7f0;
+        --color-surface-raised: #fffdf8;
+        --color-surface-muted: #eee9de;
+        --color-surface-strong: #e4ddcf;
+        --color-text: #202c2a;
+        --color-text-soft: #465653;
+        --color-text-faint: #586762;
+        --color-line: #ddd6c9;
+        --color-line-strong: #aaa99b;
+        --color-accent: #975139;
+        --color-accent-strong: #733a28;
+        --color-accent-soft: #f0ddd0;
+        --color-accent-contrast: #fffaf1;
+        --color-secondary: #35645f;
         --color-secondary-soft: #e0ece7;
         --color-safe: #3f7458;
         --color-safe-soft: #e3eee6;
@@ -24,10 +24,10 @@
         --color-warning-soft: #f4ead4;
         --color-danger: #a33f33;
         --color-danger-soft: #f3dfdb;
-        --color-focus: #2f6f9f;
-        --color-overlay: #202521;
-        --shadow-soft: 0 24px 64px rgba(37, 51, 43, 0.13);
-        --shadow-card: 0 10px 30px rgba(37, 51, 43, 0.07);
-        --grid-line: rgba(47, 75, 61, 0.055);
+        --color-focus: #2b685c;
+        --color-overlay: #202b28;
+        --shadow-soft: 0 18px 48px rgba(47, 42, 34, .14);
+        --shadow-card: 0 2px 6px rgba(47, 42, 34, .045), 0 9px 24px rgba(47, 42, 34, .07);
+        --grid-line: rgba(75, 64, 46, .075);
     }
 }

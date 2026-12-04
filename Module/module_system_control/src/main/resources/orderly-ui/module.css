@@ -770,3 +770,25 @@
 [data-motion="none"] .module-control-ui-switch__track::after {
     transition: none;
 }
+/* 模块管理：排版沿用工作台，开关、拖放和待移除状态仍独立辨识。 */
+.module-control-ui-header {
+    padding-block-end: var(--space-4);
+    border-block-end: 1px solid var(--color-line);
+}
+.module-control-ui-panel :is(.module-control-ui-list, .module-control-ui-catalog) {
+    background-color: var(--color-surface-raised);
+    border-color: var(--color-line);
+    box-shadow: var(--shadow-card);
+}
+.module-control-ui-module-icon {
+    border-color: var(--color-line);
+    background: var(--color-secondary-soft);
+    color: var(--color-secondary);
+}
+.module-control-ui-row {
+    transition: background-color var(--duration-fast) var(--ease-out);
+}
+.module-control-ui-row:hover { background-color: var(--color-surface-muted); }
+.module-control-ui-interface-group {
+    background-color: color-mix(in srgb, var(--color-surface) 75%, var(--color-surface-muted));
+}
