@@ -651,6 +651,27 @@ test("AI composer prefers left and stays vertically centered until clamped", () 
     assert.ok(tall.planBox.bottom <= tall.composerBox.top - 12);
 });
 
+test("AI composer aligns its editable row rather than the auxiliary rows", () => {
+    for (const [dockTop, composerAnchorOffset] of [[12, 34], [420, 115], [830, 115]]) {
+        const { composerBox } = resolveAiSurfaceLayout({
+            dockTop, dockLeft: 1200, viewportWidth: 1440, viewportHeight: 900,
+            composerHeight: 149, composerAnchorOffset
+        });
+        assert.ok(composerBox.top >= 12 && composerBox.bottom <= 888);
+        assert.ok(Math.abs(composerBox.top + composerAnchorOffset - (dockTop + 29)) <= 5);
+    }
+});
+
+test("AI composer leaves the ball-side column editable and does not focus on file drop", async () => {
+    const component = await read("../src/ai-dialog.js");
+    const css = await read("../styles/app.css");
+    assert.match(css, /grid-template-areas: "input actions"/);
+    assert.match(css, /\[data-surface-x="left"\] \.ai-composer__form\s*\{[^}]*"actions input"/);
+    assert.match(component, /function openComposer\(\{ focusInput = true \}/);
+    assert.match(component, /switchConversationMode\("chat", \{ focusInput \}\)/);
+    assert.match(component, /openComposer: \(\) => openComposer\(\{ focusInput: false \}\)/);
+});
+
 test("AI composer and plan panel coexist while outside clicks only close the plan", async () => {
     const component = await read("../src/ai-dialog.js");
     const surfaces = between(component, "function updateSurfaces", "function riskLabel");
