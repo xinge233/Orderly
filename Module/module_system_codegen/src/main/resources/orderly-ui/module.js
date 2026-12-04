@@ -743,15 +743,15 @@ export default async function mount(root, context) {
         state.status = "正在接入模型…";
         render();
         try {
-            const path = modelSettingsPath(source);
-            const existing = await request(path);
-            const settings = existing?.configured ? existing : await request(path, {
-                method: "PUT", action: "configure-codegen-model", body: { mode: "DEEPSEEK", apiKey }
+            const settings = await request(modelSettingsPath(source), {
+                method: "PUT",
+                action: "configure-codegen-model",
+                body: { mode: "DEEPSEEK", apiKey, verifyConnection: true }
             });
             applyModelSettings(source, settings);
             if (!settings?.configured) throw new Error("模型服务未返回已接入状态。");
             if (source === "global") void context.refreshAiSettings?.();
-            notify("模型已接入。");
+            notify("模型连接验证成功，已接入。");
         } catch (error) {
             notify(error.message, { error: true });
         } finally {
@@ -817,7 +817,7 @@ export default async function mount(root, context) {
             try {
                 const settings = await request("/api/ai/settings", {
                     method: "PUT",
-                    body: { mode: "DEEPSEEK", apiKey }
+                    body: { mode: "DEEPSEEK", apiKey, verifyConnection: true }
                 });
                 input.value = "";
                 applyModelSettings("global", settings);
@@ -3984,7 +3984,11 @@ export default async function mount(root, context) {
 
         async function updateDedicated(clearCredentials) {
             const body = clearCredentials ? undefined : {
-                mode: "CUSTOM", baseUrl: baseUrl.value.trim(), model: model.value.trim(), apiKey: apiKey.value.trim()
+                mode: "CUSTOM",
+                baseUrl: baseUrl.value.trim(),
+                model: model.value.trim(),
+                apiKey: apiKey.value.trim(),
+                verifyConnection: true
             };
             if (body && !body.apiKey) return;
             apiKey.value = "";

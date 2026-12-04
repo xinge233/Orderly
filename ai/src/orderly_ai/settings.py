@@ -73,71 +73,74 @@ class SettingsStore:
             )
         return config
 
-    def configure(self, request: SettingsPutRequest) -> SettingsView:
-        """应用局部设置更新并递增安全策略代次。
+    def prepare(self, request: SettingsPutRequest) -> ProviderConfig:
+        """根据当前快照构造待验证配置，期间不改变正在使用的设置。"""
+        return self._next_config(request, self.snapshot())
 
-        未更换 API 地址时，空 apiKey 表示保留内存中的旧 Key；
-        只有 ``clear`` 会主动移除 Key。模式固定值和 URL 校验在持锁期间完成，
-        避免读取到半更新配置。
-        """
+    def configure(
+        self, request: SettingsPutRequest, *, expected_version: int | None = None,
+    ) -> SettingsView:
+        """原子更新内存设置，拒绝覆盖验证期间发生的配置变更。"""
         with self._lock:
             current = self._config
-            mode = request.mode or current.mode
-            api_key = request.api_key or current.api_key
-            if not api_key:
+            if expected_version is not None and current.version != expected_version:
+                raise ServiceError(409, "AI_SETTINGS_CHANGED", "AI 设置已变更，请重新确认并提交。")
+            self._config = self._next_config(request, current)
+            return self._view(self._config, allow_local_provider=self._allow_local_provider)
+
+    def _next_config(self, request: SettingsPutRequest, current: ProviderConfig) -> ProviderConfig:
+        mode = request.mode or current.mode
+        api_key = request.api_key or current.api_key
+        if not api_key:
+            raise ServiceError(
+                400,
+                "AI_API_KEY_REQUIRED",
+                "请输入 API Key。",
+            )
+
+        allow_delete_direct = (
+            current.allow_delete_direct
+            if request.allow_delete_direct is None
+            else request.allow_delete_direct
+        )
+
+        if mode == "DEEPSEEK":
+            base_url = DEEPSEEK_BASE_URL
+            model = DEEPSEEK_MODEL
+        else:
+            base_url_source = request.base_url
+            if not base_url_source and current.mode != "CUSTOM":
                 raise ServiceError(
                     400,
-                    "AI_API_KEY_REQUIRED",
-                    "请输入 API Key。",
+                    "AI_BASE_URL_REQUIRED",
+                    "自定义模式需要 API Base URL。",
                 )
-
-            allow_delete_direct = (
-                current.allow_delete_direct
-                if request.allow_delete_direct is None
-                else request.allow_delete_direct
-            )
-
-            if mode == "DEEPSEEK":
-                base_url = DEEPSEEK_BASE_URL
-                model = DEEPSEEK_MODEL
-            else:
-                base_url_source = request.base_url
-                if not base_url_source and current.mode != "CUSTOM":
-                    raise ServiceError(
-                        400,
-                        "AI_BASE_URL_REQUIRED",
-                        "自定义模式需要 API Base URL。",
-                    )
-                model_source = request.model
-                if not model_source and current.mode != "CUSTOM":
-                    raise ServiceError(
-                        400,
-                        "AI_MODEL_REQUIRED",
-                        "自定义模式需要 Model。",
-                    )
-                base_url = normalize_base_url(
-                    base_url_source if base_url_source else current.base_url,
-                    allow_local_provider=self._allow_local_provider,
+            model_source = request.model
+            if not model_source and current.mode != "CUSTOM":
+                raise ServiceError(
+                    400,
+                    "AI_MODEL_REQUIRED",
+                    "自定义模式需要 Model。",
                 )
-                model = normalize_model(
-                    model_source if model_source else current.model
-                )
-
-            if base_url != current.base_url and request.api_key is None:
-                raise ServiceError(400, "AI_API_KEY_REQUIRED", "更换 API 地址需要重新输入 API Key。")
-
-            self._config = ProviderConfig(
-                mode=mode,
-                base_url=base_url,
-                model=model,
-                api_key=api_key,
-                allow_delete_direct=allow_delete_direct,
-                version=current.version + 1,
-            )
-            return self._view(
-                self._config,
+            base_url = normalize_base_url(
+                base_url_source if base_url_source else current.base_url,
                 allow_local_provider=self._allow_local_provider,
             )
+            model = normalize_model(
+                model_source if model_source else current.model
+            )
+
+        if base_url != current.base_url and request.api_key is None:
+            raise ServiceError(400, "AI_API_KEY_REQUIRED", "更换 API 地址需要重新输入 API Key。")
+
+        return ProviderConfig(
+            mode=mode,
+            base_url=base_url,
+            model=model,
+            api_key=api_key,
+            allow_delete_direct=allow_delete_direct,
+            version=current.version + 1,
+        )
 
     def clear(self) -> SettingsView:
         """清除 Key 和安全开关，并恢复 DeepSeek 默认配置。"""

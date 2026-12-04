@@ -41,8 +41,13 @@ public final class AiContracts {
             String apiKey,
             String baseUrl,
             String model,
-            Boolean allowDeleteDirect
+            Boolean allowDeleteDirect,
+            Boolean verifyConnection
     ) {
+        public SettingsRequest(Mode mode, String apiKey, String baseUrl, String model, Boolean allowDeleteDirect) {
+            this(mode, apiKey, baseUrl, model, allowDeleteDirect, null);
+        }
+
         @Override
         public String toString() {
             return "SettingsRequest["

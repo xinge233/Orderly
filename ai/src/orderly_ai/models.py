@@ -59,6 +59,7 @@ class SettingsPutRequest(CamelModel):
     base_url: str | None = None
     model: str | None = None
     allow_delete_direct: bool | None = None
+    verify_connection: bool | None = None
 
     @field_validator("api_key")
     @classmethod

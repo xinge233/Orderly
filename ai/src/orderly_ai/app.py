@@ -190,7 +190,7 @@ def create_app(
     @app.put("/v1/settings", response_model=SettingsView, dependencies=protected)
     async def put_settings(request: SettingsPutRequest) -> SettingsView:
         """更新进程内存设置并使旧状态代次失效。"""
-        return ai_service.put_settings(request)
+        return await ai_service.update_settings(request)
 
     @app.delete(
         "/v1/settings",
@@ -207,7 +207,7 @@ def create_app(
 
     @app.put("/v1/configuration/module/settings", response_model=SettingsView, dependencies=protected)
     async def put_module_settings(request: SettingsPutRequest) -> SettingsView:
-        return ai_service.put_settings(request, "module")
+        return await ai_service.update_settings(request, "module")
 
     @app.delete("/v1/configuration/module/settings", response_model=SettingsView, dependencies=protected)
     async def delete_module_settings() -> SettingsView:

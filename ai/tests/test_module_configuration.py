@@ -311,3 +311,38 @@ def test_module_catalog_and_stream_recheck_version_after_upstream():
             await run()
 
     asyncio.run(run_with_timeout())
+
+
+def test_verified_settings_use_new_key_and_preserve_previous_settings_on_rejection():
+    attempts = []
+
+    def upstream(request):
+        credential = request.headers["authorization"]
+        attempts.append(credential)
+        if credential != "Bearer accepted-test-key":
+            return httpx.Response(401, json={"error": "rejected-test-key"})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    provider = OpenAICompatibleProvider(transport=httpx.MockTransport(upstream))
+    with TestClient(create_app(ipc_token=IPC_TOKEN, provider=provider), headers=AUTH_HEADERS) as client:
+        for path in ("/v1/settings", MODULE_SETTINGS):
+            before = client.get(path).json()
+            rejected = {"apiKey": "rejected-test-key", "verifyConnection": True}
+            failure = client.put(path, json=rejected)
+            assert failure.status_code == 502
+            assert "HTTP 401" in failure.text
+            assert rejected["apiKey"] not in failure.text
+            assert client.get(path).json() == before
+
+            success = client.put(path, json=rejected | {"apiKey": "accepted-test-key"})
+            assert success.status_code == 200
+            saved = success.json()
+            assert saved["configured"] is True
+            assert saved["settingsVersion"] == before["settingsVersion"] + 1
+
+            assert client.put(path, json=rejected).status_code == 502
+            assert client.get(path).json() == saved
+
+    assert attempts == [
+        "Bearer rejected-test-key", "Bearer accepted-test-key", "Bearer rejected-test-key",
+    ] * 2

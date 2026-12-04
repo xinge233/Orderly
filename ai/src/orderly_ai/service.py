@@ -152,6 +152,25 @@ class AIService:
         self._invalidate_settings_state(source)
         return view
 
+    async def update_settings(
+        self, request: SettingsPutRequest, source: ModelSource = "global",
+    ) -> SettingsView:
+        if not request.verify_connection:
+            return self.put_settings(request, source)
+        if not request.api_key:
+            raise ServiceError(400, "AI_API_KEY_REQUIRED", "请输入 API Key。")
+        store = self._settings_by_source[source]
+        candidate = store.prepare(request)
+        try:
+            await asyncio.wait_for(self.provider.test(candidate), timeout=10)
+        except TimeoutError as exc:
+            raise ServiceError(504, "AI_CONNECTION_TIMEOUT", "模型连接验证超时，请重试。") from exc
+        except ProviderError as exc:
+            raise provider_unavailable(exc) from exc
+        view = store.configure(request, expected_version=candidate.version - 1)
+        self._invalidate_settings_state(source)
+        return view
+
     def delete_settings(self, source: ModelSource = "global") -> SettingsView:
         """清除 Key 和安全开关。"""
         view = self._settings_by_source[source].clear()

@@ -31,6 +31,10 @@
     },
     "allowDeleteDirect": {
       "type": "boolean"
+    },
+    "verifyConnection": {
+      "description": "使用本次提交的 API Key 验证模型连接，成功后才更新设置。",
+      "type": "boolean"
     }
   },
   "allOf": [
