@@ -156,9 +156,8 @@ test("AI dock morph and snap use program duration tokens and honor none immediat
     const dialog = await read("../src/ai-dialog.js");
 
     assert.match(dialog, /getPropertyValue\("--duration-normal"\)/);
-    assert.match(dialog, /window\.matchMedia\("\(prefers-reduced-motion: reduce\)"\)/);
-    assert.match(dialog, /if \(reducedMotion\.matches \|\| themedDuration <= 0/);
-    assert.equal((dialog.match(/prefers-reduced-motion/g) || []).length, 1);
+    assert.doesNotMatch(dialog, /prefers-reduced-motion/);
+    assert.match(dialog, /if \(themedDuration <= 0/);
     assert.doesNotMatch(appCss, /prefers-reduced-motion/);
     assert.match(
         tokens,

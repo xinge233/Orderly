@@ -577,7 +577,6 @@ export function mountAiDialog({
     // WAAPI owns these surfaces; theme transitions must not compete for the same properties.
     nodes.launcher.style.transitionProperty = "none";
     nodes.composer.style.transitionProperty = "none";
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     const morphHit = dock.querySelector("#ai-morph-hit");
     const timers = new Set();
     const memoryCard = dock.querySelector("#ai-memory-confirmation");
@@ -2087,10 +2086,6 @@ export function mountAiDialog({
         active.forEach((animation) => animation?.cancel());
     }
 
-    function onReducedMotionChange(event) {
-        if (event.matches) stopDockMorph();
-    }
-
     function animateDockTransition(expanded, before, interrupted) {
         stopDockMorph();
         const iconInSendButton = nodes.sendIcon.contains(nodes.launcherIcon);
@@ -2103,7 +2098,7 @@ export function mountAiDialog({
 
         const style = getComputedStyle(dock);
         const themedDuration = parseCssDuration(style.getPropertyValue("--duration-normal"), 240);
-        if (reducedMotion.matches || themedDuration <= 0
+        if (themedDuration <= 0
             || typeof nodes.launcher.animate !== "function") return;
 
         const end = captureDockFrame();
@@ -3521,7 +3516,6 @@ export function mountAiDialog({
     morphHit.addEventListener("click", () => {
         if (dialog.morphing && dialog.composerOpen) collapseAndReset();
     });
-    reducedMotion.addEventListener("change", onReducedMotionChange);
     document.addEventListener("keydown", onMorphKeyDown);
     dock.addEventListener("keydown", onDockKeyDown);
     document.addEventListener("pointerdown", onDocumentPointerDown);
@@ -3638,7 +3632,6 @@ export function mountAiDialog({
             dialog.runGeneration += 1;
             stop();
             attachments.destroy();
-            reducedMotion.removeEventListener("change", onReducedMotionChange);
             document.removeEventListener("keydown", onMorphKeyDown);
             window.removeEventListener("pagehide", stop);
             window.removeEventListener("resize", onWindowResize);
