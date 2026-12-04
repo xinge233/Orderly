@@ -517,11 +517,6 @@ export default async function mount(root, context) {
     listPanel.append(listHeader, list, batchBar);
 
     const graphPanel = make("section", "materials-ui-graph-panel");
-    const graphHeader = make("header", "materials-ui-graph-header");
-    const graphHeading = make("div", "materials-ui-graph-heading");
-    const graphTitle = make("h2", "materials-ui-list-title", "资料关系图");
-    const graphCount = make("span", "materials-ui-count");
-    graphHeading.append(graphTitle, graphCount);
     const graphActions = make("div", "materials-ui-graph-actions");
     const analyzeButton = iconTextButton(
         context,
@@ -531,22 +526,15 @@ export default async function mount(root, context) {
     );
     const clearAnalysisButton = iconButton(context, "close", "清除 AI 分析结果");
     graphActions.append(analyzeButton, clearAnalysisButton);
-    graphHeader.append(graphHeading, graphActions);
     const graphNotice = make("p", "materials-ui-graph-notice");
+    graphNotice.setAttribute("role", "status");
+    graphNotice.hidden = true;
     const graphCanvas = make("div", "materials-ui-graph-canvas");
     const graphSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     graphSvg.classList.add("materials-ui-graph-svg");
     graphSvg.setAttribute("viewBox", "0 0 1000 620");
     graphSvg.setAttribute("role", "group");
     graphSvg.setAttribute("aria-label", "资料关系图");
-    const graphScope = make("select", "materials-ui-graph-scope");
-    graphScope.setAttribute("aria-label", "关系图搜索范围");
-    for (const [value, label] of [["category", "当前分类"], ["global", "全部资料"]]) {
-        const option = make("option", "", label);
-        option.value = value;
-        graphScope.append(option);
-    }
-    searchField.after(graphScope);
     const graphTools = make("div", "materials-ui-graph-tools");
     const overview = make("details", "materials-ui-graph-overview");
     overview.append(make("summary", "", "全局视图"));
@@ -577,9 +565,14 @@ export default async function mount(root, context) {
     let detailOpen = false;
     let pendingSearch = false;
     let connectMode = false;
+    let connectionDrag = null;
+    let graphNodes = [];
+    const connectionPreview = document.createElementNS(graphSvg.namespaceURI, "line");
+    connectionPreview.classList.add("materials-ui-graph-connection-preview");
+    connectionPreview.style.display = "none";
     const graphEmpty = make("p", "materials-ui-state", "当前分类没有可展示的资料。");
-    graphCanvas.append(graphSvg, graphEmpty, graphTools, overview);
-    graphPanel.append(graphHeader, graphNotice, graphCanvas);
+    graphCanvas.append(graphSvg, graphEmpty, graphTools, overview, graphNotice);
+    graphPanel.append(graphCanvas);
 
     const detailPanel = make("aside", "materials-ui-detail");
     body.append(categoryRail, listPanel, graphPanel, detailPanel);
@@ -761,6 +754,7 @@ export default async function mount(root, context) {
         state.view = view;
         detailOpen = false;
         connectMode = false;
+        cancelConnectionDrag();
         if (view === "relations") {
             fitGraph = true;
             pendingSearch = Boolean(state.keyword.trim());
@@ -789,7 +783,7 @@ export default async function mount(root, context) {
         const visible = source.filter((item) => materialMatches(item, {
             keyword,
             category,
-            format: state.format
+            format: state.view === "relations" ? "ALL" : state.format
         }));
         return visible.sort((left, right) => {
             if (state.sort === "title-asc") {
@@ -823,11 +817,14 @@ export default async function mount(root, context) {
         renderCategories();
 
         const isGraph = state.view === "relations";
-        graphScope.hidden = !isGraph;
+        formatSelect.hidden = isGraph;
+        sortSelect.hidden = isGraph;
         if (isGraph && categoryRail.parentElement !== graphCanvas) {
             graphPanel.prepend(controls);
+            controls.append(graphActions);
             graphCanvas.append(categoryRail, categoryResize, detailPanel);
         } else if (!isGraph && categoryRail.parentElement === graphCanvas) {
+            graphActions.remove();
             workspace.insertBefore(controls, body);
             body.prepend(categoryRail);
             body.append(detailPanel);
@@ -836,22 +833,11 @@ export default async function mount(root, context) {
         const currentCategory = sortedFilteredItems({ keyword: "" });
         let visible = sortedFilteredItems();
         if (isGraph) {
-            graphMatches = state.keyword.trim() ? sortedFilteredItems({
-                category: graphScope.value === "global" ? "ALL" : state.category
-            }) : [];
+            graphMatches = state.keyword.trim() ? visible : [];
             searchIndex = Math.min(searchIndex, Math.max(0, graphMatches.length - 1));
-            const match = graphMatches[searchIndex];
-            const linkedIds = new Set(state.relations.flatMap((edge) => {
-                if (edge.sourceItemId === match?.id) return [edge.targetItemId];
-                if (edge.targetItemId === match?.id) return [edge.sourceItemId];
-                return [];
-            }));
-            const nearby = match && graphScope.value === "global"
-                ? state.activeItems.filter((item) => linkedIds.has(item.id))
-                : [];
-            visible = [...new Map([...currentCategory, ...nearby].map((item) => [item.id, item])).values()];
-            const target = match || visible.find((item) => item.id === state.selectedId);
-            const top = visible.slice(0, MAX_RELATION_NODES);
+            const target = graphMatches[searchIndex]
+                || currentCategory.find((item) => item.id === state.selectedId);
+            const top = currentCategory.slice(0, MAX_RELATION_NODES);
             if (target && !top.some((item) => item.id === target.id)) {
                 top.splice(Math.min(top.length, MAX_RELATION_NODES - 1), 1, target);
             }
@@ -866,7 +852,6 @@ export default async function mount(root, context) {
         graphPanel.hidden = state.view !== "relations";
 
         if (state.view === "relations") {
-            graphCount.textContent = `${visible.length} 个节点 · ${state.relations.length} 条已保存关系`;
             const aiRun = aiRelationRun();
             analyzeButton.disabled = currentCategory.length < 2 || aiRun.status === "loading";
             analyzeButton.querySelector("span:last-child").textContent =
@@ -888,8 +873,9 @@ export default async function mount(root, context) {
                     : "没有匹配资料。";
             } else {
                 graphNotice.dataset.state = "idle";
-                graphNotice.textContent = "实线为已保存关系，虚线为本次会话的 AI 推测，浅线为分类或标签规则。";
+                graphNotice.textContent = "";
             }
+            graphNotice.hidden = !graphNotice.textContent;
             renderGraph(visible);
             if (detailOpen) renderDetail(visible.find((item) => item.id === state.selectedId) || null);
             updateGraphCamera();
@@ -994,21 +980,12 @@ export default async function mount(root, context) {
             control("放大", "+", () => zoomGraph(1.2)),
             control("缩小", "−", () => zoomGraph(1 / 1.2))
         );
-        const connect = control("开始连线", "开始连线", () => {
+        graphActions.append(control("开始连线", "开始连线", () => {
             connectMode = !connectMode && !state.connectionSourceId;
             state.connectionSourceId = "";
             detailOpen = false;
             renderView();
-        });
-        graphActions.append(connect);
-        graphScope.addEventListener("change", () => {
-            searchIndex = 0;
-            pendingSearch = true;
-            if (graphScope.value === "category" && searchCamera) {
-                camera = { ...searchCamera };
-            }
-            renderView();
-        });
+        }));
         searchInput.addEventListener("keydown", (event) => {
             if (state.view !== "relations" || event.key !== "Enter" || !graphMatches.length) return;
             event.preventDefault();
@@ -1018,6 +995,7 @@ export default async function mount(root, context) {
             renderView();
         });
 
+        setupConnectionDrag();
         graphSvg.addEventListener("wheel", (event) => {
             event.preventDefault();
             const rect = graphSvg.getBoundingClientRect();
@@ -1071,6 +1049,88 @@ export default async function mount(root, context) {
         });
         observer.observe(graphCanvas);
         return observer;
+    }
+
+    function setupConnectionDrag() {
+        graphSvg.addEventListener("pointerdown", (event) => {
+            const source = event.target.closest("[data-node-id]");
+            if (!source || !event.isPrimary || event.button !== 0) return;
+            const drag = {
+                source, id: event.pointerId, x: event.clientX, y: event.clientY,
+                startX: event.clientX, startY: event.clientY, active: false
+            };
+            connectionDrag = drag;
+            drag.timer = setTimeout(() => startConnectionDrag(drag), 280);
+        });
+        graphSvg.addEventListener("pointermove", (event) => {
+            const drag = connectionDrag;
+            if (!drag || drag.id !== event.pointerId) return;
+            drag.x = event.clientX;
+            drag.y = event.clientY;
+            if (drag.active) {
+                updateConnectionPreview();
+            } else if (Math.hypot(drag.x - drag.startX, drag.y - drag.startY) > 8) {
+                startConnectionDrag(drag);
+            }
+        });
+        graphSvg.addEventListener("pointerup", (event) => {
+            const drag = connectionDrag;
+            if (!drag || drag.id !== event.pointerId) return;
+            const target = drag.active
+                ? document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-node-id]")
+                : null;
+            cancelConnectionDrag();
+            if (target && graphSvg.contains(target) && target !== drag.source) {
+                connectMode = false;
+                state.connectionSourceId = "";
+                relationDialog.openCreate(drag.source.dataset.nodeId, target.dataset.nodeId, graphNodes);
+            }
+        });
+        graphSvg.addEventListener("pointerleave", () => {
+            if (!connectionDrag?.active) cancelConnectionDrag();
+        });
+        graphSvg.addEventListener("pointercancel", cancelConnectionDrag);
+        graphSvg.addEventListener("lostpointercapture", cancelConnectionDrag);
+        graphCanvas.addEventListener("keydown", (event) => {
+            if (event.key === "Escape") cancelConnectionDrag();
+        });
+    }
+
+    function startConnectionDrag(drag) {
+        if (connectionDrag !== drag || !drag.source.isConnected) return;
+        clearTimeout(drag.timer);
+        graphSvg.setPointerCapture(drag.id);
+        drag.active = true;
+        drag.source.dataset.dragSource = "true";
+        detailOpen = false;
+        detailPanel.hidden = true;
+        updateConnectionPreview();
+    }
+
+    function updateConnectionPreview() {
+        const drag = connectionDrag;
+        const source = graphPositions.get(drag?.source.dataset.nodeId);
+        const transform = graphSvg.getScreenCTM();
+        if (!drag?.active || !source || !transform) return;
+        const cursor = new DOMPoint(drag.x, drag.y).matrixTransform(transform.inverse());
+        const dx = cursor.x - source.x;
+        const dy = cursor.y - source.y;
+        const inset = Math.min(1, GRAPH_ICON_HALF_SIZE / Math.max(1, Math.abs(dx), Math.abs(dy)));
+        connectionPreview.setAttribute("x1", source.x + dx * inset);
+        connectionPreview.setAttribute("y1", source.y + dy * inset);
+        connectionPreview.setAttribute("x2", cursor.x);
+        connectionPreview.setAttribute("y2", cursor.y);
+        connectionPreview.style.display = "";
+    }
+
+    function cancelConnectionDrag() {
+        const drag = connectionDrag;
+        if (!drag) return;
+        connectionDrag = null;
+        clearTimeout(drag.timer);
+        delete drag.source.dataset.dragSource;
+        connectionPreview.style.display = "none";
+        if (graphSvg.hasPointerCapture(drag.id)) graphSvg.releasePointerCapture(drag.id);
     }
 
     function bindGraphDrag(element, begin, finish) {
@@ -1149,6 +1209,7 @@ export default async function mount(root, context) {
         const left = camera.x - worldWidth / 2;
         const top = camera.y - worldHeight / 2;
         graphSvg.setAttribute("viewBox", [left, top, worldWidth, worldHeight].join(" "));
+        if (connectionDrag?.active) updateConnectionPreview();
         const viewport = miniSvg.lastElementChild;
         if (viewport) {
             viewport.setAttribute("x", left);
@@ -1194,6 +1255,8 @@ export default async function mount(root, context) {
     }
 
     function renderGraph(nodes) {
+        cancelConnectionDrag();
+        graphNodes = nodes;
         const edges = graphEdges(nodes);
         const columns = Math.max(2, Math.min(8, Math.ceil(Math.sqrt(nodes.length))));
         const width = Math.max(650, columns * 220 + 100);
@@ -1239,7 +1302,7 @@ export default async function mount(root, context) {
         markerPath.classList.add("materials-ui-graph-arrow-path");
         marker.append(markerPath);
         definitions.append(marker);
-        graphSvg.replaceChildren(definitions);
+        graphSvg.replaceChildren(definitions, connectionPreview);
         graphSvg.setAttribute(
             "aria-label",
             `资料关系图，${nodes.length} 个节点，${edges.length} 条关系`
@@ -1331,20 +1394,26 @@ export default async function mount(root, context) {
                     );
                     return;
                 }
-                state.selectedId = item.id;
-                detailOpen = !connectMode;
-                state.connectionSourceId = connectMode ? item.id : "";
                 if (connectMode) {
                     connectMode = false;
+                    state.selectedId = item.id;
+                    state.connectionSourceId = item.id;
                     renderView();
-                } else {
-                    for (const node of graphSvg.querySelectorAll("[data-node-id]")) {
-                        node.dataset.selected = String(node.dataset.nodeId === item.id);
-                    }
-                    detailPanel.hidden = false;
-                    renderDetail(item);
-                    updateGraphCamera();
+                    return;
                 }
+                const animate = !detailOpen || state.selectedId !== item.id;
+                state.selectedId = item.id;
+                detailOpen = true;
+                state.connectionSourceId = "";
+                for (const node of graphSvg.querySelectorAll("[data-node-id]")) {
+                    node.dataset.selected = String(node.dataset.nodeId === item.id);
+                    node.dataset.connecting = "false";
+                }
+                detailPanel.hidden = false;
+                if (animate) detailPanel.classList.remove("is-graph-opening");
+                renderDetail(item);
+                updateGraphCamera();
+                if (animate) detailPanel.classList.add("is-graph-opening");
             };
             group.addEventListener("click", activate);
             group.addEventListener("dblclick", () => {

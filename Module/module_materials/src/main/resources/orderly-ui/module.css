@@ -988,7 +988,6 @@ textarea.materials-ui-field-control {
     min-width: 0;
     min-height: 520px;
     flex-direction: column;
-    gap: var(--space-3);
     overflow: hidden;
     border: 1px solid var(--color-line);
     border-radius: var(--radius-sm);
@@ -1001,7 +1000,6 @@ textarea.materials-ui-field-control {
     align-items: stretch;
     gap: var(--space-2);
     border: 0;
-    border-bottom: 1px solid var(--color-line);
     border-radius: 0;
     background: transparent;
 }
@@ -1016,32 +1014,26 @@ textarea.materials-ui-field-control {
     max-width: 100%;
 }
 
-.materials-ui-graph-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-3);
-    padding: 0 var(--space-3);
-}
-
-.materials-ui-graph-heading,
 .materials-ui-graph-actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-2);
 }
 
-.materials-ui-graph-actions {
-    flex-wrap: wrap;
-    justify-content: flex-end;
-}
-
 .materials-ui-graph-notice {
-    min-height: 22px;
+    position: absolute;
+    z-index: 2;
+    bottom: var(--space-3);
+    left: var(--space-3);
+    max-width: min(70%, 44rem);
     margin: 0;
-    padding: 0 var(--space-4);
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-xs);
     color: var(--color-text-soft);
+    background: var(--color-surface);
     font-size: var(--font-size-caption);
+    pointer-events: none;
 }
 
 .materials-ui-graph-notice[data-state="error"] {
@@ -1056,10 +1048,10 @@ textarea.materials-ui-field-control {
 .materials-ui-graph-canvas {
     position: relative;
     min-height: 520px;
-    margin: 0 var(--space-3) var(--space-3);
-    overflow: auto;
-    border: 1px solid var(--color-line);
-    border-radius: var(--radius-sm);
+    overflow: hidden;
+}
+
+.materials-ui-graph-panel {
     background:
         radial-gradient(circle, color-mix(in srgb, var(--color-line) 60%, transparent) 1px, transparent 1px);
     background-color: var(--color-surface-raised);
@@ -1246,11 +1238,6 @@ textarea.materials-ui-field-control {
         grid-template-columns: 1fr;
     }
 
-    .materials-ui-graph-header {
-        align-items: flex-start;
-        flex-direction: column;
-    }
-
     .materials-ui-graph-canvas,
     .materials-ui-graph-svg {
         min-height: 420px;
@@ -1290,7 +1277,8 @@ textarea.materials-ui-field-control {
 }
 
 .materials-ui-graph-canvas {
-    height: clamp(520px, 68vh, 920px);
+    height: max(480px, calc(100dvh - 180px));
+    min-height: 0;
     overflow: hidden;
     isolation: isolate;
 }
@@ -1356,18 +1344,8 @@ textarea.materials-ui-field-control {
     overflow: auto;
 }
 
-.materials-ui-graph-canvas > .materials-ui-detail[hidden],
-.materials-ui-graph-scope[hidden] {
+.materials-ui-graph-canvas > .materials-ui-detail[hidden] {
     display: none;
-}
-
-.materials-ui-graph-scope {
-    border: 1px solid var(--color-line);
-    border-radius: var(--radius-sm);
-    padding: var(--space-2);
-    color: var(--color-text);
-    background: var(--color-surface);
-    font: inherit;
 }
 
 .materials-ui-graph-tools {
@@ -1464,4 +1442,41 @@ textarea.materials-ui-field-control {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.materials-ui-graph-connection-preview {
+    fill: none;
+    stroke: var(--materials-ui-accent);
+    stroke-width: 2;
+    stroke-dasharray: 6 4;
+    vector-effect: non-scaling-stroke;
+    pointer-events: none;
+}
+
+.materials-ui-graph-node[data-drag-source="true"] .materials-ui-graph-node-icon-box {
+    stroke: var(--materials-ui-accent);
+    stroke-width: 4;
+}
+
+.materials-ui-graph-node-label {
+    user-select: none;
+}
+
+.materials-ui-graph-canvas > .is-graph-opening {
+    animation: materials-ui-graph-detail-open var(--duration-normal) var(--ease-out);
+}
+
+@keyframes materials-ui-graph-detail-open {
+    0% {
+        clip-path: inset(0 100% 90% 0);
+        transform: translateX(-8px);
+    }
+    40% {
+        clip-path: inset(0 0 90% 0);
+        transform: translateX(0);
+    }
+    100% {
+        clip-path: inset(0);
+        transform: translateX(0);
+    }
 }
