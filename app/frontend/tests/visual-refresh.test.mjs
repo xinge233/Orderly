@@ -37,3 +37,10 @@ test("paper refinements reach the framework and all six in-tree module views", a
         assert.match(css, pattern, id);
     }
 });
+
+test("history review styling preserves keyboard focus and semantic statuses", async () => {
+    const css = await read("app/frontend/styles/app.css");
+    assert.match(css, /\.history-page \.history-event__summary:focus-visible\s*\{\s*outline: 2px solid var\(--color-focus\)/);
+    assert.match(css, /\.history-page \.history-run:is\(\[data-status="SUCCESS"\], \[data-status="COMPLETED"\]\)\s*\{\s*border-inline-start: 3px solid var\(--color-safe\)/);
+    assert.match(css, /\.history-page \.history-view-rail\s*\{ inline-size: 100%;/);
+});
