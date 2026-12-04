@@ -244,6 +244,7 @@
 }
 
 .materials-ui-view-switch {
+    position: relative;
     display: flex;
     gap: var(--space-1);
     padding: var(--space-1);
@@ -340,10 +341,38 @@
     white-space: nowrap;
 }
 
-.materials-ui-tab[aria-pressed="true"] {
+.materials-ui-view-indicator {
+    position: absolute;
+    top: 0;
+    left: 0;
+    border-radius: var(--radius-xs);
     background: var(--color-surface);
-    color: var(--color-text);
     box-shadow: var(--shadow-soft);
+    pointer-events: none;
+}
+
+.materials-ui-view-indicator.is-sliding {
+    transition:
+        transform var(--duration-normal) var(--ease-out),
+        width var(--duration-normal) var(--ease-out),
+        height var(--duration-normal) var(--ease-out);
+}
+
+.materials-ui-tab {
+    position: relative;
+}
+
+.materials-ui-tab[aria-pressed="true"] {
+    color: var(--color-text);
+}
+
+:where(html[data-motion="gentle"]) .materials-ui-body.is-view-entering {
+    animation: materials-ui-view-fade-in var(--duration-normal) var(--ease-out);
+}
+
+@keyframes materials-ui-view-fade-in {
+    from { opacity: 0.65; }
+    to { opacity: 1; }
 }
 
 .materials-ui-body {

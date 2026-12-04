@@ -475,13 +475,16 @@ export default async function mount(root, context) {
     );
 
     const viewSwitch = make("div", "materials-ui-view-switch");
+    const viewIndicator = make("span", "materials-ui-view-indicator");
+    viewIndicator.setAttribute("aria-hidden", "true");
+    viewIndicator.hidden = true;
     const activeTab = make("button", "materials-ui-tab", "资料库");
     const trashTab = make("button", "materials-ui-tab", "回收站");
     const relationTab = make("button", "materials-ui-tab", "关系图");
     activeTab.type = "button";
     trashTab.type = "button";
     relationTab.type = "button";
-    viewSwitch.append(activeTab, trashTab, relationTab);
+    viewSwitch.append(viewIndicator, activeTab, trashTab, relationTab);
     const viewActions = make("div", "materials-ui-toolbar-actions");
     const listActions = make("div", "materials-ui-toolbar-action-group");
     listActions.append(formatSelect, sortSelect);
@@ -613,6 +616,10 @@ export default async function mount(root, context) {
     );
     root.replaceChildren(workspace);
     const graphResizeObserver = setupGraphControls();
+    const viewResizeObserver = new ResizeObserver(() => positionViewIndicator());
+    for (const element of [viewSwitch, activeTab, trashTab, relationTab]) {
+        viewResizeObserver.observe(element);
+    }
 
     importButton.addEventListener("click", importDialog.open);
     refreshButton.addEventListener("click", () => void refreshData());
@@ -664,6 +671,7 @@ export default async function mount(root, context) {
         if (!workspace.isConnected) {
             cleanupRefresh();
             graphResizeObserver.disconnect();
+            viewResizeObserver.disconnect();
             disconnectObserver.disconnect();
         }
     });
@@ -772,7 +780,23 @@ export default async function mount(root, context) {
             resetBatchSelection();
         }
         ensureSelection();
-        renderView();
+        body.classList.remove("is-view-entering");
+        body.getBoundingClientRect();
+        renderView(true);
+        body.classList.add("is-view-entering");
+    }
+
+    function positionViewIndicator(animate = false) {
+        const tab = viewSwitch.querySelector('[aria-pressed="true"]');
+        if (!tab || !tab.offsetWidth) return;
+        const width = tab.offsetWidth + "px";
+        const height = tab.offsetHeight + "px";
+        const transform = `translate(${tab.offsetLeft}px, ${tab.offsetTop}px)`;
+        if (viewIndicator.style.width === width && viewIndicator.style.height === height
+                && viewIndicator.style.transform === transform) return;
+        viewIndicator.classList.toggle("is-sliding", animate && !viewIndicator.hidden);
+        Object.assign(viewIndicator.style, { width, height, transform });
+        viewIndicator.hidden = false;
     }
 
     function ensureSelection() {
@@ -805,7 +829,7 @@ export default async function mount(root, context) {
         });
     }
 
-    function renderView() {
+    function renderView(animateSwitch = false) {
         closeMoreMenu();
         if (state.view !== "active") {
             resetBatchSelection();
@@ -818,6 +842,7 @@ export default async function mount(root, context) {
         activeTab.setAttribute("aria-pressed", String(state.view === "active"));
         trashTab.setAttribute("aria-pressed", String(state.view === "trash"));
         relationTab.setAttribute("aria-pressed", String(state.view === "relations"));
+        positionViewIndicator(animateSwitch === true);
         importButton.hidden = state.view !== "active";
         renderFormatOptions();
         renderCategories();
