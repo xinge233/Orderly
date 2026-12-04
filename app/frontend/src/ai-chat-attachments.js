@@ -20,22 +20,18 @@ export function mountAiChatAttachments(dock, {
     const container = dock.querySelector("#ai-chat-attachments");
     const list = dock.querySelector("#ai-chat-attachment-list");
     const status = dock.querySelector("#ai-chat-attachment-status");
-    const review = dock.querySelector("#ai-chat-attachment-review");
-    const destination = dock.querySelector("#ai-chat-attachment-destination");
-    const previews = dock.querySelector("#ai-chat-attachment-previews");
     const lifetime = new AbortController();
     const options = { signal: lifetime.signal };
     let files = [];
     let parsing = null;
-    let reviewing = false;
+    let preparing = false;
     let expiry;
     let generation = 0;
-    let settleReview;
 
     function render() {
         const { canAttach, chatMode, busy } = state();
         attachButton.hidden = !canAttach || !chatMode;
-        attachButton.disabled = busy || !!parsing || reviewing;
+        attachButton.disabled = busy || !!parsing || preparing;
         container.hidden = files.length === 0 && !parsing;
         list.replaceChildren(...files.map((file, index) => {
             const card = document.createElement("li");
@@ -47,7 +43,7 @@ export function mountAiChatAttachments(dock, {
             remove.type = "button";
             remove.textContent = "×";
             remove.setAttribute("aria-label", "移除附件 " + file.name);
-            remove.disabled = busy || !!parsing || reviewing;
+            remove.disabled = busy || !!parsing || preparing;
             remove.addEventListener("click", () => {
                 files = files.filter((_, key) => key !== index);
                 if (!files.length) clearTimeout(expiry);
@@ -59,14 +55,7 @@ export function mountAiChatAttachments(dock, {
         }));
         status.textContent = parsing ? "正在本机提取正文…"
             : files.length && !chatMode ? "附件仅供聊天识别。请切换到聊天，或移除附件后继续任务。"
-                : files.length ? "尚未发送。发送前可检查正文与模型。" : "";
-    }
-
-    function dismissReview() {
-        if (review.open) review.close("cancel");
-        settleReview?.(false);
-        previews.replaceChildren();
-        destination.textContent = "";
+                : files.length ? "将随消息发送。" : "";
     }
 
     function clear() {
@@ -75,11 +64,10 @@ export function mountAiChatAttachments(dock, {
         parsing?.abort();
         parsing = null;
         clearTimeout(expiry);
-        dismissReview();
     }
 
     async function add(selection) {
-        if (!selection.length || state().busy || parsing || reviewing) return;
+        if (!selection.length || state().busy || parsing || preparing) return;
         if (!state().canAttach) {
             notice("请先在设置里启用 AI 聊天，再添加附件。");
             return;
@@ -134,49 +122,27 @@ export function mountAiChatAttachments(dock, {
         }
     }
 
-    async function confirm() {
-        if (parsing || reviewing || !files.length || !state().chatMode) return null;
-        reviewing = true;
+    async function prepareSend() {
+        if (parsing || preparing || !files.length || !state().chatMode) return null;
+        preparing = true;
         const revision = generation;
         const sentFiles = files;
         changed();
         try {
             const settings = await loadDestination();
             if (revision !== generation || !state().chatMode || !state().opened || state().busy) return null;
-            if (!settings?.configured || !settings.model || !settings.baseUrl
-                    || !Number.isSafeInteger(settings.settingsVersion)) throw new Error("无法确认当前模型与接口，请检查 AI 设置。");
-            destination.textContent = "目标：" + settings.model + " · " + settings.baseUrl;
-            previews.replaceChildren(...sentFiles.map((file) => {
-                const preview = document.createElement("details");
-                preview.open = true;
-                const summary = document.createElement("summary");
-                summary.textContent = file.name + (file.truncated ? "（只发送节选）" : "");
-                const text = document.createElement("pre");
-                text.textContent = file.text;
-                text.tabIndex = 0;
-                preview.append(summary, text);
-                return preview;
-            }));
-            review.returnValue = "cancel";
-            const approved = await new Promise((resolve) => {
-                settleReview = resolve;
-                review.addEventListener("close", () => resolve(review.returnValue === "send"), { once: true });
-                review.showModal();
-            });
-            return approved && revision === generation && state().chatMode && state().opened && !state().busy
-                ? { settingsVersion: settings.settingsVersion, files: sentFiles } : null;
+            if (!settings?.configured || !Number.isSafeInteger(settings.settingsVersion)) {
+                throw new Error("无法读取当前模型设置，请检查 AI 设置。");
+            }
+            return { settingsVersion: settings.settingsVersion, files: sentFiles };
         } catch (error) {
-            notice(error.message || "无法确认附件的发送目标。");
+            if (revision === generation) notice(error.message || "无法准备附件发送。");
             return null;
         } finally {
-            settleReview = undefined;
-            dismissReview();
-            reviewing = false;
+            preparing = false;
             changed();
         }
     }
-
-    review.addEventListener("keydown", (event) => event.stopPropagation(), options);
     attachButton.addEventListener("click", () => picker.click(), options);
     picker.addEventListener("change", () => {
         const selection = Array.from(picker.files);
@@ -189,7 +155,7 @@ export function mountAiChatAttachments(dock, {
             if (!isFileDrag(event)) return;
             event.preventDefault();
             event.stopPropagation();
-            const active = state().canAttach && !state().busy && !parsing && !reviewing;
+            const active = state().canAttach && !state().busy && !parsing && !preparing;
             event.dataTransfer.dropEffect = active ? "copy" : "none";
             target.toggleAttribute("data-file-drop", active);
         }, options);
@@ -205,9 +171,9 @@ export function mountAiChatAttachments(dock, {
         }, options);
     }
     return {
-        render, clear, confirm,
+        render, clear, prepareSend,
         hasFiles: () => files.length > 0,
-        pending: () => !!parsing || reviewing,
+        pending: () => !!parsing || preparing,
         destroy() {
             clear();
             lifetime.abort();

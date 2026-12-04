@@ -2527,29 +2527,6 @@ body.is-navigation-dragging * {
 }
 .ai-chat-attachments li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ai-chat-attachments p { margin: 4px 0 0; font-size: 0.8em; color: var(--color-text-faint); }
-.ai-chat-attachment-review {
-    width: min(640px, calc(100vw - 32px));
-    max-height: 80vh;
-    padding: var(--space-5);
-    background: var(--color-surface);
-    color: var(--color-text);
-    border: 1px solid var(--color-line);
-    border-radius: 14px;
-    pointer-events: auto;
-    overflow: auto;
-}
-.ai-chat-attachment-review::backdrop {
-    background: color-mix(in srgb, var(--color-overlay) 34%, transparent);
-}
-.ai-chat-attachment-review p, .ai-chat-attachment-review summary { overflow-wrap: anywhere; }
-.ai-chat-attachment-review pre {
-    max-height: 11rem;
-    overflow: auto;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-}
-.ai-chat-attachment-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
-
 .ai-composer__form textarea {
     width: 100%;
     min-height: 30px;
