@@ -158,7 +158,7 @@ test("module model label shows the effective model for either source", () => {
 
 test("module generation requires a valid configuration version before attachment confirmation", async () => {
     const source = await readFile(moduleUrl, "utf8");
-    const code = source.slice(source.indexOf("async function startGeneration(kind)"), source.indexOf("async function generate(kind)"));
+    const code = source.slice(source.indexOf("async function startGeneration("), source.indexOf("async function generate("));
     assert.match(code, /!Number\.isSafeInteger\(modelSettingsVersion\) \|\| modelSettingsVersion < 0/);
     assert.match(code, /confirmAttachments\(attachments, settings, modelSource,/);
     assert.match(code, /modelSource !== state\.modelSource[\s\S]*modelSettingsVersion !== state\.modelSettings\?\.settingsVersion/);
@@ -194,7 +194,7 @@ test("system service delegates generation to the protected host API", async () =
     assert.match(source, /function openApiDialog/);
     assert.match(source, /dialog\.showModal\(\)/);
     assert.match(source, /context\.openSettings\("ai"\)/);
-    assert.match(source, /generateButton\.addEventListener\("click", \(\) => \{\s*if \(!configured\) void connectModuleModel\(prompt\);\s*else if \(!building\) void generate\("module"\);\s*else if \(canBuild\) void startPlanBuild\(task\);/);
+    assert.match(source, /generateButton\.addEventListener\("click", \(\) => \{\s*if \(!configured\) void connectModuleModel\(prompt\);\s*else if \(building && canBuild\) void startPlanBuild\(task\);\s*else void generate\("module", !building\);/);
     assert.match(source, /api\/codegen\/tasks\/\$\{task\.planTaskId\}\/build/);
     assert.match(source, /module-codegen-ui-motion-studio/);
     assert.match(source, /module-codegen-ui-motion-target-panel/);
@@ -709,4 +709,19 @@ test("framework mount context exposes read-only module, theme and motion catalog
     assert.match(app, /data-orderly-motion-node/);
     assert.match(app, /function openSettings\(section = ""\)/);
     assert.match(app, /state\.settingsSection = section/);
+});
+
+
+test("module progress flight starts behind the composer and lands at the exact card position", () => {
+    const { moduleProgressFlight } = codegenModule;
+    const field = { left: 470, top: 720, right: 1010, width: 540, height: 80 };
+    const card = { left: 1150, top: 215, width: 320, height: 42 };
+    const flight = moduleProgressFlight(field, card);
+    assert.equal(flight.scale, .9);
+    assert.equal(flight.duration, 500);
+    assert.equal(flight.easing, "cubic-bezier(.52,.08,.28,1)");
+    assert.match(flight.path, /^path\("M 714 732 C /);
+    assert.match(flight.path, /, 1150 215"\)$/);
+    assert.equal(moduleProgressFlight({ ...field, width: 230 }, card), null);
+    assert.equal(moduleProgressFlight(field, { ...card, top: 840 }), null);
 });

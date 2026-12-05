@@ -2831,7 +2831,61 @@
     padding-inline-start: var(--space-4);
 }
 
-.module-codegen-ui-module-report time {
+.module-codegen-ui-module-report .module-codegen-ui-report-cards {
+    list-style: none;
+    padding-inline-start: 0;
+}
+
+.module-codegen-ui-report-cards[hidden] { display: none; }
+
+.module-codegen-ui-report-card {
+    box-sizing: border-box;
+    display: grid;
+    grid-template-columns: 1.6rem minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-2);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+    box-shadow: var(--shadow-card);
+}
+
+.module-codegen-ui-report-index {
+    display: grid;
+    place-items: center;
+    min-height: 1.6rem;
+    border-radius: var(--radius-xs);
+    background: var(--color-accent-soft);
+    color: var(--color-accent-strong);
+    font-size: .68rem;
+}
+
+.module-codegen-ui-report-card.is-in-flight { visibility: hidden; }
+
+.module-codegen-ui-report-flight-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    pointer-events: none;
+}
+
+.module-codegen-ui-report-flyer {
+    position: absolute;
+    inset: 0 auto auto 0;
+    margin: 0;
+    offset-anchor: 0 0;
+    offset-rotate: 0deg;
+    transform-origin: 0 0;
+    will-change: transform, offset-distance;
+}
+
+[data-motion="none"] .module-codegen-ui-report-card.is-in-flight { visibility: visible; }
+[data-motion="none"] .module-codegen-ui-report-flight-layer { display: none; }
+
+.module-codegen-ui-module-report time,
+.module-codegen-ui-report-flyer time {
     margin-inline-start: var(--space-2);
     color: var(--color-text-soft);
     font-size: 0.8rem;
@@ -3054,8 +3108,33 @@
 .module-codegen-ui-step-row { border-radius: var(--radius-sm); }
 .module-codegen-ui-step-status { font-variant-numeric: tabular-nums; }
 
-.module-codegen-ui-button.module-codegen-ui-module-workflow {
+.module-codegen-ui-module-workflow-group {
     margin-inline-start: auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    flex: 1 1 6rem;
+    min-inline-size: 6rem;
+    gap: var(--space-2);
+    align-items: center;
+}
+
+.module-codegen-ui-module-workflow-group > .module-codegen-ui-module-workflow {
+    grid-column: 2;
+}
+
+.module-codegen-ui-module-workflow-advice {
+    grid-column: 1;
+    justify-self: end;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--color-text-soft);
+    font-size: .75rem;
+}
+
+.module-codegen-ui-button.module-codegen-ui-module-workflow {
     display: inline-flex;
     gap: 2px;
     padding: 2px;

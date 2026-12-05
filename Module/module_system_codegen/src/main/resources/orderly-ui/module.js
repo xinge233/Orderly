@@ -542,6 +542,25 @@ function normalizeThemes(themes) {
         .filter((theme) => theme.id);
 }
 
+export function moduleProgressFlight(from, to) {
+    const scale = .9;
+    const width = to.width * scale;
+    const height = to.height * scale;
+    if (from.width < width + 12 || from.height < height + 8
+            || to.left <= from.left || to.top >= from.top) return null;
+    const x = from.right - width - 8;
+    const y = from.top + Math.min(12, (from.height - height) / 2);
+    const dx = to.left - x;
+    const dy = to.top - y;
+    const bend = Math.min(13, Math.hypot(dx, dy) * .035);
+    return {
+        scale,
+        path: `path("M ${x} ${y} C ${x + dx * .30} ${y + dy * .30 - bend}, ${x + dx * .69} ${y + dy * .69 - bend}, ${to.left} ${to.top}")`,
+        duration: 500,
+        easing: "cubic-bezier(.52,.08,.28,1)"
+    };
+}
+
 export default async function mount(root, context) {
     const make = context.element;
     const modules = normalizeCodegenModules(context.moduleCatalog);
@@ -561,7 +580,8 @@ export default async function mount(root, context) {
         motionTarget: latestGeneration?.motionTarget ?? "framework",
         themeId: latestGeneration?.themeId ?? initialThemeId,
         autoBuild: autoBuildEnabled(),
-        generationView: latestGeneration?.planTaskId && !latestGeneration.planning ? "build" : "plan",
+        generationView: latestGeneration?.mode === "module" && (latestGeneration.planning === false
+            || latestGeneration.planTaskId && !latestGeneration.planning) ? "build" : "plan",
         modulePrompt: latestGeneration?.mode === "module" ? latestGeneration.prompt ?? "" : "",
         motionPrompt: latestGeneration?.mode === "motion" ? latestGeneration.prompt ?? "" : "",
         status: "",
@@ -1114,7 +1134,7 @@ export default async function mount(root, context) {
         }, task.reconnecting ? 2000 : 900);
     }
 
-    async function startGeneration(kind) {
+    async function startGeneration(kind, planning) {
         const prompt = text(kind === "module" ? state.modulePrompt : state.motionPrompt);
         if (!prompt || state.busy || (kind === "module" && state.readingAttachments)) return;
         const moduleTarget = state.moduleTarget;
@@ -1145,13 +1165,13 @@ export default async function mount(root, context) {
         state.busy = true;
         if (kind === "module") {
             rememberRollbackSession(null);
-            state.generationView = "plan";
+            state.generationView = planning ? "plan" : "build";
         }
         if (attachments.length) state.attachments = [];
         const task = {
             taskId: globalThis.crypto.randomUUID(),
             mode: kind,
-            planning: kind === "module",
+            planning: kind === "module" && planning,
             prompt,
             moduleTarget,
             sourceSessionId,
@@ -1280,7 +1300,7 @@ export default async function mount(root, context) {
         }
     }
 
-    async function generate(kind) {
+    async function generate(kind, planning = kind === "module") {
         if (state.busy) return;
         const prompt = text(kind === "module" ? state.modulePrompt : state.motionPrompt);
         if (!prompt) {
@@ -1300,7 +1320,7 @@ export default async function mount(root, context) {
                 return;
             }
             state.status = "";
-            await startGeneration(kind);
+            await startGeneration(kind, planning);
         } catch (error) {
             notify(error.message, { error: true });
             render();
@@ -2493,7 +2513,9 @@ export default async function mount(root, context) {
         report.append(make("strong", "", "AI 进度报告"));
         const session = state.session;
         const generation = state.generation;
-        const task = generation?.mode === "module" && (generation.planning || !session || generation.sessionId === session.sessionId)
+        const task = generation?.mode === "module" && generation.moduleTarget === state.moduleTarget
+            && generation.sourceSessionId === state.sourceSessionId
+            && (!generation.sessionId || !session || generation.sessionId === session.sessionId)
             ? generation : null;
         const labels = {
             PREPARING: "准备生成上下文", WAITING_FOR_MODEL: "等待模型输出",
@@ -2513,10 +2535,20 @@ export default async function mount(root, context) {
         } else if (!seenBuilds.length && builds[session?.buildStatus]) {
             events.push([builds[session.buildStatus], session.updatedAt]);
         }
-        const list = make("ol", "");
+        report.dataset.progressRun = task?.taskId || session?.sessionId || "";
+        const list = make("ol", "module-codegen-ui-report-cards");
+        const occurrences = new Map();
         for (const [label, at] of events) {
             if (!label) continue;
-            const row = make("li", "", label);
+            const key = JSON.stringify([label, at]);
+            const ordinal = occurrences.get(key) || 0;
+            occurrences.set(key, ordinal + 1);
+            const row = make("li", "module-codegen-ui-report-card");
+            row.dataset.progressEvent = key + ":" + ordinal;
+            row.append(
+                make("span", "module-codegen-ui-report-index", String(list.children.length + 1).padStart(2, "0")),
+                make("strong", "", label)
+            );
             if (Number.isFinite(Date.parse(at))) {
                 const stamp = make("time", "", new Date(at).toLocaleTimeString());
                 stamp.dateTime = at;
@@ -2524,7 +2556,10 @@ export default async function mount(root, context) {
             }
             list.append(row);
         }
-        report.append(list.children.length ? list : make("p", "module-codegen-ui-empty", "暂无进度报告。"));
+        const empty = make("p", "module-codegen-ui-empty", "暂无进度报告。");
+        list.hidden = !list.children.length;
+        empty.hidden = !list.hidden;
+        report.append(list, empty);
         return report;
     }
 
@@ -2566,7 +2601,14 @@ export default async function mount(root, context) {
             render();
             root.querySelector(".module-codegen-ui-module-workflow")?.focus();
         });
-        options.append(workflow);
+        const workflowGroup = make("div", "module-codegen-ui-module-workflow-group");
+        if (configured && building && !task?.planTaskId && !state.busy) {
+            const advice = make("span", "module-codegen-ui-module-workflow-advice", "建议先计划再构建");
+            advice.id = "module-codegen-workflow-advice";
+            workflowGroup.append(advice);
+        }
+        workflowGroup.append(workflow);
+        options.append(workflowGroup);
         const composer = make("div", "module-codegen-ui-module-input");
         const attachment = make("button", "module-codegen-ui-button is-small", "添加附件");
         attachment.type = "button";
@@ -2597,11 +2639,14 @@ export default async function mount(root, context) {
         }
         const generateButton = button(configured ? (building ? "开始构建" : "生成计划") : "接入",
             "spark", "module-codegen-ui-button is-primary");
-        generateButton.disabled = state.busy || state.readingAttachments || (configured && building && !canBuild);
+        generateButton.disabled = state.busy || state.readingAttachments;
+        if (workflowGroup.firstElementChild !== workflow) {
+            generateButton.setAttribute("aria-describedby", "module-codegen-workflow-advice");
+        }
         generateButton.addEventListener("click", () => {
             if (!configured) void connectModuleModel(prompt);
-            else if (!building) void generate("module");
-            else if (canBuild) void startPlanBuild(task);
+            else if (building && canBuild) void startPlanBuild(task);
+            else void generate("module", !building);
         });
         composer.append(attachment, picker, prompt, generateButton);
         body.append(options);
@@ -2616,9 +2661,6 @@ export default async function mount(root, context) {
                 plan.append(row);
             }
             body.append(plan);
-        }
-        if (configured && building && !state.busy && !task?.planTaskId) {
-            body.append(make("p", "module-codegen-ui-empty", "请先生成计划。"));
         }
         body.append(composer);
         if (state.attachments.length) {
@@ -2650,6 +2692,7 @@ export default async function mount(root, context) {
             control.setAttribute("aria-pressed", String(state.moduleSideView === view));
             control.addEventListener("click", () => {
                 state.moduleSideView = view;
+                clearReportFlights();
                 const updated = buildModuleSidePanel();
                 side.replaceWith(updated);
                 updated.querySelector('[aria-pressed="true"]').focus();
@@ -2670,6 +2713,118 @@ export default async function mount(root, context) {
             side.append(timeline);
         }
         return side;
+    }
+
+    const reportFlights = [];
+    let currentReportFlight;
+    let reportFlightTimer;
+    let reportFlightEpoch = 0;
+
+    function clearReportFlights() {
+        reportFlightEpoch++;
+        clearTimeout(reportFlightTimer);
+        reportFlightTimer = undefined;
+        for (const row of reportFlights.splice(0)) row.classList.remove("is-in-flight");
+        currentReportFlight?.cancel();
+        currentReportFlight = undefined;
+    }
+
+    function flyNextReportCard() {
+        if (currentReportFlight || reportFlightTimer) return;
+        while (reportFlights.length) {
+            const row = reportFlights.shift();
+            const field = root.querySelector(".module-codegen-ui-module-input textarea");
+            const from = field?.getBoundingClientRect();
+            const to = row.getBoundingClientRect();
+            const timeline = row.closest(".module-codegen-ui-module-timeline");
+            const bounds = timeline?.getBoundingClientRect();
+            const flight = row.isConnected && from && bounds && !row.closest('[data-motion="none"]')
+                && typeof row.animate === "function"
+                && globalThis.CSS?.supports("offset-path", 'path("M 0 0 L 1 1")')
+                && from.top >= 0 && from.bottom <= window.innerHeight
+                && to.top >= Math.max(0, bounds.top) && to.bottom <= Math.min(bounds.bottom, window.innerHeight)
+                && moduleProgressFlight(from, to);
+            if (!flight) {
+                row.classList.remove("is-in-flight");
+                continue;
+            }
+            const layer = make("div", "module-codegen-ui-report-flight-layer");
+            layer.setAttribute("aria-hidden", "true");
+            const { left:l, top:t, right:r, bottom:b } = from;
+            layer.style.clipPath = `polygon(evenodd,0 0,100% 0,100% 100%,0 100%,0 0,${l}px ${t}px,${l}px ${b}px,${r}px ${b}px,${r}px ${t}px,${l}px ${t}px,0 0)`;
+            const flyer = row.cloneNode(true);
+            flyer.classList.remove("is-in-flight");
+            flyer.classList.add("module-codegen-ui-report-flyer");
+            Object.assign(flyer.style, { width: `${to.width}px`, height: `${to.height}px`, offsetPath: flight.path });
+            layer.append(flyer);
+            document.body.append(layer);
+            const animation = flyer.animate([
+                { offsetDistance: "0%", transform: `scale(${flight.scale})` },
+                { offsetDistance: "100%", transform: "scale(1)" }
+            ], { duration: flight.duration, easing: flight.easing, fill: "both" });
+            currentReportFlight = animation;
+            const epoch = reportFlightEpoch;
+            const settle = () => {
+                layer.remove();
+                row.classList.remove("is-in-flight");
+                if (currentReportFlight === animation) currentReportFlight = undefined;
+                if (epoch === reportFlightEpoch) {
+                    reportFlightTimer = setTimeout(() => {
+                        reportFlightTimer = undefined;
+                        flyNextReportCard();
+                    }, 75);
+                }
+            };
+            animation.finished.then(settle, settle);
+            return;
+        }
+    }
+
+    function refreshModuleSidePanel(old, next) {
+        const timeline = old.querySelector(".module-codegen-ui-module-timeline");
+        const nextTimeline = next.querySelector(".module-codegen-ui-module-timeline");
+        if (!timeline || !nextTimeline) {
+            clearReportFlights();
+            old.replaceWith(next);
+            return;
+        }
+        const report = timeline.firstElementChild;
+        const source = nextTimeline.firstElementChild;
+        const list = report.querySelector("ol");
+        const sourceList = source.querySelector("ol");
+        const sameRun = report.dataset.progressRun === source.dataset.progressRun;
+        if (!sameRun) clearReportFlights();
+        const live = Boolean(source.dataset.progressRun
+            && source.dataset.progressRun === state.generation?.taskId);
+        const retained = new Map(sameRun ? [...list.children].map(row => [row.dataset.progressEvent, row]) : []);
+        const keys = new Set([...sourceList.children].map(row => row.dataset.progressEvent));
+        for (const row of [...list.children]) {
+            if (!sameRun || !keys.has(row.dataset.progressEvent)) row.remove();
+        }
+        for (const [index, fresh] of [...sourceList.children].entries()) {
+            const reused = retained.get(fresh.dataset.progressEvent);
+            const row = reused || fresh;
+            if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
+            if (!reused && live && reportFlights.length < 4) {
+                row.classList.add("is-in-flight");
+                reportFlights.push(row);
+            }
+        }
+        report.dataset.progressRun = source.dataset.progressRun;
+        list.hidden = sourceList.hidden;
+        report.lastElementChild.hidden = !list.hidden;
+        const progress = timeline.lastElementChild;
+        const nextProgress = nextTimeline.lastElementChild;
+        if (!sameRun || !progress.isEqualNode(nextProgress)) {
+            const focusIndex = [...progress.querySelectorAll("button")].indexOf(document.activeElement);
+            const scrollTop = timeline.scrollTop;
+            progress.replaceWith(nextProgress);
+            if (focusIndex >= 0) {
+                const controls = nextProgress.querySelectorAll("button");
+                (controls[focusIndex] || controls[0])?.focus({ preventScroll: true });
+            }
+            if (timeline.scrollTop !== scrollTop) timeline.scrollTop = scrollTop;
+        }
     }
 
     function buildModuleWorkspace() {
@@ -4219,6 +4374,8 @@ export default async function mount(root, context) {
                     viewport.querySelector(".module-codegen-ui-preview-expand").disabled =
                         nextViewport.querySelector(".module-codegen-ui-preview-expand").disabled;
                     old.children[2].replaceWith(status);
+                } else if (next.classList.contains("module-codegen-ui-module-side")) {
+                    refreshModuleSidePanel(old, next);
                 } else {
                     old.replaceWith(next);
                 }
@@ -4226,8 +4383,10 @@ export default async function mount(root, context) {
             previousStatus?.remove();
             if (nextStatus) previous.append(nextStatus);
         } else {
+            clearReportFlights();
             root.replaceChildren(shell);
         }
+        flyNextReportCard();
         if (restoreKeyFocus && nextKey?.isConnected) nextKey.focus({ preventScroll: true });
         ensureModuleMirror();
         syncModuleMirrorFrames();
@@ -4264,6 +4423,8 @@ export default async function mount(root, context) {
     };
     syncPreviewAspectRatio();
     globalThis.addEventListener("resize", syncPreviewAspectRatio);
+    globalThis.addEventListener("resize", clearReportFlights);
+    globalThis.addEventListener("scroll", clearReportFlights, true);
     globalThis.addEventListener("focus", syncPreviewAspectRatio);
     globalThis.addEventListener("message", onModuleMirrorMessage);
     globalThis.addEventListener("pagehide", closeModuleMirror);
@@ -4274,6 +4435,9 @@ export default async function mount(root, context) {
         mirrorLifecycle.disconnect();
         mirrorResizeObserver?.disconnect();
         globalThis.removeEventListener("resize", syncPreviewAspectRatio);
+        globalThis.removeEventListener("resize", clearReportFlights);
+        globalThis.removeEventListener("scroll", clearReportFlights, true);
+        clearReportFlights();
         globalThis.removeEventListener("focus", syncPreviewAspectRatio);
         globalThis.removeEventListener("message", onModuleMirrorMessage);
         globalThis.removeEventListener("pagehide", closeModuleMirror);
