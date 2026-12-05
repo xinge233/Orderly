@@ -151,6 +151,7 @@ public class CodegenService {
     private boolean synchronousModuleGeneration;
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private final Map<String, Object> sessionLocks = new ConcurrentHashMap<>();
+    private final Map<String, PausedRepair> pausedRepairs = new LinkedHashMap<>();
     private final Map<String, Set<UUID>> inlinePreviewOwners = new ConcurrentHashMap<>();
     private final Set<String> standalonePreviews = ConcurrentHashMap.newKeySet();
     private final Map<String, InstalledMirror> installedMirrors = new ConcurrentHashMap<>();
@@ -574,7 +575,13 @@ public class CodegenService {
             }
             case VALIDATING -> {
                 if (exception instanceof ApiException api && "CODEGEN_INVALID_PROPOSAL".equals(api.code())) {
-                    yield publicProposalFailure(api).getMessage() + "。诊断 ID " + diagnosticId;
+                    ApiException publicError = publicProposalFailure(api);
+                    String location = api.details().get("candidateDiagnostic") instanceof CandidateDiagnostic d
+                            ? "。位置：" + d.label() : "";
+                    String attempts = api.details().get("repairCount") instanceof Integer count
+                            ? "。自动修复未通过（当前错误 " + count + " 次，整单 "
+                                + api.details().get("repairTotal") + " 次），请调整提示词后重试" : "";
+                    yield publicError.getMessage() + location + attempts + "。诊断 ID " + diagnosticId;
                 }
                 yield "候选提案校验或保存失败，请调整需求后重试。诊断 ID " + diagnosticId;
             }
@@ -968,16 +975,36 @@ public class CodegenService {
             ));
         }
         ensureProposalComplete(mode, resolved, moduleId, workspace);
-        JsonNode contract = moduleId.isBlank() ? null : readCandidateContract(workspace, moduleId);
-        if ("module".equals(mode)) {
+        RepairBudget repairBudget = new RepairBudget("module".equals(mode) && request.repairAttempts() != null
+                ? request.repairAttempts() : 0);
+        BuildRepair repair = repairBudget.limit == 0 ? null : new BuildRepair(request.prompt(), repairPayload(payload), repairBudget);
+        JsonNode contract;
+        String pauseMessage = "";
+        CandidateDiagnostic pausePoint = null;
+        try {
+            contract = moduleId.isBlank() ? null : "module".equals(mode)
+                    ? repairCandidateContract(request.prompt(), progress, usage, workspace, moduleId, steps, payload, repairBudget)
+                    : readCandidateContract(workspace, moduleId);
+        } catch (ApiException rejected) {
+            if (repair == null || !(rejected.details().get("repairCount") instanceof Integer)
+                    || !(rejected.details().get("candidateDiagnostic") instanceof CandidateDiagnostic point)) throw rejected;
+            pausePoint = point;
+            pauseMessage = "候选模块契约未通过校验：" + point.label() + "。自动修复暂停：" + repairBudget.summary(point);
+            contract = null;
+        }
+        if ("module".equals(mode) && contract != null) {
             String queryId = textValue(contract.path("queries").path(0).path("id"));
             normalizeGeneratedModule(workspace, moduleId, steps, queryId);
             if (!inheritedSteps.isEmpty()) {
                 steps = mergeCandidateSteps(inheritedSteps, steps);
             }
         }
-        validateMotionVariables(steps, workspace, frameworkTarget, sharedVariables);
-        Map<String, Object> interfaces = extractInterfaces(workspace, contract);
+        if (pauseMessage.isEmpty()) {
+            validateMotionVariables(steps, workspace, frameworkTarget, sharedVariables);
+        } else if (!inheritedSteps.isEmpty()) {
+            steps = mergeCandidateSteps(inheritedSteps, steps);
+        }
+        Map<String, Object> interfaces = pauseMessage.isEmpty() ? extractInterfaces(workspace, contract) : Map.of();
         String now = Instant.now().toString();
         CodegenSession session = new CodegenSession(
                 SCHEMA_VERSION,
@@ -993,7 +1020,8 @@ public class CodegenService {
                 List.copyOf(steps),
                 interfaces,
                 formalSourceHash,
-                new BuildState("PENDING", "", "", "", ""),
+                pauseMessage.isEmpty() ? new BuildState("PENDING", "", "", "", "")
+                        : new BuildState("FAILED", pauseMessage, "", now, now),
                 new PreviewState("STOPPED", "", ""),
                 "",
                 "",
@@ -1011,8 +1039,10 @@ public class CodegenService {
                 "GENERATED",
                 "已生成候选文件步骤：" + steps.size()
         );
-        if (requiresBuild(session)) {
-            buildAsync(sessionId);
+        if (!pauseMessage.isEmpty()) {
+            rememberRepair(sessionId, repair, pausePoint);
+        } else if (requiresBuild(session)) {
+            buildAsync(sessionId, repair);
         } else {
             String finishedAt = Instant.now().toString();
             saveSession(session.withBuild(
@@ -1462,7 +1492,79 @@ public class CodegenService {
                 .toList();
     }
 
+    private record BuildRepair(String goal, Map<String, Object> payload, RepairBudget budget) {}
+
+    private static Map<String, Object> repairPayload(Map<String, Object> payload) {
+        Map<String, Object> repair = new LinkedHashMap<>(payload);
+        for (String key : List.of("attachments", "interactivePreview", "files", "plan", "omittedReferenceFiles")) {
+            repair.remove(key);
+        }
+        return repair;
+    }
+
+    private record PausedRepair(BuildRepair repair, CandidateDiagnostic diagnostic) {}
+    public record RepairLine(int line, String content) {}
+    public record RepairLocation(String path, String field, Integer line, Integer column, List<RepairLine> lines) {}
+
+    public RepairLocation repairLocation(String sessionId) {
+        CodegenSession session = requireSession(sessionId);
+        PausedRepair paused;
+        synchronized (pausedRepairs) {
+            paused = pausedRepairs.get(sessionId);
+        }
+        if (!"FAILED".equals(session.build().status()) || paused == null) {
+            throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_REPAIR_UNAVAILABLE", "没有可定位的暂停修复");
+        }
+        CandidateDiagnostic point = paused.diagnostic();
+        var lines = new ArrayList<RepairLine>();
+        if (point.line() != null) {
+            for (CodegenStep step : session.steps()) {
+                if (!step.path().equals(point.path())) continue;
+                String[] source = step.afterContent().split("\\R", -1);
+                for (int index = Math.max(0, point.line() - 3);
+                        index < Math.min(source.length, point.line() + 2); index++) {
+                    String line = source[index];
+                    lines.add(new RepairLine(index + 1, line.substring(0, Math.min(line.length(), 400))));
+                }
+                break;
+            }
+        }
+        return new RepairLocation(point.path(), point.field(), point.line(), point.column(), List.copyOf(lines));
+    }
+
+    private void rememberRepair(String sessionId, BuildRepair repair, CandidateDiagnostic diagnostic) {
+        synchronized (pausedRepairs) {
+            pausedRepairs.put(sessionId, new PausedRepair(repair, diagnostic));
+            while (pausedRepairs.size() > 16) pausedRepairs.remove(pausedRepairs.keySet().iterator().next());
+        }
+    }
+
+    /** A deliberate user action permits exactly one additional model call on the same candidate. */
+    public SessionView retryRepair(String sessionId) {
+        synchronized (lockFor(sessionId)) {
+            CodegenSession session = requireSession(sessionId);
+            if (!"FAILED".equals(session.build().status()) || !session.build().message().contains("自动修复暂停：")) {
+                throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_REPAIR_UNAVAILABLE", "候选没有暂停的修复");
+            }
+            PausedRepair paused;
+            synchronized (pausedRepairs) {
+                paused = pausedRepairs.remove(sessionId);
+            }
+            if (paused == null) {
+                throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_REPAIR_UNAVAILABLE", "修复上下文已失效，请修改提示词后重新生成");
+            }
+            BuildRepair repair = paused.repair();
+            repair.budget().grantOne();
+            buildAsync(sessionId, repair);
+            return view(requireSession(sessionId));
+        }
+    }
+
     private void buildAsync(String sessionId) {
+        buildAsync(sessionId, null);
+    }
+
+    private void buildAsync(String sessionId, BuildRepair repair) {
         synchronized (lockFor(sessionId)) {
             CodegenSession session = requireSession(sessionId);
             if (!"STOPPED".equals(session.preview().status())) {
@@ -1478,12 +1580,12 @@ public class CodegenService {
         }
         workers.submit(() -> {
             synchronized (lockFor(sessionId)) {
-                runBuild(sessionId);
+                runBuild(sessionId, repair);
             }
         });
     }
 
-    private void runBuild(String sessionId) {
+    private void runBuild(String sessionId, BuildRepair repair) {
         CodegenSession session = requireSession(sessionId);
         String startedAt = Instant.now().toString();
         saveSession(session.withBuild(
@@ -1507,15 +1609,68 @@ public class CodegenService {
                 ));
                 return;
             }
-            readCandidateContract(workspace, session.moduleId());
-            Path buildRoot = buildsDirectory
-                    .resolve(sessionId)
-                    .resolve("compile-" + UUID.randomUUID())
-                    .resolve(session.moduleId())
-                    .normalize();
-            copyDirectory(workspace, buildRoot, true);
-            patchParentRelativePath(buildRoot.resolve("pom.xml"));
-            Path jar = runMavenPackage(buildRoot, session.moduleId());
+            if (repair != null && session.interfaces().isEmpty()) {
+                var steps = new ArrayList<>(session.steps());
+                try {
+                    JsonNode contract = repairCandidateContract(repair.goal(), ignored -> {}, ignored -> {},
+                            workspace, session.moduleId(), steps, repair.payload(), repair.budget());
+                    normalizeGeneratedModule(workspace, session.moduleId(), steps,
+                            textValue(contract.path("queries").path(0).path("id")));
+                    validateMotionVariables(steps, workspace, false, sharedMotionVariables(session.themeId(), false));
+                    saveSession(requireSession(sessionId).withSteps(steps, extractInterfaces(workspace, contract)));
+                } catch (ApiException rejected) {
+                    saveSession(requireSession(sessionId).withSteps(steps, Map.of()));
+                    if (rejected.details().get("repairCount") instanceof Integer
+                            && rejected.details().get("candidateDiagnostic") instanceof CandidateDiagnostic point) {
+                        rememberRepair(sessionId, repair, point);
+                        throw new IllegalStateException("候选模块契约未通过校验：" + point.label()
+                                + "。自动修复暂停：" + repair.budget().summary(point));
+                    }
+                    throw rejected;
+                }
+            } else {
+                readCandidateContract(workspace, session.moduleId());
+            }
+            Path jar;
+            while (true) {
+                Path buildRoot = buildsDirectory
+                        .resolve(sessionId)
+                        .resolve("compile-" + UUID.randomUUID())
+                        .resolve(session.moduleId())
+                        .normalize();
+                copyDirectory(workspace, buildRoot, true);
+                patchParentRelativePath(buildRoot.resolve("pom.xml"));
+                try {
+                    jar = runMavenPackage(buildRoot, session.moduleId());
+                    break;
+                } catch (CandidateCompileFailure error) {
+                    if (repair == null) throw error;
+                    CandidateDiagnostic diagnostic = error.diagnostic;
+                    var steps = new ArrayList<>(requireSession(sessionId).steps());
+                    int stepIndex = repairStep(steps, diagnostic);
+                    if (stepIndex < 0) throw error;
+                    if (!repair.budget().canRetry(diagnostic)) {
+                        rememberRepair(sessionId, repair, diagnostic);
+                        throw new IllegalStateException(error.getMessage()
+                                + "。自动修复暂停：" + repair.budget().summary(diagnostic));
+                    }
+                    saveSession(requireSession(sessionId).withBuild(new BuildState(
+                            "BUILDING", "自动修复：" + diagnostic.label() + " · "
+                            + repair.budget().nextLabel(diagnostic),
+                            "", startedAt, ""), Instant.now().toString()));
+                    try {
+                        boolean changed = repairFile(repair.goal(), ignored -> {}, ignored -> {}, workspace,
+                                session.moduleId(), steps, repair.payload(), repair.budget(), diagnostic,
+                                stepIndex, error.compilerKind);
+                        if (changed) {
+                            CodegenSession current = requireSession(sessionId);
+                            saveSession(current.withSteps(steps, current.interfaces()));
+                        }
+                    } catch (ApiException providerFailure) {
+                        throw new IllegalStateException(error.getMessage() + "。自动修复请求失败，请检查模型连接。");
+                    }
+                }
+            }
             Path artifactDirectory = artifactsDirectory.resolve(sessionId);
             Files.createDirectories(artifactDirectory);
             Path artifact = artifactDirectory.resolve(session.moduleId() + ".jar");
@@ -1617,9 +1772,9 @@ public class CodegenService {
             byte[] output = outputFuture.join();
             if (process.exitValue() != 0) {
                 String text = new String(output, StandardCharsets.UTF_8).trim();
-                throw new IllegalStateException(
-                        text.isBlank() ? "Maven 候选构建失败" : tail(text, 1800)
-                );
+                CandidateCompileFailure compilation = candidateCompileFailure(buildRoot, text);
+                if (compilation != null) throw compilation;
+                throw new IllegalStateException("Maven 候选构建失败，请检查依赖或本地构建环境；未触发自动修复。");
             }
         } catch (IOException exception) {
             throw new IllegalStateException("无法启动 Maven 候选构建", exception);
@@ -2105,6 +2260,185 @@ public class CodegenService {
         }
     }
 
+    private static final java.util.regex.Pattern COMPILER_LOCATION = java.util.regex.Pattern.compile(
+            "(?m)^\\[ERROR\\] (.+?\\.java):\\[(\\d{1,7}),(\\d{1,7})\\] ([^\\r\\n]*)");
+
+    static final class CandidateCompileFailure extends IllegalStateException {
+        final CandidateDiagnostic diagnostic;
+        final String compilerKind;
+
+        CandidateCompileFailure(CandidateDiagnostic diagnostic, String compilerKind) {
+            super("Java 编译失败：" + diagnostic.label() + " · " + compilerKind);
+            this.diagnostic = diagnostic;
+            this.compilerKind = compilerKind;
+        }
+    }
+
+    static CandidateCompileFailure candidateCompileFailure(Path buildRoot, String output) {
+        var matches = COMPILER_LOCATION.matcher(output);
+        Path root = buildRoot.toAbsolutePath().normalize();
+        Path sourceRoot = root.resolve("src/main/java");
+        while (matches.find()) {
+            Path file;
+            try {
+                file = Path.of(matches.group(1));
+                file = (file.isAbsolute() ? file : root.resolve(file)).normalize();
+            } catch (java.nio.file.InvalidPathException invalid) {
+                continue;
+            }
+            if (!file.startsWith(sourceRoot) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) continue;
+            String relative = root.relativize(file).toString().replace('\\', '/');
+            String raw = matches.group(4).toLowerCase(java.util.Locale.ROOT);
+            String kind = raw.contains("cannot find symbol") || raw.contains("找不到符号") ? "找不到符号"
+                    : raw.contains("incompatible types") || raw.contains("不兼容的类型") ? "类型不匹配"
+                    : raw.contains("expected") || raw.contains("需要") ? "语法不完整"
+                    : raw.contains("does not exist") || raw.contains("不存在") ? "引用不存在"
+                    : "源码编译错误";
+            int line = Integer.parseInt(matches.group(2));
+            String anchor = "";
+            try (Stream<String> source = Files.lines(file, StandardCharsets.UTF_8)) {
+                String code = source.skip(Math.max(0, line - 1L)).findFirst().orElse("").replaceAll("\\s+", "");
+                if (!code.isEmpty()) anchor = UUID.nameUUIDFromBytes(code.getBytes(StandardCharsets.UTF_8)).toString();
+            } catch (IOException | java.io.UncheckedIOException ignored) {
+                // A missing anchor still shares the limit by file and compiler error category.
+            }
+            return new CandidateCompileFailure(new CandidateDiagnostic(relative, "JAVA_COMPILE", kind,
+                    line, Integer.valueOf(matches.group(3)), anchor), kind);
+        }
+        return null;
+    }
+
+    private static final class RepairBudget {
+        private final Map<String, Integer> spent = new LinkedHashMap<>();
+        private final int limit;
+        private int total;
+        private boolean manualMode;
+        private int manualRemaining;
+        private final Map<String, Integer> manualSpent = new LinkedHashMap<>();
+
+        RepairBudget(int limit) { this.limit = limit; }
+        int count(CandidateDiagnostic point) { return spent.getOrDefault(point.key(), 0); }
+        void grantOne() { manualMode = true; manualRemaining = 1; }
+        boolean canRetry(CandidateDiagnostic point) {
+            return manualMode ? manualRemaining > 0 : count(point) < limit && total < 6;
+        }
+        void charge(CandidateDiagnostic point) {
+            if (manualMode) {
+                manualRemaining--;
+                manualSpent.merge(point.key(), 1, Integer::sum);
+            } else {
+                spent.put(point.key(), count(point) + 1);
+                total++;
+            }
+        }
+        String nextLabel(CandidateDiagnostic point) {
+            return manualMode ? "手动追加一次" : (count(point) + 1) + "/" + limit;
+        }
+        String summary(CandidateDiagnostic point) {
+            int manual = manualSpent.getOrDefault(point.key(), 0);
+            return "当前错误 " + count(point) + "/" + limit + " 次，整单自动 " + total + "/6 次"
+                    + (manual == 0 ? "" : "，手动追加 " + manual + " 次");
+        }
+    }
+
+    record CandidateDiagnostic(String path, String rule, String field, Integer line, Integer column,
+                               @com.fasterxml.jackson.annotation.JsonIgnore String anchor) {
+        CandidateDiagnostic(String path, String rule, String field, Integer line, Integer column) {
+            this(path, rule, field, line, column, "");
+        }
+        String key() { return path + "|" + rule + "|" + field + "|" + anchor; }
+
+        String label() {
+            return path + (field.isEmpty() ? "" : " · " + field)
+                    + (line == null ? "" : ":" + line + (column == null ? "" : ":" + column))
+                    + "（" + rule + "）";
+        }
+    }
+
+    private ApiException contractDiagnostic(CandidateDiagnostic diagnostic, String message) {
+        return new ApiException(HttpStatus.BAD_GATEWAY, "CODEGEN_INVALID_PROPOSAL", message,
+                Map.of("candidateDiagnostic", diagnostic));
+    }
+
+    private JsonNode repairCandidateContract(String goal, Consumer<GenerationStage> progress,
+                                             Consumer<CodegenProposalRunner.ModelUsage> usage,
+                                             Path workspace, String moduleId, List<CodegenStep> steps,
+                                             Map<String, Object> payload, RepairBudget budget) {
+        while (true) {
+            CandidateDiagnostic diagnostic;
+            ApiException failure;
+            try {
+                return readCandidateContract(workspace, moduleId);
+            } catch (ApiException rejected) {
+                if (budget.limit == 0 || !(rejected.details().get("candidateDiagnostic") instanceof CandidateDiagnostic d)) {
+                    throw rejected;
+                }
+                failure = rejected;
+                diagnostic = d;
+            }
+            int index = repairStep(steps, diagnostic);
+            if (index < 0) throw failure;
+            if (!budget.canRetry(diagnostic)) {
+                throw new ApiException(failure.status(), failure.code(), failure.getMessage(),
+                        Map.of("candidateDiagnostic", diagnostic, "repairCount", budget.count(diagnostic),
+                                "repairTotal", budget.total));
+            }
+            repairFile(goal, progress, usage, workspace, moduleId, steps, payload, budget, diagnostic, index,
+                    "按原模块契约和现有能力修复 JSON，不得通过删除功能让校验通过");
+        }
+    }
+
+    private int repairStep(List<CodegenStep> steps, CandidateDiagnostic diagnostic) {
+        for (int i = 0; i < steps.size(); i++) {
+            CodegenStep step = steps.get(i);
+            if (step.path().equals(diagnostic.path()) && "GENERATED".equals(step.status())
+                    && step.afterContent().length() <= 24_000) return i;
+        }
+        return -1;
+    }
+
+    private boolean repairFile(String goal, Consumer<GenerationStage> progress,
+                               Consumer<CodegenProposalRunner.ModelUsage> usage, Path workspace,
+                               String moduleId, List<CodegenStep> steps, Map<String, Object> payload,
+                               RepairBudget budget, CandidateDiagnostic diagnostic, int index, String advice) {
+        CodegenStep step = steps.get(index);
+        Map<String, Object> repair = repairPayload(payload);
+        repair.put("targetModuleId", moduleId);
+        repair.put("files", Map.of(diagnostic.path(), step.afterContent()));
+        repair.put("prompt", boundedTitle(goal, ""));
+        repair.put("repairTarget", Map.of("path", diagnostic.path(), "location", diagnostic.label(), "advice", advice));
+        progress.accept(GenerationStage.WAITING_FOR_MODEL);
+        budget.charge(diagnostic);
+        JsonNode result = proposalRunner.propose(repair, () -> progress.accept(GenerationStage.MODEL_OUTPUT),
+                UUID.randomUUID().toString(), usage, ignored -> {});
+        progress.accept(GenerationStage.VALIDATING);
+        JsonNode patch = result.path("steps");
+        if (!patch.isArray() || patch.size() != 1
+                || !diagnostic.path().equals(patch.get(0).path("path").asText())
+                || !moduleId.equals(result.path("moduleId").asText())
+                || !patch.get(0).path("content").isTextual()) return false;
+        String next = patch.get(0).path("content").textValue();
+        int updatedBytes = next.getBytes(StandardCharsets.UTF_8).length;
+        if (updatedBytes > MAX_STEP_BYTES || next.equals(step.afterContent())) return false;
+        long combinedBytes = updatedBytes;
+        for (int i = 0; i < steps.size(); i++) {
+            if (i != index) combinedBytes += steps.get(i).afterContent().getBytes(StandardCharsets.UTF_8).length;
+        }
+        if (combinedBytes > 900L * 1024L) return false;
+        try {
+            validateGeneratedModuleContent("module", diagnostic.path(), next);
+        } catch (ApiException rejected) {
+            return false;
+        }
+        Path target = workspace.resolve(diagnostic.path()).normalize();
+        requireInside(workspace, target, "修复路径越过候选工作区");
+        if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(target)) return false;
+        writeText(target, next);
+        steps.set(index, new CodegenStep(step.stepId(), step.index(), step.title(), step.path(),
+                step.status(), step.existedBefore(), step.beforeContent(), next));
+        return true;
+    }
+
     private JsonNode readCandidateContract(Path workspace, String moduleId) {
         String path = MODULE_RESOURCE_ROOT + "orderly-modules/" + moduleId + ".json";
         Path file = workspace.resolve(path);
@@ -2135,20 +2469,34 @@ public class CodegenService {
             var location = exception.getLocation();
             String position = location == null ? ""
                     : "（第 " + location.getLineNr() + " 行，第 " + location.getColumnNr() + " 列）";
-            throw invalidProposal("候选模块契约 JSON 无效：" + path + position);
+            throw contractDiagnostic(new CandidateDiagnostic(path, "JSON_SYNTAX", "",
+                    location == null || location.getLineNr() <= 0 ? null : location.getLineNr(),
+                    location == null || location.getColumnNr() <= 0 ? null : location.getColumnNr()),
+                    "候选模块契约 JSON 无效：" + path + position);
         } catch (IOException exception) {
             throw invalidProposal("无法读取候选模块契约：" + path);
         }
         if (contract == null || !contract.isObject()) {
-            throw invalidProposal("候选模块契约必须是 JSON 对象：" + path);
+            throw contractDiagnostic(new CandidateDiagnostic(path, "JSON_OBJECT", "", null, null),
+                    "候选模块契约必须是 JSON 对象：" + path);
         }
         if (!moduleId.equals(contract.path("moduleId").asText())) {
-            throw invalidProposal("候选模块契约 moduleId 必须为 " + moduleId + "：" + path);
+            throw contractDiagnostic(new CandidateDiagnostic(path, "MODULE_ID", "/moduleId", null, null),
+                    "候选模块契约 moduleId 必须为 " + moduleId + "：" + path);
         }
         try {
             catalog.parseAndValidateModule(contract);
         } catch (IllegalStateException | IllegalArgumentException exception) {
-            throw invalidProposal("候选模块契约不合格：" + path + "，" + safeMessage(exception));
+            String detail = safeMessage(exception);
+            String field = "";
+            for (String known : List.of("actions", "queries", "plannerRules", "order", "title", "description", "system")) {
+                if (detail.contains(known)) {
+                    field = "/" + known;
+                    break;
+                }
+            }
+            throw contractDiagnostic(new CandidateDiagnostic(path, "CONTRACT_RULE", field, null, null),
+                    "候选模块契约不合格：" + path + "，" + detail);
         }
         return contract;
     }
@@ -3371,7 +3719,9 @@ public class CodegenService {
         } else {
             message = "候选提案的结构或内容未通过校验";
         }
-        return new ApiException(exception.status(), exception.code(), message);
+        return new ApiException(exception.status(), exception.code(), message,
+                exception.details().get("candidateDiagnostic") instanceof CandidateDiagnostic d
+                        ? Map.of("candidateDiagnostic", d) : Map.of());
     }
 
     private ApiException invalidProposal(String message) {
@@ -3422,8 +3772,20 @@ public class CodegenService {
             Long modelSettingsVersion,
             boolean interactivePreview,
             String sourceSessionId,
-            String modelSource
+            String modelSource,
+            Integer repairAttempts
     ) {
+        public GenerateRequest(String mode, String prompt, String targetModuleId, String motionTarget,
+                               String themeId, List<Map<String, Object>> moduleCatalog,
+                               List<Map<String, Object>> motionScopes, List<Map<String, Object>> motionNodes,
+                               List<Map<String, Object>> motionAnnotations, String model, String reasoningEffort,
+                               List<Attachment> attachments, boolean attachmentsConfirmed, Long modelSettingsVersion,
+                               boolean interactivePreview, String sourceSessionId, String modelSource) {
+            this(mode, prompt, targetModuleId, motionTarget, themeId, moduleCatalog, motionScopes,
+                    motionNodes, motionAnnotations, model, reasoningEffort, attachments, attachmentsConfirmed,
+                    modelSettingsVersion, interactivePreview, sourceSessionId, modelSource, null);
+        }
+
         public GenerateRequest(String mode, String prompt, String targetModuleId, String motionTarget,
                                String themeId, List<Map<String, Object>> moduleCatalog,
                                List<Map<String, Object>> motionScopes, List<Map<String, Object>> motionNodes,
@@ -3465,6 +3827,9 @@ public class CodegenService {
         }
 
         public GenerateRequest {
+            if (repairAttempts != null && (repairAttempts < 0 || repairAttempts > 3)) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "CODEGEN_INVALID_REQUEST", "自动修复次数必须为 0 至 3");
+            }
             attachments = attachments == null ? List.of() : java.util.Collections.unmodifiableList(new ArrayList<>(attachments));
             moduleCatalog = moduleCatalog == null ? List.of() : List.copyOf(moduleCatalog);
             motionScopes = motionScopes == null ? List.of() : List.copyOf(motionScopes);
@@ -3502,6 +3867,12 @@ public class CodegenService {
         public CodegenSession {
             steps = List.copyOf(steps == null ? List.of() : steps);
             interfaces = Map.copyOf(interfaces == null ? Map.of() : interfaces);
+        }
+
+        private CodegenSession withSteps(List<CodegenStep> nextSteps, Map<String, Object> nextInterfaces) {
+            return new CodegenSession(schemaVersion, sessionId, mode, motionTarget, themeId, targetModuleId, moduleId,
+                    prompt, summary, status, nextSteps, nextInterfaces, formalSourceHash, build, preview, applyVersionId,
+                    reuseNote, createdAt, Instant.now().toString());
         }
 
         private CodegenSession withBuild(BuildState nextBuild, String timestamp) {
