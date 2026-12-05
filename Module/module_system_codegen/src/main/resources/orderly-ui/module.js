@@ -2548,36 +2548,24 @@ export default async function mount(root, context) {
 
         const body = make("div", "module-codegen-ui-module-prompt-body");
         const options = buildModuleModelOptions();
-        const workflow = make("div", "module-codegen-ui-module-workflow");
         const task = state.generation?.mode === "module" && state.generation.moduleTarget === state.moduleTarget
-            ? state.generation : null;
+            && state.generation.sourceSessionId === state.sourceSessionId ? state.generation : null;
+        const building = state.generationView === "build";
+        const canBuild = Boolean(task?.finishedAt && task.planTaskId
+            && (task.planning || task.error || task.noCandidate || task.cancelled || task.session?.buildStatus === "FAILED"));
+        const workflow = make("button", "module-codegen-ui-button is-small module-codegen-ui-module-workflow");
+        workflow.type = "button";
+        workflow.setAttribute("aria-label", building ? "当前为构建，点击切换到计划" : "当前为计划，点击切换到构建");
         for (const [view, label] of [["plan", "计划"], ["build", "构建"]]) {
-            const control = make("button", "module-codegen-ui-button is-small", label);
-            control.type = "button";
-            control.setAttribute("aria-pressed", String(state.generationView === view));
-            control.addEventListener("click", () => {
-                state.generationView = view;
-                if (view === "build" && task?.planning && task.planTaskId && !state.busy) {
-                    void startPlanBuild(task);
-                } else render();
-            });
-            workflow.append(control);
+            const segment = make("span", view === state.generationView ? "is-active" : "", label);
+            segment.setAttribute("aria-hidden", "true");
+            workflow.append(segment);
         }
-        const autoLabel = make("label", "");
-        const auto = make("input", "");
-        auto.type = "checkbox";
-        auto.checked = state.autoBuild;
-        auto.addEventListener("change", () => {
-            state.autoBuild = auto.checked;
-            try {
-                globalThis.sessionStorage.setItem(AUTO_BUILD_KEY, String(auto.checked));
-            } catch {
-                // Keep the selection for the current view.
-            }
-            if (auto.checked && task?.planning && task.planTaskId) void startPlanBuild(task);
+        workflow.addEventListener("click", () => {
+            state.generationView = building ? "plan" : "build";
+            render();
+            root.querySelector(".module-codegen-ui-module-workflow")?.focus();
         });
-        autoLabel.append(auto, document.createTextNode("自动进入构建"));
-        workflow.append(autoLabel);
         options.append(workflow);
         const composer = make("div", "module-codegen-ui-module-input");
         const attachment = make("button", "module-codegen-ui-button is-small", "添加附件");
@@ -2607,9 +2595,14 @@ export default async function mount(root, context) {
                 if (event.key === "Enter") void connectModuleModel(prompt);
             });
         }
-        const generateButton = button(configured ? "生成计划" : "接入", "spark", "module-codegen-ui-button is-primary");
-        generateButton.disabled = state.busy || state.readingAttachments;
-        generateButton.addEventListener("click", () => configured ? generate("module") : connectModuleModel(prompt));
+        const generateButton = button(configured ? (building ? "开始构建" : "生成计划") : "接入",
+            "spark", "module-codegen-ui-button is-primary");
+        generateButton.disabled = state.busy || state.readingAttachments || (configured && building && !canBuild);
+        generateButton.addEventListener("click", () => {
+            if (!configured) void connectModuleModel(prompt);
+            else if (!building) void generate("module");
+            else if (canBuild) void startPlanBuild(task);
+        });
         composer.append(attachment, picker, prompt, generateButton);
         body.append(options);
         if (state.generationView === "plan" && task?.planning && !task.finishedAt && !task.plan?.length) {
@@ -2624,12 +2617,8 @@ export default async function mount(root, context) {
             }
             body.append(plan);
         }
-        if (state.generationView === "build" && task?.finishedAt && task.planTaskId
-                && (task.error || task.noCandidate || task.session?.buildStatus === "FAILED")) {
-            const retry = make("button", "module-codegen-ui-button is-small", "按原计划重试");
-            retry.type = "button";
-            retry.addEventListener("click", () => startPlanBuild(task));
-            body.append(retry);
+        if (configured && building && !state.busy && !task?.planTaskId) {
+            body.append(make("p", "module-codegen-ui-empty", "请先生成计划。"));
         }
         body.append(composer);
         if (state.attachments.length) {
@@ -4047,6 +4036,19 @@ export default async function mount(root, context) {
             row.append(make("span", "module-codegen-ui-label", label), input);
             return row;
         };
+        const auto = make("input", "");
+        auto.type = "checkbox";
+        auto.checked = state.autoBuild;
+        auto.addEventListener("change", () => {
+            state.autoBuild = auto.checked;
+            try {
+                globalThis.sessionStorage.setItem(AUTO_BUILD_KEY, String(auto.checked));
+            } catch {
+                // Keep the selection for the current view.
+            }
+        });
+        const autoLabel = make("label", "module-codegen-ui-auto-build-setting");
+        autoLabel.append(auto, document.createTextNode("自动进入构建"));
         const provider = make("form", "module-codegen-ui-api-dialog-form");
         const baseUrl = make("input", "module-codegen-ui-input");
         baseUrl.type = "url";
@@ -4076,7 +4078,7 @@ export default async function mount(root, context) {
         const actions = make("footer", "module-codegen-ui-api-dialog-actions");
         actions.append(clear, save);
         provider.append(field("Base URL", baseUrl), field("模型", model), field("API Key", apiKey), actions);
-        body.append(title, field("API 来源", source), globalSettings, provider, error, done);
+        body.append(title, autoLabel, field("API 来源", source), globalSettings, provider, error, done);
         dialog.append(body);
         dialog.addEventListener("close", () => {
             apiKey.value = "";

@@ -194,7 +194,8 @@ test("system service delegates generation to the protected host API", async () =
     assert.match(source, /function openApiDialog/);
     assert.match(source, /dialog\.showModal\(\)/);
     assert.match(source, /context\.openSettings\("ai"\)/);
-    assert.match(source, /generateButton\.addEventListener\("click", \(\) => configured \? generate\("module"\) : connectModuleModel\(prompt\)\)/);
+    assert.match(source, /generateButton\.addEventListener\("click", \(\) => \{\s*if \(!configured\) void connectModuleModel\(prompt\);\s*else if \(!building\) void generate\("module"\);\s*else if \(canBuild\) void startPlanBuild\(task\);/);
+    assert.match(source, /api\/codegen\/tasks\/\$\{task\.planTaskId\}\/build/);
     assert.match(source, /module-codegen-ui-motion-studio/);
     assert.match(source, /module-codegen-ui-motion-target-panel/);
     assert.match(source, /module-codegen-ui-hook-card/);

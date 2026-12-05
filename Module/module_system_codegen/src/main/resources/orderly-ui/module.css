@@ -3054,22 +3054,30 @@
 .module-codegen-ui-step-row { border-radius: var(--radius-sm); }
 .module-codegen-ui-step-status { font-variant-numeric: tabular-nums; }
 
-.module-codegen-ui-module-workflow {
+.module-codegen-ui-button.module-codegen-ui-module-workflow {
     margin-inline-start: auto;
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 0.5rem;
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    background: var(--color-surface-raised);
 }
 
-.module-codegen-ui-module-workflow button[aria-pressed="true"] {
-    border-color: currentColor;
+.module-codegen-ui-module-workflow > span {
+    padding: 0.2rem 0.55rem;
+    border-radius: var(--radius-xs);
+    white-space: nowrap;
 }
 
-.module-codegen-ui-module-workflow label {
+.module-codegen-ui-module-workflow > .is-active {
+    background: var(--color-accent-soft);
+    color: var(--color-text);
+    font-weight: 700;
+}
+
+.module-codegen-ui-auto-build-setting {
     display: inline-flex;
     align-items: center;
-    gap: 0.25rem;
+    gap: 0.5rem;
 }
 
 .module-codegen-ui-module-plan {
