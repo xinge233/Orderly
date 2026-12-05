@@ -221,13 +221,42 @@ public class CodegenService {
     /** Start one generation request and automatically build runnable candidates. */
     public SessionView generate(GenerateRequest request) {
         validateRequest(request);
-        return generate(request, stage -> {}, usage -> {}, frame -> {}, UUID.randomUUID().toString());
+        return generate(request, stage -> {}, usage -> {}, frame -> {}, UUID.randomUUID().toString(), null, List.of());
     }
 
     public GenerationTaskView startGeneration(UUID id, GenerateRequest request) {
+        return startGeneration(id, request, false, List.of(), "");
+    }
+
+    public GenerationTaskView startPlan(UUID id, GenerateRequest request) {
+        if (!"module".equals(trim(request.mode()))) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "CODEGEN_PLAN_MODE", "仅模块生成支持计划");
+        }
+        return startGeneration(id, request, true, List.of(), "");
+    }
+
+    public GenerationTaskView buildPlan(UUID id, String planTaskId) {
+        synchronized (generationTasks) {
+            GenerationTask plan = generationTasks.get(planTaskId);
+            if (plan == null || plan.view().status() != GenerationStatus.PLANNED) {
+                throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_PLAN_UNAVAILABLE", "计划不可用，请重新生成");
+            }
+            for (GenerationTask task : generationTasks.values()) {
+                if (!planTaskId.equals(task.planTaskId()) || id.toString().equals(task.view().taskId())) continue;
+                var view = task.view();
+                if (view.status() == GenerationStatus.RUNNING || (view.status() == GenerationStatus.GENERATED
+                        && !"FAILED".equals(session(view.sessionId()).buildStatus()))) {
+                    throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_PLAN_ALREADY_BUILDING", "该计划已有构建任务");
+                }
+            }
+            return startGeneration(id, plan.request(), false, plan.view().plan(), planTaskId);
+        }
+    }
+
+    private GenerationTaskView startGeneration(UUID id, GenerateRequest request, boolean planning, List<PlanItem> plan, String planTaskId) {
         validateRequest(request);
         String taskId = id.toString();
-        String requestHash = generationRequestHash(request);
+        String requestHash = generationRequestHash(request) + ":" + planning + ":" + planTaskId;
         synchronized (generationTasks) {
             GenerationTask existing = generationTasks.get(taskId);
             if (existing != null) {
@@ -243,10 +272,10 @@ public class CodegenService {
             String started = Instant.now().toString();
             var first = new ProgressEvent(1, GenerationStage.PREPARING, GenerationStatus.RUNNING, started);
             var task = new GenerationTaskView(taskId, request.mode().trim(), GenerationStatus.RUNNING,
-                    GenerationStage.PREPARING, started, "", "", List.of(first), null, List.of());
+                    GenerationStage.PREPARING, started, "", "", List.of(first), null, List.of(), planning, plan);
             String diagnosticId = UUID.randomUUID().toString();
-            var worker = new FutureTask<Void>(() -> runGeneration(taskId, request, diagnosticId), null);
-            generationTasks.put(taskId, new GenerationTask(requestHash, task, worker, diagnosticId));
+            var worker = new FutureTask<Void>(() -> runGeneration(taskId, request, diagnosticId, planning, plan), null);
+            generationTasks.put(taskId, new GenerationTask(requestHash, task, worker, diagnosticId, planning ? request : null, planTaskId));
             try {
                 workers.execute(worker);
             } catch (RejectedExecutionException exception) {
@@ -286,7 +315,7 @@ public class CodegenService {
             if (view.status() != GenerationStatus.RUNNING) {
                 return view;
             }
-            if (view.stage() == GenerationStage.VALIDATING) {
+            if (!view.planning() && view.stage() == GenerationStage.VALIDATING) {
                 throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_GENERATION_ALREADY_RECEIVED",
                         "完整提案已返回，正在校验候选");
             }
@@ -299,14 +328,26 @@ public class CodegenService {
         }
     }
 
-    private void runGeneration(String taskId, GenerateRequest request, String diagnosticId) {
+    private void runGeneration(String taskId, GenerateRequest request, String diagnosticId,
+                               boolean planning, List<PlanItem> plan) {
         try {
             SessionView session = generate(request, stage -> advanceGeneration(taskId, stage),
                     usage -> recordModelUsage(taskId, usage),
-                    frame -> recordPreviewFrame(taskId, frame), diagnosticId);
+                    frame -> recordPreviewFrame(taskId, frame), diagnosticId, planning ? taskId : null, plan);
             updateGenerationTask(taskId, GenerationStatus.GENERATED, null, session.sessionId(), "");
             LOGGER.info("codegen_task diagnosticId={} outcome=candidate_created sessionId={}",
                     diagnosticId, session.sessionId());
+        } catch (PlanReady result) {
+            synchronized (generationTasks) {
+                GenerationTask task = generationTasks.get(taskId);
+                if (task == null || task.view().status() != GenerationStatus.RUNNING) return;
+                GenerationTaskView old = task.view();
+                var view = new GenerationTaskView(old.taskId(), old.mode(), old.status(), old.stage(),
+                        old.startedAt(), "", "", old.events(), old.modelUsage(), List.of(), true, result.items);
+                generationTasks.put(taskId, new GenerationTask(task.requestHash(), view, task.worker(),
+                        task.diagnosticId(), task.request(), task.planTaskId()));
+                updateGenerationTask(taskId, GenerationStatus.PLANNED, null, "", "");
+            }
         } catch (ApiException exception) {
             if ("CODEGEN_NO_CANDIDATE".equals(exception.code())) {
                 updateGenerationTask(taskId, GenerationStatus.NO_CANDIDATE, GenerationStage.VALIDATING,
@@ -329,7 +370,8 @@ public class CodegenService {
             }
             stage = task.view().stage();
         }
-        String message = switch (stage) {
+        String message = exception instanceof ApiException api && "CODEGEN_INVALID_PLAN".equals(api.code())
+                ? api.getMessage() : switch (stage) {
             case PREPARING -> {
                 if (exception instanceof ApiException api && Set.of("CODEGEN_MODULE_NOT_FOUND",
                         "CODEGEN_SESSION_NOT_FOUND", "CODEGEN_CANDIDATE_UNAVAILABLE",
@@ -393,8 +435,8 @@ public class CodegenService {
             events.add(new ProgressEvent(events.size() + 1, current, status, Instant.now().toString()));
             var view = new GenerationTaskView(taskId, previous.mode(), status,
                     current, previous.startedAt(), sessionId, message, List.copyOf(events), previous.modelUsage(),
-                    previous.previewFrames());
-            generationTasks.put(taskId, new GenerationTask(task.requestHash(), view, task.worker(), task.diagnosticId()));
+                    previous.previewFrames(), previous.planning(), previous.plan());
+            generationTasks.put(taskId, new GenerationTask(task.requestHash(), view, task.worker(), task.diagnosticId(), task.request(), task.planTaskId()));
         }
     }
 
@@ -404,8 +446,8 @@ public class CodegenService {
             if (task == null || task.view().status() != GenerationStatus.RUNNING) return;
             GenerationTaskView old = task.view();
             var view = new GenerationTaskView(old.taskId(), old.mode(), old.status(), old.stage(),
-                    old.startedAt(), old.sessionId(), old.message(), old.events(), usage, old.previewFrames());
-            generationTasks.put(taskId, new GenerationTask(task.requestHash(), view, task.worker(), task.diagnosticId()));
+                    old.startedAt(), old.sessionId(), old.message(), old.events(), usage, old.previewFrames(), old.planning(), old.plan());
+            generationTasks.put(taskId, new GenerationTask(task.requestHash(), view, task.worker(), task.diagnosticId(), task.request(), task.planTaskId()));
         }
     }
 
@@ -421,29 +463,60 @@ public class CodegenService {
                     || !previous.path("layout").equals(frame.path("layout"))) return;
             List<JsonNode> frames = previous == null ? List.of(frame) : List.of(previous, frame);
             var view = new GenerationTaskView(old.taskId(), old.mode(), old.status(), old.stage(),
-                    old.startedAt(), old.sessionId(), old.message(), old.events(), old.modelUsage(), frames);
-            generationTasks.put(taskId, new GenerationTask(task.requestHash(), view, task.worker(), task.diagnosticId()));
+                    old.startedAt(), old.sessionId(), old.message(), old.events(), old.modelUsage(), frames, old.planning(), old.plan());
+            generationTasks.put(taskId, new GenerationTask(task.requestHash(), view, task.worker(), task.diagnosticId(), task.request(), task.planTaskId()));
+        }
+    }
+
+    private void recordPlanItem(String taskId, JsonNode item, JsonNode schema, JsonNode contract) {
+        if (!matchesProposalSchema(item, schema.path("items"), contract)) return;
+        String title = item.path("title").asText().strip();
+        String detail = item.path("detail").asText().strip();
+        if (title.isEmpty() || detail.isEmpty()) return;
+        synchronized (generationTasks) {
+            GenerationTask task = generationTasks.get(taskId);
+            if (task == null || task.view().status() != GenerationStatus.RUNNING) return;
+            GenerationTaskView old = task.view();
+            if (old.plan().size() >= schema.path("maxItems").asInt()) return;
+            var items = new ArrayList<>(old.plan());
+            items.add(new PlanItem(title, detail));
+            var view = new GenerationTaskView(old.taskId(), old.mode(), old.status(), old.stage(),
+                    old.startedAt(), old.sessionId(), old.message(), old.events(), old.modelUsage(),
+                    old.previewFrames(), true, List.copyOf(items));
+            generationTasks.put(taskId, new GenerationTask(task.requestHash(), view, task.worker(),
+                    task.diagnosticId(), task.request(), task.planTaskId()));
         }
     }
 
     public record ProgressEvent(int sequence, GenerationStage stage, GenerationStatus status, String at) {}
 
-    public enum GenerationStatus { RUNNING, GENERATED, NO_CANDIDATE, FAILED, CANCELLED }
+    public enum GenerationStatus { RUNNING, PLANNED, GENERATED, NO_CANDIDATE, FAILED, CANCELLED }
 
     public enum GenerationStage { PREPARING, WAITING_FOR_MODEL, MODEL_OUTPUT, VALIDATING }
 
     public record GenerationTaskView(
             String taskId, String mode, GenerationStatus status, GenerationStage stage,
             String startedAt, String sessionId, String message,
-            List<ProgressEvent> events, CodegenProposalRunner.ModelUsage modelUsage, List<JsonNode> previewFrames
+            List<ProgressEvent> events, CodegenProposalRunner.ModelUsage modelUsage, List<JsonNode> previewFrames,
+            boolean planning, List<PlanItem> plan
     ) {}
 
     private record GenerationTask(String requestHash, GenerationTaskView view,
-                                  FutureTask<Void> worker, String diagnosticId) {}
+                                  FutureTask<Void> worker, String diagnosticId, GenerateRequest request, String planTaskId) {}
+
+    public record PlanItem(String title, String detail) {}
+
+    private static final class PlanReady extends RuntimeException {
+        private final List<PlanItem> items;
+
+        private PlanReady(List<PlanItem> items) {
+            this.items = List.copyOf(items);
+        }
+    }
 
     private SessionView generate(GenerateRequest request, Consumer<GenerationStage> progress,
                                  Consumer<CodegenProposalRunner.ModelUsage> usage,
-                                 Consumer<JsonNode> preview, String diagnosticId) {
+                                 Consumer<JsonNode> preview, String diagnosticId, String planningTask, List<PlanItem> plan) {
         String mode = request.mode().trim();
         String target = trim(request.targetModuleId());
         String themeId = trim(request.themeId());
@@ -476,7 +549,7 @@ public class CodegenService {
                 reference = resolved.sourceRoot();
             }
             return generateCandidate(request, progress, usage, preview, diagnosticId, resolved,
-                    sessionId, workspace, formalSourceHash, inheritedSteps, snapshotTextFiles(reference));
+                    sessionId, workspace, formalSourceHash, inheritedSteps, snapshotTextFiles(reference), planningTask, plan);
         } catch (RuntimeException failure) {
             if (Files.isDirectory(workspace, LinkOption.NOFOLLOW_LINKS)
                     && !Files.exists(sessionsDirectory.resolve(sessionId + ".json"), LinkOption.NOFOLLOW_LINKS)) {
@@ -494,7 +567,8 @@ public class CodegenService {
                                           Consumer<CodegenProposalRunner.ModelUsage> usage,
                                           Consumer<JsonNode> preview, String diagnosticId, Target resolved,
                                           String sessionId, Path workspace, String formalSourceHash,
-                                          List<CodegenStep> inheritedSteps, ReferenceSnapshot snapshot) {
+                                          List<CodegenStep> inheritedSteps, ReferenceSnapshot snapshot,
+                                          String planningTask, List<PlanItem> plan) {
         String mode = request.mode().trim();
         String themeId = trim(request.themeId());
         Map<String, String> currentFiles = snapshot.files();
@@ -542,6 +616,32 @@ public class CodegenService {
             if (request.reasoningEffort() != null) payload.put("reasoningEffort", request.reasoningEffort());
             if (!request.attachments().isEmpty()) payload.put("attachments", request.attachments());
             payload.put("moduleSpi", moduleSpiSignatures());
+        }
+
+        if (!plan.isEmpty()) payload.put("plan", plan);
+        if (planningTask != null) {
+            JsonNode contract = readSchema(PREVIEW_FRAME_SCHEMA);
+            JsonNode schema = contract.path("$defs").path("planItems");
+            payload.remove("proposalSchema");
+            payload.put("planSchema", schema);
+            progress.accept(GenerationStage.WAITING_FOR_MODEL);
+            JsonNode result = proposalRunner.propose(payload, () -> progress.accept(GenerationStage.MODEL_OUTPUT),
+                    diagnosticId, usage, frame -> recordPlanItem(planningTask, frame.path("planItem"), schema, contract));
+            progress.accept(GenerationStage.VALIDATING);
+            JsonNode items = result.path("plan");
+            if (!result.isObject() || result.size() != 1 || !matchesProposalSchema(items, schema, contract) || items.isEmpty()) {
+                throw new ApiException(HttpStatus.BAD_GATEWAY, "CODEGEN_INVALID_PLAN", "模型返回的计划不符合格式");
+            }
+            var steps = new ArrayList<PlanItem>();
+            for (JsonNode item : items) {
+                String title = item.path("title").asText().strip();
+                String detail = item.path("detail").asText().strip();
+                if (title.isEmpty() || detail.isEmpty()) {
+                    throw new ApiException(HttpStatus.BAD_GATEWAY, "CODEGEN_INVALID_PLAN", "模型返回的计划有空条目");
+                }
+                steps.add(new PlanItem(title, detail));
+            }
+            throw new PlanReady(steps);
         }
 
         Consumer<JsonNode> previewSink = ignored -> {};

@@ -6,6 +6,8 @@
   "additionalProperties": false,
   "required": ["taskId", "mode", "status", "stage", "startedAt", "sessionId", "message"],
   "properties": {
+    "planning": { "type": "boolean" },
+    "plan": { "$ref": "#/$defs/planItems" },
     "events": {
       "type": "array",
       "minItems": 1,
@@ -17,7 +19,7 @@
         "properties": {
           "sequence": { "type": "integer", "minimum": 1, "maximum": 5 },
           "stage": { "enum": ["PREPARING", "WAITING_FOR_MODEL", "MODEL_OUTPUT", "VALIDATING"] },
-          "status": { "enum": ["RUNNING", "GENERATED", "NO_CANDIDATE", "FAILED", "CANCELLED"] },
+          "status": { "enum": ["RUNNING", "PLANNED", "GENERATED", "NO_CANDIDATE", "FAILED", "CANCELLED"] },
           "at": { "type": "string", "format": "date-time" }
         }
       }
@@ -36,13 +38,23 @@
     },
     "taskId": { "type": "string", "format": "uuid" },
     "mode": { "enum": ["module", "motion"] },
-    "status": { "enum": ["RUNNING", "GENERATED", "NO_CANDIDATE", "FAILED", "CANCELLED"] },
+    "status": { "enum": ["RUNNING", "PLANNED", "GENERATED", "NO_CANDIDATE", "FAILED", "CANCELLED"] },
     "stage": { "enum": ["PREPARING", "WAITING_FOR_MODEL", "MODEL_OUTPUT", "VALIDATING"] },
     "startedAt": { "type": "string", "format": "date-time" },
     "sessionId": { "type": "string" },
     "message": { "type": "string" }
   },
   "$defs": {
+    "planItems": {
+      "type": "array", "maxItems": 12,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["title", "detail"],
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "detail": { "type": "string", "minLength": 1, "maxLength": 500 }
+        }
+      }
+    },
     "previewSection": {
       "type": "object", "additionalProperties": false, "required": ["title", "kind", "items"],
       "properties": {

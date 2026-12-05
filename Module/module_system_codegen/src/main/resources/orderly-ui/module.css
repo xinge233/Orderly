@@ -3053,3 +3053,33 @@
 .module-codegen-ui-module-timeline { border-inline-start: 2px solid var(--color-line-strong); }
 .module-codegen-ui-step-row { border-radius: var(--radius-sm); }
 .module-codegen-ui-step-status { font-variant-numeric: tabular-nums; }
+
+.module-codegen-ui-module-workflow {
+    margin-inline-start: auto;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.module-codegen-ui-module-workflow button[aria-pressed="true"] {
+    border-color: currentColor;
+}
+
+.module-codegen-ui-module-workflow label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+}
+
+.module-codegen-ui-module-plan {
+    max-block-size: 9rem;
+    overflow: auto;
+    margin: 0;
+    padding-inline-start: 1.75rem;
+    overflow-wrap: anywhere;
+}
+
+.module-codegen-ui-module-plan p {
+    margin: 0.25rem 0 0.5rem;
+}

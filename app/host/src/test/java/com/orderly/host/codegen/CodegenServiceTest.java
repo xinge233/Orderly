@@ -155,6 +155,51 @@ class CodegenServiceTest {
     }
 
     @Test
+    void streamsPlanItemsAndBuildsOnlyWhenRequested() throws Exception {
+        var context = contextWithTheme();
+        var runner = mock(CodegenProposalRunner.class);
+        var published = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        var item = new CodegenService.PlanItem("Add timer", "Render the elapsed time");
+        when(runner.propose(any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+            Map<String, Object> payload = invocation.getArgument(0);
+            if (payload.containsKey("planSchema")) {
+                assertThat(payload).doesNotContainKey("proposalSchema");
+                var callback = invocation.<java.util.function.Consumer<com.fasterxml.jackson.databind.JsonNode>>getArgument(4);
+                callback.accept(context.mapper().readTree("""
+                        {"planItem":{"title":"Add timer","detail":"Render the elapsed time"}}
+                        """));
+                published.countDown();
+                assertThat(finish.await(5, TimeUnit.SECONDS)).isTrue();
+                return context.mapper().valueToTree(Map.of("plan", List.of(item)));
+            }
+            assertThat(payload).containsEntry("plan", List.of(item)).containsKey("proposalSchema");
+            return context.mapper().readTree("""
+                    {"kind":"NO_CANDIDATE","reason":"INSUFFICIENT_CONTEXT"}
+                    """);
+        });
+        var service = service(context, runner, mock(CodegenPreviewService.class));
+        UUID plan = UUID.randomUUID();
+        UUID build = UUID.randomUUID();
+        try {
+            service.startPlan(plan, moduleRequest("", null, "Create a timer"));
+            assertThat(published.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(service.generationTask(plan.toString()).plan()).containsExactly(item);
+            assertThatThrownBy(() -> service.buildPlan(build, plan.toString())).isInstanceOf(ApiException.class);
+            finish.countDown();
+            assertThat(awaitGeneration(service, plan).status()).isEqualTo(CodegenService.GenerationStatus.PLANNED);
+            assertThat(service.sessions()).isEmpty();
+            service.buildPlan(build, plan.toString());
+            var completed = awaitGeneration(service, build);
+            assertThat(completed.status()).isEqualTo(CodegenService.GenerationStatus.NO_CANDIDATE);
+            assertThat(service.buildPlan(build, plan.toString())).isEqualTo(completed);
+        } finally {
+            finish.countDown();
+            service.shutdown();
+        }
+    }
+
+    @Test
     void exposesOnlyValidatedPreviewStagesBeforeCreatingACandidate() throws Exception {
         var context = contextWithTheme();
         var runner = mock(CodegenProposalRunner.class);

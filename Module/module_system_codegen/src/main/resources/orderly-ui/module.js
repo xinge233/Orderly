@@ -57,6 +57,16 @@ function modelCatalogPath(source) {
 const effortLabels = new Map([["", "服务默认"], ["low", "低"], ["medium", "中"], ["high", "高"], ["max", "最高"]]);
 const modelIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
+const AUTO_BUILD_KEY = "orderly.codegen.autoBuild";
+
+function autoBuildEnabled() {
+    try {
+        return globalThis.sessionStorage.getItem(AUTO_BUILD_KEY) !== "false";
+    } catch {
+        return true;
+    }
+}
+
 function resumeGeneration() {
     try {
         const task = JSON.parse(globalThis.sessionStorage.getItem(GENERATION_RESUME_KEY));
@@ -76,9 +86,9 @@ function saveGenerationResume(task) {
                 globalThis.sessionStorage.removeItem(GENERATION_RESUME_KEY);
             }
         } else {
-            const { taskId, mode, startedAt, moduleTarget, sourceSessionId, motionTarget, themeId } = task;
+            const { taskId, mode, startedAt, moduleTarget, sourceSessionId, motionTarget, themeId, planTaskId, planning } = task;
             globalThis.sessionStorage.setItem(GENERATION_RESUME_KEY, JSON.stringify({
-                taskId, mode, startedAt, moduleTarget, sourceSessionId, motionTarget, themeId
+                taskId, mode, startedAt, moduleTarget, sourceSessionId, motionTarget, themeId, planTaskId, planning
             }));
         }
     } catch {
@@ -550,6 +560,8 @@ export default async function mount(root, context) {
         sourceSessionId: latestGeneration?.sourceSessionId ?? "",
         motionTarget: latestGeneration?.motionTarget ?? "framework",
         themeId: latestGeneration?.themeId ?? initialThemeId,
+        autoBuild: autoBuildEnabled(),
+        generationView: latestGeneration?.planTaskId && !latestGeneration.planning ? "build" : "plan",
         modulePrompt: latestGeneration?.mode === "module" ? latestGeneration.prompt ?? "" : "",
         motionPrompt: latestGeneration?.mode === "motion" ? latestGeneration.prompt ?? "" : "",
         status: "",
@@ -642,7 +654,7 @@ export default async function mount(root, context) {
         render();
     }
 
-    async function request(path, { method = "GET", body, action, taskId, signal, previewOwner, keepalive } = {}) {
+    async function request(path, { method = "GET", body, action, taskId, signal, previewOwner, keepalive, planning } = {}) {
         const response = await fetch(path, {
             method,
             cache: "no-store",
@@ -650,6 +662,7 @@ export default async function mount(root, context) {
                 Accept: "application/json",
                 ...(body === undefined ? {} : { "Content-Type": "application/json" }),
                 ...(action ? { "X-Orderly-Action": action } : {}),
+                ...(planning ? { "X-Orderly-Plan": "true" } : {}),
                 ...(taskId ? { "X-Orderly-Task-Id": taskId } : {}),
                 ...(previewOwner ? { "X-Orderly-Preview-Owner": previewOwner } : {})
             },
@@ -996,7 +1009,8 @@ export default async function mount(root, context) {
                 action: "stop-codegen",
                 signal: AbortSignal.timeout(8000)
             });
-            if (state.generation === task && current.status === "CANCELLED") {
+            if (state.generation === task && (current.status === "CANCELLED" || (task.planning && current.status === "PLANNED"))) {
+                task.planTaskId = "";
                 task.stage = current.stage;
                 markGenerationCancelled(task);
             }
@@ -1024,19 +1038,28 @@ export default async function mount(root, context) {
                 return;
             }
             const previous = [task.stage, task.session?.buildStatus, task.reconnecting, task.events?.length,
-                task.previewFrame?.stage];
+                task.previewFrame?.stage, task.plan?.length];
             try {
                 const options = { signal: AbortSignal.timeout(8000) };
                 if (!task.sessionId) {
                     const current = await request(`/api/codegen/tasks/${task.taskId}`, options);
                     if (!root.isConnected || state.generation !== task || task.finishedAt) return;
                     task.stage = current.stage;
+                    task.plan = listOf(current.plan);
+                    if (current.planning) task.planning = true;
                     task.events = listOf(current.events);
                     task.modelUsage = current.modelUsage;
                     acceptModulePreviewFrames(task, current.previewFrames);
                     task.modelFinished = current.status !== "RUNNING";
                     task.startedAt = Date.parse(current.startedAt);
-                    if (current.status === "FAILED") {
+                    if (current.status === "PLANNED") {
+                        task.planTaskId = task.taskId;
+                        finishGeneration(task);
+                        if (state.autoBuild && state.mode === "module" && !task.stopping) {
+                            void startPlanBuild(task);
+                            return;
+                        }
+                    } else if (current.status === "FAILED") {
                         task.error = current.message;
                         finishGeneration(task, task.error);
                     } else if (current.status === "NO_CANDIDATE") {
@@ -1080,7 +1103,7 @@ export default async function mount(root, context) {
             if (task.finishedAt || previous[0] !== task.stage
                     || previous[1] !== task.session?.buildStatus || previous[2] !== task.reconnecting
                     || previous[3] !== task.events?.length
-                    || previous[4] !== task.previewFrame?.stage) {
+                    || previous[4] !== task.previewFrame?.stage || previous[5] !== task.plan?.length) {
                 if (task.finishedAt || state.mode === task.mode) render();
             }
             const elapsed = root.querySelector("[data-generation-elapsed]");
@@ -1120,11 +1143,15 @@ export default async function mount(root, context) {
             return;
         }
         state.busy = true;
-        if (kind === "module") rememberRollbackSession(null);
+        if (kind === "module") {
+            rememberRollbackSession(null);
+            state.generationView = "plan";
+        }
         if (attachments.length) state.attachments = [];
         const task = {
             taskId: globalThis.crypto.randomUUID(),
             mode: kind,
+            planning: kind === "module",
             prompt,
             moduleTarget,
             sourceSessionId,
@@ -1150,6 +1177,7 @@ export default async function mount(root, context) {
                 method: "POST",
                 action: "generate-codegen",
                 taskId: task.taskId,
+                planning: task.planning,
                 body: {
                     mode: kind,
                     prompt,
@@ -1197,6 +1225,50 @@ export default async function mount(root, context) {
             } else {
                 task.reconnecting = true;
                 render();
+            }
+        } finally {
+            task.submitting = false;
+            if (!task.finishedAt) {
+                saveGenerationResume(task);
+                pollGeneration(task);
+            }
+            if (root.isConnected && state.generation === task) render();
+        }
+    }
+
+    async function startPlanBuild(planTask) {
+        if (state.busy || !planTask.planTaskId || planTask.moduleTarget !== state.moduleTarget
+                || planTask.sourceSessionId !== state.sourceSessionId) return;
+        const task = {
+            taskId: globalThis.crypto.randomUUID(),
+            mode: "module",
+            prompt: planTask.prompt,
+            moduleTarget: planTask.moduleTarget,
+            sourceSessionId: planTask.sourceSessionId,
+            planTaskId: planTask.planTaskId,
+            plan: planTask.plan,
+            stage: "PREPARING",
+            startedAt: Date.now(),
+            submitting: true
+        };
+        state.busy = true;
+        state.generationView = "build";
+        latestGeneration = state.generation = task;
+        render();
+        const path = `/api/codegen/tasks/${task.planTaskId}/build`;
+        const options = { method: "POST", action: "generate-codegen", taskId: task.taskId };
+        try {
+            try {
+                await request(path, { ...options, signal: AbortSignal.timeout(8000) });
+            } catch (error) {
+                if (!retryableGenerationError(error)) throw error;
+                await request(path, { ...options, signal: AbortSignal.timeout(8000) });
+            }
+        } catch (error) {
+            if (retryableGenerationError(error)) task.reconnecting = true;
+            else {
+                task.error = error.message;
+                finishGeneration(task, task.error);
             }
         } finally {
             task.submitting = false;
@@ -2421,12 +2493,12 @@ export default async function mount(root, context) {
         report.append(make("strong", "", "AI 进度报告"));
         const session = state.session;
         const generation = state.generation;
-        const task = generation?.mode === "module" && (!session || generation.sessionId === session.sessionId)
+        const task = generation?.mode === "module" && (generation.planning || !session || generation.sessionId === session.sessionId)
             ? generation : null;
         const labels = {
             PREPARING: "准备生成上下文", WAITING_FOR_MODEL: "等待模型输出",
-            MODEL_OUTPUT: "收到模型首段输出", VALIDATING: "校验模型提案",
-            GENERATED: "候选已创建", NO_CANDIDATE: "未生成候选", FAILED: "生成失败", CANCELLED: "已停止生成"
+            MODEL_OUTPUT: "收到模型首段输出", VALIDATING: task?.planning ? "校验模块计划" : "校验模型提案",
+            PLANNED: "计划已就绪", GENERATED: "候选已创建", NO_CANDIDATE: "未生成候选", FAILED: "生成失败", CANCELLED: "已停止生成"
         };
         const events = listOf(task?.events).map((event) => [
             labels[event.status === "RUNNING" ? event.stage : event.status], event.at
@@ -2476,6 +2548,37 @@ export default async function mount(root, context) {
 
         const body = make("div", "module-codegen-ui-module-prompt-body");
         const options = buildModuleModelOptions();
+        const workflow = make("div", "module-codegen-ui-module-workflow");
+        const task = state.generation?.mode === "module" && state.generation.moduleTarget === state.moduleTarget
+            ? state.generation : null;
+        for (const [view, label] of [["plan", "计划"], ["build", "构建"]]) {
+            const control = make("button", "module-codegen-ui-button is-small", label);
+            control.type = "button";
+            control.setAttribute("aria-pressed", String(state.generationView === view));
+            control.addEventListener("click", () => {
+                state.generationView = view;
+                if (view === "build" && task?.planning && task.planTaskId && !state.busy) {
+                    void startPlanBuild(task);
+                } else render();
+            });
+            workflow.append(control);
+        }
+        const autoLabel = make("label", "");
+        const auto = make("input", "");
+        auto.type = "checkbox";
+        auto.checked = state.autoBuild;
+        auto.addEventListener("change", () => {
+            state.autoBuild = auto.checked;
+            try {
+                globalThis.sessionStorage.setItem(AUTO_BUILD_KEY, String(auto.checked));
+            } catch {
+                // Keep the selection for the current view.
+            }
+            if (auto.checked && task?.planning && task.planTaskId) void startPlanBuild(task);
+        });
+        autoLabel.append(auto, document.createTextNode("自动进入构建"));
+        workflow.append(autoLabel);
+        options.append(workflow);
         const composer = make("div", "module-codegen-ui-module-input");
         const attachment = make("button", "module-codegen-ui-button is-small", "添加附件");
         attachment.type = "button";
@@ -2504,11 +2607,31 @@ export default async function mount(root, context) {
                 if (event.key === "Enter") void connectModuleModel(prompt);
             });
         }
-        const generateButton = button(configured ? "生成候选" : "接入", "spark", "module-codegen-ui-button is-primary");
+        const generateButton = button(configured ? "生成计划" : "接入", "spark", "module-codegen-ui-button is-primary");
         generateButton.disabled = state.busy || state.readingAttachments;
         generateButton.addEventListener("click", () => configured ? generate("module") : connectModuleModel(prompt));
         composer.append(attachment, picker, prompt, generateButton);
-        body.append(options, composer);
+        body.append(options);
+        if (state.generationView === "plan" && task?.planning && !task.finishedAt && !task.plan?.length) {
+            body.append(make("p", "module-codegen-ui-empty", "正在生成计划…"));
+        }
+        if (state.generationView === "plan" && task?.plan?.length) {
+            const plan = make("ol", "module-codegen-ui-module-plan");
+            for (const item of task.plan) {
+                const row = make("li", "");
+                row.append(make("strong", "", item.title), make("p", "", item.detail));
+                plan.append(row);
+            }
+            body.append(plan);
+        }
+        if (state.generationView === "build" && task?.finishedAt && task.planTaskId
+                && (task.error || task.noCandidate || task.session?.buildStatus === "FAILED")) {
+            const retry = make("button", "module-codegen-ui-button is-small", "按原计划重试");
+            retry.type = "button";
+            retry.addEventListener("click", () => startPlanBuild(task));
+            body.append(retry);
+        }
+        body.append(composer);
         if (state.attachments.length) {
             const files = make("div", "module-codegen-ui-module-toolbar");
             state.attachments.forEach((file, index) => {
@@ -3707,9 +3830,12 @@ export default async function mount(root, context) {
         const isMotion = mode === "motion";
         const session = state.session;
         const currentTask = state.generation?.mode === mode ? state.generation : null;
-        const task = !session || currentTask?.sessionId === session.sessionId ? currentTask : null;
-        const progress = generationProgress(task, session);
-        const stage = session?.status === "APPLIED" ? "候选已应用" : progress.stage;
+        const task = currentTask?.planning || !session || currentTask?.sessionId === session.sessionId ? currentTask : null;
+        const progress = generationProgress(task, task?.planning ? null : session);
+        const stage = task?.planning
+            ? task.cancelled ? "计划已停止" : task.error ? "计划生成失败"
+                : task.planTaskId ? "计划已就绪" : "正在生成计划"
+            : session?.status === "APPLIED" ? "候选已应用" : progress.stage;
         const key = isMotion ? "motionProgressExpanded" : "moduleProgressExpanded";
         const expanded = state[key];
         const panel = make(
@@ -3739,7 +3865,7 @@ export default async function mount(root, context) {
             current.querySelector("button").focus();
         });
         panel.append(toggle);
-        if (task && !task.finishedAt && !task.sessionId && task.stage !== "VALIDATING") {
+        if (task && !task.finishedAt && !task.sessionId && (task.planning || task.stage !== "VALIDATING")) {
             const stop = make("button", "module-codegen-ui-button is-small",
                 task.stopping ? "正在停止…" : "停止生成");
             stop.type = "button";

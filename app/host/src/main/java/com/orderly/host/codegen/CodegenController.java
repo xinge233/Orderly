@@ -93,9 +93,26 @@ public class CodegenController {
     public CodegenService.GenerationTaskView startGeneration(
             @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action,
             @RequestHeader(name = "X-Orderly-Task-Id", defaultValue = "") String suppliedTaskId,
+            @RequestHeader(name = "X-Orderly-Plan", defaultValue = "false") boolean planning,
             @RequestBody CodegenService.GenerateRequest request
     ) {
         requireAction(action, "generate-codegen");
+        UUID taskId = parseTaskId(suppliedTaskId);
+        return planning ? service.startPlan(taskId, request) : service.startGeneration(taskId, request);
+    }
+
+    @PostMapping("/tasks/{planTaskId}/build")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public CodegenService.GenerationTaskView buildPlan(
+            @PathVariable String planTaskId,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action,
+            @RequestHeader(name = "X-Orderly-Task-Id", defaultValue = "") String suppliedTaskId
+    ) {
+        requireAction(action, "generate-codegen");
+        return service.buildPlan(parseTaskId(suppliedTaskId), planTaskId);
+    }
+
+    private static UUID parseTaskId(String suppliedTaskId) {
         UUID taskId;
         try {
             taskId = UUID.fromString(suppliedTaskId);
@@ -106,7 +123,7 @@ public class CodegenController {
             throw new ApiException(HttpStatus.BAD_REQUEST,
                     "CODEGEN_TASK_ID_INVALID", "生成任务需要有效的 UUID 请求标识");
         }
-        return service.startGeneration(taskId, request);
+        return taskId;
     }
 
     @GetMapping("/tasks/{taskId}")
