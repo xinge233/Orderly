@@ -91,7 +91,7 @@ public class CodegenProposalRunner {
             Map.entry("response_headers", "等待模型响应头失败"),
             Map.entry("response_body", "读取模型结果失败"),
             Map.entry("output_limit_invalid", "输出上限超过 DeepSeek API 的最大值 393,216 token，请在 AI 设置中调低"),
-            Map.entry("output_limit_rejected", "模型服务拒绝了带有输出上限的请求，请核对模型支持的上限和参数，或留空使用模型默认值"),
+            Map.entry("output_limit_rejected", "模型服务拒绝了带有输出上限的请求，请核对模型支持的上限和参数，或留空使用默认上限"),
             Map.entry("output_truncated", "模型达到输出或上下文长度上限，未生成完整提案。可缩小需求、降低思考强度，或在 AI 设置中调整输出上限"),
             Map.entry("response_validation", "模型服务返回错误或无效结果"),
             Map.entry("first_output_timeout", "等待模型开始输出超时"),

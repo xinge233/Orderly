@@ -2267,7 +2267,8 @@ export default async function mount(root, context) {
         options.append(model.trigger, model.panel, effort.trigger, effort.panel);
         if (state.codegenMaxOutputTokens !== null) {
             const limit = state.codegenMaxOutputTokens;
-            options.append(make("span", "", limit ? `输出上限 · ${limit.toLocaleString()} token` : "输出上限 · 模型默认"));
+            const defaultLimit = settings?.mode === "DEEPSEEK" ? "262,144 token（默认）" : "模型默认";
+            options.append(make("span", "", `输出上限 · ${limit ? `${limit.toLocaleString()} token` : defaultLimit}`));
         }
 
         function action(label, callback, selected) {

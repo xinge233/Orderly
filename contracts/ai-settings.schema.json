@@ -36,7 +36,7 @@
       "type": "boolean"
     },
     "codegenMaxOutputTokens": {
-      "description": "模块与动效生成器单次模型调用的输出上限。0 使用服务默认值。",
+      "description": "模块与动效生成器单次模型调用的输出上限。0 使用默认值，DeepSeek 为 262144，自定义模式由模型服务决定。",
       "type": "integer",
       "minimum": 0,
       "maximum": 2147483647

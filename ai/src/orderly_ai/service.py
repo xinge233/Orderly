@@ -59,6 +59,9 @@ from .provider import ModelStreamTimeout
 from .settings import SettingsStore
 
 
+DEEPSEEK_CODEGEN_DEFAULT_OUTPUT_TOKENS = 262_144
+
+
 # 只保留最近十二个 user/assistant 消息，限制上下文增长和敏感内容驻留时间。
 MAX_HISTORY_MESSAGES = 12
 # 大小按稳定紧凑 JSON 的 UTF-8 字节计算，匹配发给模型前的实际序列化形态。
@@ -383,8 +386,10 @@ class AIService:
         # Read the AI settings once for this call, even when the generator uses its own model credentials.
         budget_config = config if source == "global" else self._settings_by_source["global"].snapshot()
         max_output_tokens = budget_config.codegen_max_output_tokens
-        if config.mode == "DEEPSEEK" and max_output_tokens > 393_216:
-            raise ServiceError(400, "AI_OUTPUT_LIMIT_INVALID", "输出上限超过 DeepSeek API 的最大值。")
+        if config.mode == "DEEPSEEK":
+            if max_output_tokens > 393_216:
+                raise ServiceError(400, "AI_OUTPUT_LIMIT_INVALID", "输出上限超过 DeepSeek API 的最大值。")
+            max_output_tokens = max_output_tokens or DEEPSEEK_CODEGEN_DEFAULT_OUTPUT_TOKENS
         if max_output_tokens:
             options["max_output_tokens"] = max_output_tokens
         if metrics is not None:

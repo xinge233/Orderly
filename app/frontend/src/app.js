@@ -5667,7 +5667,7 @@ function renderAiSettings(panel) {
     outputLimitInput.min = "1";
     outputLimitInput.max = "2147483647";
     outputLimitInput.step = "1";
-    outputLimitInput.placeholder = "由模型决定";
+    outputLimitInput.placeholder = "使用默认上限";
     outputLimitInput.value = settings.codegenMaxOutputTokens ? String(settings.codegenMaxOutputTokens) : "";
     const outputLimitLabel = element("label", "settings-input-label");
     outputLimitLabel.append(element("span", "", "生成器单次输出上限（token）"), outputLimitInput);
@@ -5676,7 +5676,7 @@ function renderAiSettings(panel) {
     saveOutputLimit.addEventListener("click", async () => {
         if (state.aiSettingsSaving || state.aiSettingsTesting) return;
         if (!outputLimitInput.validity.valid) {
-            setSettingsStatus("请输入正整数，或留空使用模型默认值。", { error: true });
+            setSettingsStatus("请输入正整数，或留空使用默认上限。", { error: true });
             outputLimitInput.focus({ preventScroll: true });
             return;
         }
@@ -5698,7 +5698,7 @@ function renderAiSettings(panel) {
     });
     outputLimitField.append(
         outputLimitLabel,
-        element("p", "", "留空使用模型默认值。仅应用于模块与动效生成，思考用量是否计入上限由模型服务决定。"),
+        element("p", "", "留空时 DeepSeek 每次最多输出 262,144 token，自定义模式使用模型服务的默认值。仅应用于模块与动效生成。"),
         saveOutputLimit
     );
 

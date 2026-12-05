@@ -556,7 +556,13 @@ def test_deepseek_model_catalog_and_stream_use_current_selection():
         assert generate(reasoningEffort="max")["type"] == "result"
         assert requests[-1]["model"] == "deepseek-v4-pro"
         assert requests[-1]["reasoning_effort"] == "max"
+        assert requests[-1]["max_tokens"] == 262_144
+        assert client.put("/v1/settings", headers=AUTH_HEADERS, json={"codegenMaxOutputTokens": 98_304}).status_code == 200
         assert generate()["type"] == "result"
+        assert requests[-1]["max_tokens"] == 98_304
+        assert client.put("/v1/settings", headers=AUTH_HEADERS, json={"codegenMaxOutputTokens": 0}).status_code == 200
+        assert generate()["type"] == "result"
+        assert requests[-1]["max_tokens"] == 262_144
         assert requests[-1]["model"] == "deepseek-v4-pro"
         assert "reasoning_effort" not in requests[-1]
         assert generate(model="missing")["stage"] == "model_selection_invalid"
@@ -569,7 +575,7 @@ def test_deepseek_model_catalog_and_stream_use_current_selection():
         updated = configure_settings(client, api_key="test-secret-new")
         assert updated["settingsVersion"] != version
         assert generate()["stage"] == "settings_changed"
-        assert len(requests) == 2
+        assert len(requests) == 3
 
 
 def test_response_decision_has_no_internal_null_fields():
