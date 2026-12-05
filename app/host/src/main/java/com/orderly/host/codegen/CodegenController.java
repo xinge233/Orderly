@@ -177,6 +177,20 @@ public class CodegenController {
         return service.cancelGeneration(taskId);
     }
 
+    @GetMapping("/sessions/{sessionId}/repair-location")
+    public CodegenService.RepairLocation repairLocation(@PathVariable String sessionId) {
+        return service.repairLocation(sessionId);
+    }
+
+    @PostMapping("/sessions/{sessionId}/repair")
+    public CodegenService.SessionView retryRepair(
+            @PathVariable String sessionId,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action
+    ) {
+        requireAction(action, "retry-codegen-repair");
+        return service.retryRepair(sessionId);
+    }
+
     @PostMapping("/sessions/{sessionId}/rebuild")
     public CodegenService.SessionView rebuild(
             @PathVariable String sessionId,

@@ -1399,6 +1399,115 @@ class CodegenServiceTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"0, 1, false", "3, 4, false", "3, 2, true"})
+    void repairsOrLimitsTheSameContractError(int limit, int expectedCalls, boolean corrected) throws Exception {
+        TestContext context = contextWithTheme();
+        String id = "module_candidate";
+        String relative = "src/main/resources/orderly-modules/" + id + ".json";
+        Path source = context.moduleSource().resolve(id);
+        for (String path : List.of("pom.xml", "src/main/resources/META-INF/services/com.orderly.kernel.OrderlyModule",
+                "src/main/resources/orderly-ui/module.json", "src/main/resources/orderly-ui/module.js",
+                "src/main/resources/orderly-ui/module.css", "src/main/java/Candidate.java", relative)) {
+            Path file = source.resolve(path);
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, "{}");
+        }
+        Files.writeString(tempDir.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>com.orderly</groupId>
+                <artifactId>orderly-parent</artifactId><version>0.1.0</version><packaging>pom</packaging></project>
+                """);
+        Files.writeString(source.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><parent><groupId>com.orderly</groupId>
+                <artifactId>orderly-parent</artifactId><version>0.1.0</version></parent>
+                <artifactId>module_candidate</artifactId>
+                <dependencies><dependency><groupId>com.orderly</groupId><artifactId>orderly-kernel</artifactId>
+                <version>0.1.0</version></dependency></dependencies></project>
+                """);
+        Files.writeString(source.resolve("src/main/resources/orderly-ui/module.js"),
+                "export default async function mount(root, context) {}");
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
+        when(runner.propose(any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+            int call = calls.incrementAndGet();
+            Map<String, Object> payload = invocation.getArgument(0);
+            if (call > 1) {
+                assertThat((Map<?, ?>) payload.get("files")).hasSize(1);
+                assertThat(payload.get("repairTarget").toString()).contains(relative, "JSON_SYNTAX");
+                assertThat(payload).doesNotContainKeys("attachments", "plan");
+            }
+            var proposal = context.mapper().createObjectNode();
+            proposal.put("moduleId", id).put("summary", "candidate");
+            String candidate = corrected && call == 2 ? """
+                    {"moduleId":"module_candidate","title":"Candidate","description":"A test module","order":1,
+                     "actions":[],"queries":[{"id":"candidate.read","title":"Read","description":"Read","parameters":[]}],
+                     "plannerRules":[]}
+                    """ : "\n".repeat(call) + "{ BROKEN }";
+            proposal.putArray("steps").addObject().put("path", relative).put("content", candidate);
+            return proposal;
+        });
+        CodegenService service = service(context, runner, mock(CodegenPreviewService.class));
+        try {
+            var request = new CodegenService.GenerateRequest("module", "update candidate", id, "", "paper",
+                    List.of(), List.of(), List.of(), List.of(), null, null, List.of(), false, null,
+                    false, null, null, limit);
+            if (corrected) {
+                var generated = service.generate(request);
+                assertThat(generated.interfaces()).containsKey("queries");
+                assertThat(calls.get()).isEqualTo(expectedCalls);
+                assertThat(Files.readString(source.resolve(relative))).isEqualTo("{}");
+                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(35);
+                while (System.nanoTime() < deadline) {
+                    if (List.of("FAILED", "READY").contains(service.session(generated.sessionId()).buildStatus())) return;
+                    Thread.sleep(100);
+                }
+                throw new AssertionError("候选构建未在测试期限内结束");
+            }
+            UUID task = UUID.randomUUID();
+            service.startGeneration(task, request);
+            var view = awaitGeneration(service, task);
+            assertThat(calls.get()).isEqualTo(expectedCalls);
+            assertThat(view.stage()).isEqualTo(CodegenService.GenerationStage.VALIDATING);
+            if (limit == 0) {
+                assertThat(view.message()).contains(relative, "JSON_SYNTAX");
+            } else {
+                var paused = service.session(view.sessionId());
+                assertThat(paused.buildStatus()).isEqualTo("FAILED");
+                assertThat(paused.buildMessage()).contains(relative, "JSON_SYNTAX", "当前错误 3/3 次");
+                var location = service.repairLocation(view.sessionId());
+                assertThat(location.path()).isEqualTo(relative);
+                assertThat(location.line()).isEqualTo(5);
+                assertThat(location.lines()).anyMatch(line -> line.line() == 5 && line.content().contains("BROKEN"));
+                service.retryRepair(view.sessionId());
+                for (int round = 0; round < 150 && !"FAILED".equals(service.session(view.sessionId()).buildStatus()); round++) {
+                    Thread.sleep(20);
+                }
+                assertThat(service.session(view.sessionId()).buildMessage()).contains("当前错误 3/3 次", "手动追加 1 次");
+                assertThat(calls.get()).isEqualTo(5);
+            }
+            assertThat(Files.readString(source.resolve(relative))).isEqualTo("{}");
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void compilerLocationIsCandidateRelativeAndDoesNotIncludeRawMavenOutput() throws Exception {
+        TestContext context = contextWithTheme();
+        Path root = context.moduleSource();
+        Path source = root.resolve("src/main/java/Example.java");
+        Files.createDirectories(source.getParent());
+        Files.writeString(source, "class Example {}");
+        var diagnostic = CodegenService.candidateCompileFailure(root,
+                "[ERROR] " + source + ":[14,27] cannot find symbol private-sentinel");
+        assertThat(diagnostic).isNotNull();
+        assertThat(diagnostic.diagnostic.path()).isEqualTo("src/main/java/Example.java");
+        assertThat(diagnostic.diagnostic.line()).isEqualTo(14);
+        assertThat(diagnostic.diagnostic.column()).isEqualTo(27);
+        assertThat(diagnostic.getMessage()).doesNotContain("private-sentinel", root.toString());
+        assertThat(CodegenService.candidateCompileFailure(root, "[ERROR] Could not resolve dependencies")).isNull();
+    }
+
     @Test
     void validatesMotionAgainstMergedCandidateStylesBeforeRegisteringSession() throws Exception {
         TestContext context = contextWithTheme();

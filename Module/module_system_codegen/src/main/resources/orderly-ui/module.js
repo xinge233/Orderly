@@ -1116,6 +1116,7 @@ export default async function mount(root, context) {
 
     function pollGeneration(task) {
         globalThis.setTimeout(async () => {
+            const previousBuildMessage = task.session?.buildMessage;
             if (!root.isConnected || state.generation !== task) return;
             if (task.submitting) {
                 pollGeneration(task);
@@ -1197,6 +1198,7 @@ export default async function mount(root, context) {
             }
             if (task.finishedAt || previous[0] !== task.stage
                     || previous[1] !== task.session?.buildStatus || previous[2] !== task.reconnecting
+                    || previousBuildMessage !== task.session?.buildMessage
                     || previous[3] !== task.events?.length
                     || previous[4] !== task.previewFrame?.stage || previous[5] !== task.plan?.length) {
                 if (task.finishedAt || state.mode === task.mode) render();
@@ -1243,6 +1245,7 @@ export default async function mount(root, context) {
             state.generationView = planning ? "plan" : "build";
         }
         if (attachments.length) state.attachments = [];
+        const repairAttempts = kind === "module" && state.contractRepair ? (state.repairLimit || 3) : 0;
         const task = {
             taskId: globalThis.crypto.randomUUID(),
             mode: kind,
@@ -1279,7 +1282,7 @@ export default async function mount(root, context) {
                     prompt,
                     ...(kind === "module" ? {
                         ...(sourceSessionId ? { sourceSessionId } : {}),
-                        interactivePreview: true,
+                        interactivePreview: true, repairAttempts,
                         ...(model ? { model } : {}),
                         ...(reasoningEffort ? { reasoningEffort } : {}),
                         ...(attachments.length ? { attachments, attachmentsConfirmed: true } : {}),
@@ -2298,6 +2301,9 @@ export default async function mount(root, context) {
             if (frame) message.textContent += " · 最后可用的阶段预览";
         }
         status.append(message);
+        if (task?.session?.buildStatus === "BUILDING" && task.session.buildMessage?.startsWith("自动修复：")) {
+            message.textContent = task.session.buildMessage;
+        }
         if (failure?.retryable) {
             const retry = make("button", "module-codegen-ui-button is-small", "重试镜像");
             retry.type = "button";
@@ -2805,9 +2811,15 @@ export default async function mount(root, context) {
         report.dataset.progressRun = active?.id || task?.planTaskId || task?.taskId || session?.sessionId || "";
         report.dataset.progressTask = task?.taskId || "";
         const list = make("ol", "module-codegen-ui-report-cards");
+        const candidate = task ? task.session : session;
+        const contractPaused = candidate?.buildStatus === "FAILED"
+            && candidate.buildMessage?.startsWith("候选模块契约未通过校验：");
         const appendStages = (events, planning, run) => {
-            for (const { key, label, at, status } of moduleStageCards(events, planning)) {
-                appendStage(`${run}:${key}`, label, at, status);
+            const cards = moduleStageCards(events, planning);
+            for (const card of cards) {
+                const status = !planning && contractPaused && card === cards.at(-1)
+                    && card.stage === "VALIDATING" ? "failed" : card.status;
+                appendStage(`${run}:${card.key}`, card.label, card.at, status);
             }
         };
         const appendStage = (key, label, at, status) => {
@@ -2833,9 +2845,8 @@ export default async function mount(root, context) {
             list.append(buildPlanStepCard(item, index, active, planRun));
         }
         if (task && !task.planning) appendStages(task.events, false, task.taskId);
-        const candidate = task ? task.session : session;
         const rollback = rollbackProgress(candidate);
-        const build = moduleBuildCard(task, candidate);
+        const build = contractPaused ? null : moduleBuildCard(task, candidate);
         if (rollback) {
             const status = rollback.active ? "active" : candidate.buildStatus === "FAILED" ? "failed" : "passed";
             appendStage(`rollback:${candidate.sessionId}`, rollback.stage, candidate.updatedAt, status);
@@ -3031,6 +3042,34 @@ export default async function mount(root, context) {
         }
         workflowGroup.append(workflow);
         options.append(workflowGroup);
+        if (configured && !version) {
+            const repair = make("button", "module-codegen-ui-button is-small",
+                state.contractRepair ? "自动修复：开" : "自动修复：关");
+            repair.type = "button";
+            repair.disabled = state.busy || state.planOperation;
+            repair.title = "开启后，每个可定位的契约或编译错误最多额外调用所选模型 3 次，整单最多 6 次；默认关闭。";
+            repair.setAttribute("aria-pressed", String(Boolean(state.contractRepair)));
+            repair.addEventListener("click", () => {
+                state.contractRepair = !state.contractRepair;
+                render();
+            });
+            options.append(repair);
+            if (state.contractRepair) {
+                const limit = make("select", "module-codegen-ui-button is-small");
+                limit.setAttribute("aria-label", "每个错误的自动修复次数");
+                limit.disabled = state.busy || state.planOperation;
+                for (const count of [1, 2, 3]) {
+                    const option = make("option", "", count + " 次/错误");
+                    option.value = String(count);
+                    limit.append(option);
+                }
+                limit.value = String(state.repairLimit || 3);
+                limit.addEventListener("change", () => {
+                    state.repairLimit = Number(limit.value);
+                });
+                options.append(limit);
+            }
+        }
         const composer = make("div", "module-codegen-ui-module-input");
         const attachment = make("button", "module-codegen-ui-button is-small", "添加附件");
         attachment.type = "button";
@@ -3191,6 +3230,91 @@ export default async function mount(root, context) {
         }
         if (task?.error || task?.reconnecting || task?.noCandidate || session?.buildStatus === "FAILED") {
             controls.append(make("p", "module-codegen-ui-generation-message", task?.message || progress.message));
+        }
+        if (session?.buildStatus === "BUILDING" && session.buildMessage?.startsWith("自动修复：")) {
+            controls.append(make("p", "module-codegen-ui-generation-message", session.buildMessage));
+        }
+        const repairPaused = task?.session?.buildStatus === "FAILED"
+            && task.session.buildMessage?.includes("自动修复暂停：");
+        if (repairPaused) {
+            const retry = make("button", "module-codegen-ui-button is-small", "再试一次");
+            retry.type = "button";
+            retry.title = "使用所选模型追加一次修复请求，可能产生额外用量。";
+            retry.disabled = state.busy;
+            retry.addEventListener("click", async () => {
+                if (state.busy || state.generation !== task || !task.sessionId) return;
+                state.busy = true;
+                render();
+                try {
+                    const response = await request(`/api/codegen/sessions/${encodeURIComponent(task.sessionId)}/repair`, {
+                        method: "POST", action: "retry-codegen-repair", signal: AbortSignal.timeout(8000)
+                    });
+                    if (!root.isConnected || state.generation !== task) return;
+                    task.session = normalizeCodegenSession(response);
+                    task.error = "";
+                    task.message = "";
+                    task.finishedAt = null;
+                    task.startingBuild = false;
+                    applySession(response);
+                    saveGenerationResume(task);
+                    pollGeneration(task);
+                } catch (error) {
+                    state.busy = false;
+                    notify(error.message, { error: true });
+                } finally {
+                    if (root.isConnected && state.generation === task) render();
+                }
+            });
+            controls.append(retry);
+        }
+        if (task?.error?.includes("自动修复未通过") || repairPaused) {
+            const revise = make("button", "module-codegen-ui-button is-small", "修改提示词");
+            revise.type = "button";
+            revise.addEventListener("click", () => {
+                if (activePlanVersion()) {
+                    state.generationView = "plan";
+                    render();
+                }
+                const input = root.querySelector(".module-codegen-ui-module-input textarea");
+                if (input) {
+                    input.focus();
+                    input.setSelectionRange(input.value.length, input.value.length);
+                }
+            });
+            controls.append(revise);
+        }
+        if (repairPaused) {
+            const jump = make("button", "module-codegen-ui-button is-small", "查看报错代码");
+            jump.type = "button";
+            jump.addEventListener("click", async () => {
+                if (jump.disabled) return;
+                jump.disabled = true;
+                try {
+                    const location = await request("/api/codegen/sessions/"
+                        + encodeURIComponent(task.sessionId) + "/repair-location");
+                    if (!controls.isConnected || state.generation !== task) return;
+                    const detail = make("details", "");
+                    detail.open = true;
+                    const position = Number.isSafeInteger(location.line)
+                        ? ":" + location.line + (Number.isSafeInteger(location.column) ? ":" + location.column : "")
+                        : "";
+                    detail.append(make("summary", "", location.path + position
+                        + (location.field ? " · " + location.field : "")));
+                    if (location.lines?.length) {
+                        const snippet = location.lines.map((row) => (row.line === location.line ? "> " : "  ")
+                            + row.line + " │ " + row.content).join("\n");
+                        detail.append(make("pre", "module-codegen-ui-repair-snippet", snippet));
+                    } else {
+                        detail.append(make("p", "", "这条契约诊断只定位到文件或字段，没有可靠行号。"));
+                    }
+                    jump.replaceWith(detail);
+                    detail.querySelector("summary")?.focus();
+                } catch (error) {
+                    jump.disabled = false;
+                    notify(error.message, { error: true });
+                }
+            });
+            controls.append(jump);
         }
         controls.hidden = !controls.children.length;
         return controls;

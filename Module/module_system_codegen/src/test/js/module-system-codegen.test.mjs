@@ -786,3 +786,13 @@ test("module progress flight starts behind the composer and lands at the exact c
     assert.equal(moduleProgressFlight({ ...field, width: 230 }, card), null);
     assert.equal(moduleProgressFlight(field, { ...card, top: 840 }), null);
 });
+
+test("candidate repair is opt-in, bounded and resumes the existing session", async () => {
+    const code = await readFile(new URL("../../main/resources/orderly-ui/module.js", import.meta.url), "utf8");
+    assert.match(code, /state\.contractRepair \? \(state\.repairLimit \|\| 3\) : 0/);
+    assert.match(code, /查看报错代码/);
+    assert.match(code, /repair-location/);
+    assert.match(code, /\[1, 2, 3\]/);
+    assert.match(code, /\/api\/codegen\/sessions\/.*\/repair/);
+    assert.match(code, /action: "retry-codegen-repair"/);
+});

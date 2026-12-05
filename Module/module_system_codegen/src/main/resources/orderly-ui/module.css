@@ -3326,3 +3326,12 @@ button.module-codegen-ui-plan-number,
     align-items: center;
     gap: 0.5rem;
 }
+
+.module-codegen-ui-repair-snippet {
+    max-inline-size: 100%;
+    max-block-size: 12rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+}
