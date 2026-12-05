@@ -57,11 +57,52 @@ function modelCatalogPath(source) {
 const effortLabels = new Map([["", "服务默认"], ["low", "低"], ["medium", "中"], ["high", "高"], ["max", "最高"]]);
 const modelIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
-const AUTO_BUILD_KEY = "orderly.codegen.autoBuild";
+const PLAN_STATUS_KEY = "orderly.codegen.showPlanStatus";
 
-function autoBuildEnabled() {
+export function isStartBuildCommand(value) {
+    return typeof value === "string" && /^开始构建[。！!]?$/.test(value.trim());
+}
+
+export function canStartPlannedBuild(task) {
+    return Boolean(task?.finishedAt && task.planTaskId
+        && (task.planning || task.error || task.noCandidate || task.cancelled || task.session?.buildStatus === "FAILED"));
+}
+
+export function moduleStageCards(events, planning) {
+    const labels = {
+        PREPARING: "准备生成上下文",
+        WAITING_FOR_MODEL: "等待模型输出",
+        MODEL_OUTPUT: planning ? "生成模块计划" : "生成候选提案",
+        VALIDATING: planning ? "校验模块计划" : "校验模型提案"
+    };
+    const terminal = {
+        PLANNED: "passed", GENERATED: "passed", FAILED: "failed",
+        NO_CANDIDATE: "unconfirmed", CANCELLED: "stopped"
+    };
+    const cards = [];
+    for (const { sequence, stage, status, at } of listOf(events)) {
+        if (status !== "RUNNING") {
+            if (cards.length && terminal[status]) cards.at(-1).status = terminal[status];
+            continue;
+        }
+        if (!labels[stage] || cards.at(-1)?.stage === stage) continue;
+        if (cards.length) cards.at(-1).status = "passed";
+        cards.push({ key: sequence, stage, label: labels[stage], at, status: "active" });
+    }
+    return cards;
+}
+
+export function moduleBuildCard(task, session) {
+    const states = { BUILDING: "active", READY: "passed", FAILED: "failed" };
+    const status = states[session?.buildStatus];
+    if (!status) return null;
+    const started = listOf(task?.buildEvents).find((event) => event.status === "BUILDING");
+    return { at: started?.at || session.updatedAt, status };
+}
+
+function planStatusEnabled() {
     try {
-        return globalThis.sessionStorage.getItem(AUTO_BUILD_KEY) !== "false";
+        return globalThis.localStorage.getItem(PLAN_STATUS_KEY) !== "false";
     } catch {
         return true;
     }
@@ -579,7 +620,7 @@ export default async function mount(root, context) {
         sourceSessionId: latestGeneration?.sourceSessionId ?? "",
         motionTarget: latestGeneration?.motionTarget ?? "framework",
         themeId: latestGeneration?.themeId ?? initialThemeId,
-        autoBuild: autoBuildEnabled(),
+        showPlanStatus: planStatusEnabled(),
         generationView: latestGeneration?.mode === "module" && (latestGeneration.planning === false
             || latestGeneration.planTaskId && !latestGeneration.planning) ? "build" : "plan",
         modulePrompt: latestGeneration?.mode === "module" ? latestGeneration.prompt ?? "" : "",
@@ -590,7 +631,6 @@ export default async function mount(root, context) {
         sessionLoading: false,
         sessionRequestId: 0,
         generation: latestGeneration,
-        moduleProgressExpanded: true,
         moduleSideView: "progress",
         interfaceSearch: "",
         interfaceKind: "",
@@ -1036,6 +1076,7 @@ export default async function mount(root, context) {
             if (state.generation === task && (current.status === "CANCELLED" || (task.planning && current.status === "PLANNED"))) {
                 task.planTaskId = "";
                 task.stage = current.stage;
+                task.events = listOf(current.events);
                 markGenerationCancelled(task);
             }
         } catch (error) {
@@ -1079,10 +1120,7 @@ export default async function mount(root, context) {
                     if (current.status === "PLANNED") {
                         task.planTaskId = task.taskId;
                         finishGeneration(task);
-                        if (state.autoBuild && state.mode === "module" && !task.stopping) {
-                            void startPlanBuild(task);
-                            return;
-                        }
+                        if (state.mode === "module" && !task.stopping) state.generationView = "build";
                     } else if (current.status === "FAILED") {
                         task.error = current.message;
                         finishGeneration(task, task.error);
@@ -1261,7 +1299,7 @@ export default async function mount(root, context) {
     }
 
     async function startPlanBuild(planTask) {
-        if (state.busy || !planTask.planTaskId || planTask.moduleTarget !== state.moduleTarget
+        if (state.busy || !canStartPlannedBuild(planTask) || planTask.moduleTarget !== state.moduleTarget
                 || planTask.sourceSessionId !== state.sourceSessionId) return;
         const task = {
             taskId: globalThis.crypto.randomUUID(),
@@ -1271,6 +1309,7 @@ export default async function mount(root, context) {
             sourceSessionId: planTask.sourceSessionId,
             planTaskId: planTask.planTaskId,
             plan: planTask.plan,
+            planEvents: planTask.planEvents ?? planTask.events,
             stage: "PREPARING",
             startedAt: Date.now(),
             submitting: true
@@ -2525,53 +2564,78 @@ export default async function mount(root, context) {
         });
     }
 
+    function moduleGenerationTask() {
+        const task = state.generation;
+        return task?.mode === "module" && task.moduleTarget === state.moduleTarget
+            && task.sourceSessionId === state.sourceSessionId ? task : null;
+    }
+
+    function reportStatusIcon(status, label) {
+        const holder = make("span", `module-codegen-ui-report-status is-${status}`);
+        holder.setAttribute("role", "img");
+        holder.setAttribute("aria-label", label);
+        holder.title = label;
+        if (status === "passed" || status === "failed") holder.append(icon(status === "passed" ? "check" : "close", 15));
+        return holder;
+    }
+
     function buildModuleProgressReport() {
         const report = make("section", "module-codegen-ui-module-report");
         report.append(make("strong", "", "AI 进度报告"));
         const session = state.session;
-        const generation = state.generation;
-        const task = generation?.mode === "module" && generation.moduleTarget === state.moduleTarget
-            && generation.sourceSessionId === state.sourceSessionId
-            && (!generation.sessionId || !session || generation.sessionId === session.sessionId)
-            ? generation : null;
-        const labels = {
-            PREPARING: "准备生成上下文", WAITING_FOR_MODEL: "等待模型输出",
-            MODEL_OUTPUT: "收到模型首段输出", VALIDATING: task?.planning ? "校验模块计划" : "校验模型提案",
-            PLANNED: "计划已就绪", GENERATED: "候选已创建", NO_CANDIDATE: "未生成候选", FAILED: "生成失败", CANCELLED: "已停止生成"
-        };
-        const events = listOf(task?.events).map((event) => [
-            labels[event.status === "RUNNING" ? event.stage : event.status], event.at
-        ]);
-        const builds = { PENDING: "等待构建", QUEUED: "候选已加入构建队列",
-            BUILDING: "正在构建候选", READY: "候选构建完成", FAILED: "候选构建失败" };
-        const seenBuilds = listOf(task?.buildEvents);
-        events.push(...seenBuilds.map(({ status, at }) => [builds[status], at]));
-        const rollback = rollbackProgress(session);
-        if (rollback) {
-            events.push([rollback.stage, session.updatedAt]);
-        } else if (!seenBuilds.length && builds[session?.buildStatus]) {
-            events.push([builds[session.buildStatus], session.updatedAt]);
-        }
-        report.dataset.progressRun = task?.taskId || session?.sessionId || "";
+        const current = moduleGenerationTask();
+        const task = current && (!current.sessionId || !session || current.sessionId === session.sessionId) ? current : null;
+        report.dataset.progressRun = task?.planTaskId || task?.taskId || session?.sessionId || "";
+        report.dataset.progressTask = task?.taskId || "";
         const list = make("ol", "module-codegen-ui-report-cards");
-        const occurrences = new Map();
-        for (const [label, at] of events) {
-            if (!label) continue;
-            const key = JSON.stringify([label, at]);
-            const ordinal = occurrences.get(key) || 0;
-            occurrences.set(key, ordinal + 1);
+        const appendStages = (events, planning, run) => {
+            for (const { key, label, at, status } of moduleStageCards(events, planning)) {
+                appendStage(`${run}:${key}`, label, at, status);
+            }
+        };
+        const appendStage = (key, label, at, status) => {
             const row = make("li", "module-codegen-ui-report-card");
-            row.dataset.progressEvent = key + ":" + ordinal;
-            row.append(
-                make("span", "module-codegen-ui-report-index", String(list.children.length + 1).padStart(2, "0")),
-                make("strong", "", label)
-            );
+            row.dataset.progressEvent = key;
+            row.dataset.reportRevision = JSON.stringify([label, at, status]);
+            row.append(reportStatusIcon(status, {
+                active: "正在执行", passed: "成功", failed: "失败", stopped: "已停止", unconfirmed: "未生成候选"
+            }[status]), make("strong", "", label));
             if (Number.isFinite(Date.parse(at))) {
                 const stamp = make("time", "", new Date(at).toLocaleTimeString());
                 stamp.dateTime = at;
                 row.append(stamp);
             }
             list.append(row);
+        };
+
+        const planRun = task?.planTaskId || task?.taskId;
+        if (task?.planEvents) appendStages(task.planEvents, true, planRun);
+        if (task?.planning) appendStages(task.events, true, planRun);
+        for (const [index, item] of listOf(task?.plan).entries()) {
+            const row = make("li", "module-codegen-ui-report-card is-plan");
+            row.dataset.progressEvent = `plan:${planRun}:${index}`;
+            const showStatus = state.showPlanStatus && Boolean(task.planTaskId);
+            row.dataset.reportRevision = JSON.stringify([item.title, item.detail, showStatus]);
+            const details = make("details", "module-codegen-ui-report-plan");
+            const title = make("summary", "");
+            const number = make("span", "module-codegen-ui-report-index", String(index + 1));
+            number.setAttribute("aria-label", `计划步骤 ${index + 1}`);
+            title.append(number, make("strong", "", item.title));
+            if (showStatus) title.append(reportStatusIcon("unconfirmed", "待独立验收"));
+            title.append(make("span", "module-codegen-ui-report-chevron"));
+            details.append(title, make("p", "", item.detail));
+            row.append(details);
+            list.append(row);
+        }
+        if (task && !task.planning) appendStages(task.events, false, task.taskId);
+        const candidate = task ? task.session : session;
+        const rollback = rollbackProgress(candidate);
+        const build = moduleBuildCard(task, candidate);
+        if (rollback) {
+            const status = rollback.active ? "active" : candidate.buildStatus === "FAILED" ? "failed" : "passed";
+            appendStage(`rollback:${candidate.sessionId}`, rollback.stage, candidate.updatedAt, status);
+        } else if (build) {
+            appendStage(`build:${candidate.sessionId}`, "构建候选", build.at, build.status);
         }
         const empty = make("p", "module-codegen-ui-empty", "暂无进度报告。");
         list.hidden = !list.children.length;
@@ -2600,11 +2664,9 @@ export default async function mount(root, context) {
 
         const body = make("div", "module-codegen-ui-module-prompt-body");
         const options = buildModuleModelOptions();
-        const task = state.generation?.mode === "module" && state.generation.moduleTarget === state.moduleTarget
-            && state.generation.sourceSessionId === state.sourceSessionId ? state.generation : null;
+        const task = moduleGenerationTask();
         const building = state.generationView === "build";
-        const canBuild = Boolean(task?.finishedAt && task.planTaskId
-            && (task.planning || task.error || task.noCandidate || task.cancelled || task.session?.buildStatus === "FAILED"));
+        const canBuild = canStartPlannedBuild(task);
         const workflow = make("button", "module-codegen-ui-button is-small module-codegen-ui-module-workflow");
         workflow.type = "button";
         workflow.setAttribute("aria-label", building ? "当前为构建，点击切换到计划" : "当前为计划，点击切换到构建");
@@ -2645,7 +2707,17 @@ export default async function mount(root, context) {
             prompt.setAttribute("aria-label", "需求描述");
             prompt.value = state.modulePrompt;
             prompt.placeholder = "描述模块功能、接口、风险确认和界面要求";
-            prompt.addEventListener("input", () => { state.modulePrompt = prompt.value; });
+            prompt.addEventListener("input", () => {
+                state.modulePrompt = prompt.value;
+                generateButton.lastElementChild.textContent = buttonLabel();
+            });
+            prompt.addEventListener("keydown", (event) => {
+                if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229
+                        && isStartBuildCommand(prompt.value)) {
+                    event.preventDefault();
+                    if (!generateButton.disabled) generateButton.click();
+                }
+            });
         } else {
             prompt.setAttribute("aria-label", "DeepSeek API Key");
             prompt.dataset.modelKeySource = state.modelSource;
@@ -2654,31 +2726,33 @@ export default async function mount(root, context) {
                 if (event.key === "Enter") void connectModuleModel(prompt);
             });
         }
-        const generateButton = button(configured ? (building ? "开始构建" : "生成计划") : "接入",
-            "spark", "module-codegen-ui-button is-primary");
+        const buttonLabel = () => configured
+            ? building || isStartBuildCommand(state.modulePrompt) ? "开始构建" : "生成计划"
+            : "接入";
+        const generateButton = button(buttonLabel(), "spark", "module-codegen-ui-button is-primary");
         generateButton.disabled = state.busy || state.readingAttachments;
         if (workflowGroup.firstElementChild !== workflow) {
             generateButton.setAttribute("aria-describedby", "module-codegen-workflow-advice");
         }
         generateButton.addEventListener("click", () => {
-            if (!configured) void connectModuleModel(prompt);
-            else if (building && canBuild) void startPlanBuild(task);
-            else void generate("module", !building);
+            if (!configured) {
+                void connectModuleModel(prompt);
+            } else if (isStartBuildCommand(state.modulePrompt)) {
+                if (!canBuild) {
+                    notify("请先生成可用的模块计划，再提交「开始构建」。", { error: true });
+                    render();
+                    return;
+                }
+                state.modulePrompt = task.prompt || "";
+                void startPlanBuild(task);
+            } else if (building && canBuild) {
+                void startPlanBuild(task);
+            } else {
+                void generate("module", !building);
+            }
         });
         composer.append(attachment, picker, prompt, generateButton);
         body.append(options);
-        if (state.generationView === "plan" && task?.planning && !task.finishedAt && !task.plan?.length) {
-            body.append(make("p", "module-codegen-ui-empty", "正在生成计划…"));
-        }
-        if (state.generationView === "plan" && task?.plan?.length) {
-            const plan = make("ol", "module-codegen-ui-module-plan");
-            for (const item of task.plan) {
-                const row = make("li", "");
-                row.append(make("strong", "", item.title), make("p", "", item.detail));
-                plan.append(row);
-            }
-            body.append(plan);
-        }
         body.append(composer);
         if (state.attachments.length) {
             const files = make("div", "module-codegen-ui-module-toolbar");
@@ -2722,14 +2796,34 @@ export default async function mount(root, context) {
         } else {
             const timeline = make("div", "module-codegen-ui-module-timeline");
             timeline.append(buildModuleProgressReport());
-            if (state.generation?.mode === "module" || state.session) {
-                timeline.append(buildGenerationProgressPanel("module"));
-            } else {
-                timeline.append(make("p", "module-codegen-ui-empty", "提交生成需求后，这里会显示生成阶段和已用时。"));
-            }
+            timeline.append(buildModuleProgressControls(moduleGenerationTask()));
             side.append(timeline);
         }
         return side;
+    }
+
+    function buildModuleProgressControls(task) {
+        const controls = make("div", "module-codegen-ui-report-controls");
+        const session = task ? task.session : state.session;
+        const progress = generationProgress(task, session);
+        const elapsedText = generationElapsed(task, session);
+        if (elapsedText) {
+            const elapsed = make("span", "", elapsedText);
+            if (task && !task.finishedAt && !rollbackProgress(session)) elapsed.dataset.generationElapsed = "";
+            controls.append(elapsed);
+        }
+        if (task && !task.finishedAt && !task.sessionId && (task.planning || task.stage !== "VALIDATING")) {
+            const stop = make("button", "module-codegen-ui-button is-small", task.stopping ? "正在停止…" : "停止生成");
+            stop.type = "button";
+            stop.disabled = Boolean(task.submitting || task.stopping);
+            stop.addEventListener("click", () => stopGeneration(task));
+            controls.append(stop);
+        }
+        if (task?.error || task?.reconnecting || task?.noCandidate || session?.buildStatus === "FAILED") {
+            controls.append(make("p", "module-codegen-ui-generation-message", task?.message || progress.message));
+        }
+        controls.hidden = !controls.children.length;
+        return controls;
     }
 
     const reportFlights = [];
@@ -2811,8 +2905,8 @@ export default async function mount(root, context) {
         const sourceList = source.querySelector("ol");
         const sameRun = report.dataset.progressRun === source.dataset.progressRun;
         if (!sameRun) clearReportFlights();
-        const live = Boolean(source.dataset.progressRun
-            && source.dataset.progressRun === state.generation?.taskId);
+        const live = Boolean(source.dataset.progressTask &&
+            source.dataset.progressTask === state.generation?.taskId);
         const retained = new Map(sameRun ? [...list.children].map(row => [row.dataset.progressEvent, row]) : []);
         const keys = new Set([...sourceList.children].map(row => row.dataset.progressEvent));
         for (const row of [...list.children]) {
@@ -2822,12 +2916,22 @@ export default async function mount(root, context) {
             const reused = retained.get(fresh.dataset.progressEvent);
             const row = reused || fresh;
             if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
+            if (reused && reused.dataset.reportRevision !== fresh.dataset.reportRevision) {
+                reused.dataset.reportRevision = fresh.dataset.reportRevision;
+                const oldDetails = reused.querySelector("details");
+                const newDetails = fresh.querySelector("details");
+                if (oldDetails && newDetails) newDetails.open = oldDetails.open;
+                const focused = reused.contains(document.activeElement);
+                reused.replaceChildren(...fresh.children);
+                if (focused) newDetails?.querySelector("summary")?.focus({ preventScroll: true });
+            }
             if (!reused && live && reportFlights.length < 4) {
                 row.classList.add("is-in-flight");
                 reportFlights.push(row);
             }
         }
         report.dataset.progressRun = source.dataset.progressRun;
+        report.dataset.progressTask = source.dataset.progressTask;
         list.hidden = sourceList.hidden;
         report.lastElementChild.hidden = !list.hidden;
         const progress = timeline.lastElementChild;
@@ -3987,17 +4091,13 @@ export default async function mount(root, context) {
         return list;
     }
 
-    function buildGenerationProgressPanel(mode) {
-        const isMotion = mode === "motion";
+    function buildMotionProgressPanel() {
         const session = state.session;
-        const currentTask = state.generation?.mode === mode ? state.generation : null;
-        const task = currentTask?.planning || !session || currentTask?.sessionId === session.sessionId ? currentTask : null;
-        const progress = generationProgress(task, task?.planning ? null : session);
-        const stage = task?.planning
-            ? task.cancelled ? "计划已停止" : task.error ? "计划生成失败"
-                : task.planTaskId ? "计划已就绪" : "正在生成计划"
-            : session?.status === "APPLIED" ? "候选已应用" : progress.stage;
-        const key = isMotion ? "motionProgressExpanded" : "moduleProgressExpanded";
+        const currentTask = state.generation?.mode === "motion" ? state.generation : null;
+        const task = !session || currentTask?.sessionId === session.sessionId ? currentTask : null;
+        const progress = generationProgress(task, session);
+        const stage = session?.status === "APPLIED" ? "候选已应用" : progress.stage;
+        const key = "motionProgressExpanded";
         const expanded = state[key];
         const panel = make(
             "section",
@@ -4021,7 +4121,7 @@ export default async function mount(root, context) {
         );
         toggle.addEventListener("click", () => {
             state[key] = !state[key];
-            const current = buildGenerationProgressPanel(mode);
+            const current = buildMotionProgressPanel();
             panel.replaceWith(current);
             current.querySelector("button").focus();
         });
@@ -4044,7 +4144,7 @@ export default async function mount(root, context) {
         }
         const details = make("div", "module-codegen-ui-motion-progress-details");
         details.inert = !expanded;
-        details.hidden = !progress.steps.length && !(isMotion && session?.steps?.length);
+        details.hidden = !progress.steps.length && !session?.steps?.length;
         progress.steps.forEach(([label, status]) => {
             const row = make(
                 "span",
@@ -4059,8 +4159,8 @@ export default async function mount(root, context) {
             );
             details.append(row);
         });
-        if (isMotion) panel.append(buildMotionCandidateActions(session));
-        if (isMotion && session?.steps?.length) {
+        panel.append(buildMotionCandidateActions(session));
+        if (session?.steps?.length) {
             details.append(
                 make(
                     "span",
@@ -4152,7 +4252,7 @@ export default async function mount(root, context) {
     function buildMotionComposerRegion() {
         const region = make("div", "module-codegen-ui-motion-composer-region");
         if (state.generation?.mode === "motion" || state.session) {
-            region.append(buildGenerationProgressPanel("motion"));
+            region.append(buildMotionProgressPanel());
         }
         if (!state.motionGenerating) {
             region.append(buildMotionRequestComposer());
@@ -4208,19 +4308,20 @@ export default async function mount(root, context) {
             row.append(make("span", "module-codegen-ui-label", label), input);
             return row;
         };
-        const auto = make("input", "");
-        auto.type = "checkbox";
-        auto.checked = state.autoBuild;
-        auto.addEventListener("change", () => {
-            state.autoBuild = auto.checked;
+        const planStatus = make("input", "");
+        planStatus.type = "checkbox";
+        planStatus.checked = state.showPlanStatus;
+        planStatus.addEventListener("change", () => {
+            state.showPlanStatus = planStatus.checked;
             try {
-                globalThis.sessionStorage.setItem(AUTO_BUILD_KEY, String(auto.checked));
+                globalThis.localStorage.setItem(PLAN_STATUS_KEY, String(planStatus.checked));
             } catch {
-                // Keep the selection for the current view.
+                // 当前视图仍保留设置。
             }
+            render();
         });
-        const autoLabel = make("label", "module-codegen-ui-auto-build-setting");
-        autoLabel.append(auto, document.createTextNode("自动进入构建"));
+        const statusLabel = make("label", "module-codegen-ui-plan-status-setting");
+        statusLabel.append(planStatus, document.createTextNode("显示逐条计划状态"));
         const provider = make("form", "module-codegen-ui-api-dialog-form");
         const baseUrl = make("input", "module-codegen-ui-input");
         baseUrl.type = "url";
@@ -4250,7 +4351,7 @@ export default async function mount(root, context) {
         const actions = make("footer", "module-codegen-ui-api-dialog-actions");
         actions.append(clear, save);
         provider.append(field("Base URL", baseUrl), field("模型", model), field("API Key", apiKey), actions);
-        body.append(title, autoLabel, field("API 来源", source), globalSettings, provider, error, done);
+        body.append(title, statusLabel, field("API 来源", source), globalSettings, provider, error, done);
         dialog.append(body);
         dialog.addEventListener("close", () => {
             apiKey.value = "";

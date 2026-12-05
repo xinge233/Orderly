@@ -29,6 +29,36 @@ test("module output rate distinguishes live estimates from final provider usage"
     }), "平均输出速率 · 40 token/s");
 });
 
+test("the build command requires an eligible accepted plan", () => {
+    const { isStartBuildCommand, canStartPlannedBuild } = codegenModule;
+    assert.equal(isStartBuildCommand(" 开始构建！ "), true);
+    assert.equal(isStartBuildCommand("请生成开始构建按钮"), false);
+    assert.equal(canStartPlannedBuild({ planning: true, planTaskId: "plan" }), false);
+    assert.equal(canStartPlannedBuild({ finishedAt: 1000, planning: true, planTaskId: "plan" }), true);
+    assert.equal(canStartPlannedBuild({
+        finishedAt: 1000, planTaskId: "plan", session: { buildStatus: "READY" }
+    }), false);
+});
+
+test("module progress cards keep their identity and reflect host results", () => {
+    const { moduleStageCards, moduleBuildCard } = codegenModule;
+    const event = (sequence, stage, status = "RUNNING") => ({ sequence, stage, status, at: sequence });
+    const events = [event(1, "PREPARING"), event(2, "WAITING_FOR_MODEL"), event(3, "MODEL_OUTPUT")];
+    const snapshot = moduleStageCards(events, true);
+    assert.deepEqual(snapshot.map(({ status }) => status), ["passed", "passed", "active"]);
+    const failed = moduleStageCards([...events, event(4, "MODEL_OUTPUT", "FAILED")], true);
+    assert.deepEqual(failed.map(({ key }) => key), snapshot.map(({ key }) => key));
+    assert.equal(failed.at(-1).status, "failed");
+    const planned = moduleStageCards([
+        ...events, event(4, "VALIDATING"), event(5, "VALIDATING", "PLANNED")
+    ], true);
+    assert.ok(planned.every(({ status }) => status === "passed"));
+    assert.equal(moduleBuildCard({}, { buildStatus: "QUEUED" }), null);
+    const buildTask = { buildEvents: [{ status: "BUILDING", at: "start" }] };
+    assert.deepEqual(moduleBuildCard(buildTask, { buildStatus: "BUILDING" }), { at: "start", status: "active" });
+    assert.deepEqual(moduleBuildCard(buildTask, { buildStatus: "READY" }), { at: "start", status: "passed" });
+});
+
 test("generation progress follows the actual host stage and candidate build result", () => {
     const task = { stage: "WAITING_FOR_MODEL", reconnecting: true };
     const waiting = codegenModule.generationProgress(task, null);
@@ -194,7 +224,9 @@ test("system service delegates generation to the protected host API", async () =
     assert.match(source, /function openApiDialog/);
     assert.match(source, /dialog\.showModal\(\)/);
     assert.match(source, /context\.openSettings\("ai"\)/);
-    assert.match(source, /generateButton\.addEventListener\("click", \(\) => \{\s*if \(!configured\) void connectModuleModel\(prompt\);\s*else if \(building && canBuild\) void startPlanBuild\(task\);\s*else void generate\("module", !building\);/);
+    assert.match(source, /else if \(isStartBuildCommand\(state\.modulePrompt\)\) \{\s*if \(!canBuild\) \{[\s\S]*?return;[\s\S]*?void startPlanBuild\(task\);/);
+    assert.match(source, /else if \(building && canBuild\) \{\s*void startPlanBuild\(task\);\s*\} else \{\s*void generate\("module", !building\);/);
+    assert.doesNotMatch(source, /autoBuild|自动进入构建/);
     assert.match(source, /api\/codegen\/tasks\/\$\{task\.planTaskId\}\/build/);
     assert.match(source, /module-codegen-ui-motion-studio/);
     assert.match(source, /module-codegen-ui-motion-target-panel/);
@@ -204,7 +236,7 @@ test("system service delegates generation to the protected host API", async () =
     assert.match(source, /buildMotionCandidateActions/);
     assert.match(source, /buildMotionProgressSteps/);
     assert.match(source, /state\.generation\?\.mode === "motion" \|\| state\.session/);
-    assert.match(source, /buildGenerationProgressPanel\("motion"\)/);
+    assert.match(source, /buildMotionProgressPanel\(\)/);
     assert.match(source, /state\.status = "版本已回滚，生成前文件已恢复。"/);
     assert.match(source, /const actionLabel = version\.status === "ROLLED_BACK"/);
     assert.match(source, /module-codegen-ui-motion-side-tabs/);

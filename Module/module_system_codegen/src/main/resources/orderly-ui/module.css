@@ -2862,6 +2862,85 @@
     font-size: .68rem;
 }
 
+.module-codegen-ui-report-card.is-plan {
+    display: block;
+    border-inline-start: 3px solid var(--color-accent);
+    background: var(--color-surface);
+    box-shadow: none;
+}
+
+.module-codegen-ui-report-plan summary {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    cursor: pointer;
+    list-style: none;
+}
+
+.module-codegen-ui-report-plan summary::-webkit-details-marker { display: none; }
+.module-codegen-ui-report-plan summary strong { flex: 1; overflow-wrap: anywhere; }
+.module-codegen-ui-report-plan .module-codegen-ui-report-index { min-width: 1.6rem; }
+
+.module-codegen-ui-report-plan p {
+    margin: var(--space-2) 0 0;
+    padding-inline-start: calc(1.6rem + var(--space-2));
+    color: var(--color-text-soft);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.module-codegen-ui-report-chevron {
+    flex: 0 0 .45rem;
+    height: .45rem;
+    border: solid currentColor;
+    border-width: 0 1px 1px 0;
+    transform: rotate(45deg);
+    margin: 0 .25rem .2rem 0;
+}
+
+.module-codegen-ui-report-plan[open] .module-codegen-ui-report-chevron {
+    transform: rotate(225deg);
+    margin-block: .2rem 0;
+}
+
+.module-codegen-ui-report-status {
+    display: grid;
+    place-items: center;
+    width: 1.6rem;
+    height: 1.6rem;
+    color: var(--color-text-soft);
+}
+
+.module-codegen-ui-report-status.is-passed { color: var(--color-safe); }
+.module-codegen-ui-report-status.is-failed { color: var(--color-danger); }
+
+.module-codegen-ui-report-status:is(.is-active, .is-stopped, .is-unconfirmed)::before {
+    content: "";
+    width: .58rem;
+    height: .58rem;
+    box-sizing: border-box;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+}
+
+.module-codegen-ui-report-status.is-active::before {
+    background: var(--color-accent);
+    border-color: var(--color-accent);
+}
+
+.module-codegen-ui-report-status.is-stopped::before { border-radius: var(--radius-xs); }
+
+.module-codegen-ui-report-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--color-text-soft);
+    font-size: .8rem;
+}
+
+.module-codegen-ui-report-controls[hidden] { display: none; }
+.module-codegen-ui-report-controls p { flex-basis: 100%; }
 .module-codegen-ui-report-card.is-in-flight { visibility: hidden; }
 
 .module-codegen-ui-report-flight-layer {
@@ -3153,20 +3232,8 @@
     font-weight: 700;
 }
 
-.module-codegen-ui-auto-build-setting {
+.module-codegen-ui-plan-status-setting {
     display: inline-flex;
     align-items: center;
     gap: 0.5rem;
-}
-
-.module-codegen-ui-module-plan {
-    max-block-size: 9rem;
-    overflow: auto;
-    margin: 0;
-    padding-inline-start: 1.75rem;
-    overflow-wrap: anywhere;
-}
-
-.module-codegen-ui-module-plan p {
-    margin: 0.25rem 0 0.5rem;
 }
