@@ -29,6 +29,8 @@ export function normalizeAiSettings(payload) {
         mode: AI_MODE_VALUES.has(source.mode) ? source.mode : "DEEPSEEK",
         baseUrl: typeof source.baseUrl === "string" ? source.baseUrl : "",
         model: typeof source.model === "string" ? source.model : "",
+        codegenMaxOutputTokens: Number.isInteger(source.codegenMaxOutputTokens) && source.codegenMaxOutputTokens > 0
+            ? source.codegenMaxOutputTokens : 0,
         configured: source.configured === true,
         allowDeleteDirect: source.allowDeleteDirect === true,
         allowLocalProvider: source.allowLocalProvider === true

@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import secrets
 import threading
+from dataclasses import replace
 from urllib.parse import urlsplit, urlunsplit
 
 from .errors import ServiceError
@@ -89,6 +90,8 @@ class SettingsStore:
             return self._view(self._config, allow_local_provider=self._allow_local_provider)
 
     def _next_config(self, request: SettingsPutRequest, current: ProviderConfig) -> ProviderConfig:
+        if request.codegen_budget_only:
+            return replace(current, codegen_max_output_tokens=request.codegen_max_output_tokens)
         mode = request.mode or current.mode
         api_key = request.api_key or current.api_key
         if not api_key:
@@ -140,6 +143,11 @@ class SettingsStore:
             api_key=api_key,
             allow_delete_direct=allow_delete_direct,
             version=current.version + 1,
+            codegen_max_output_tokens=(
+                current.codegen_max_output_tokens
+                if request.codegen_max_output_tokens is None
+                else request.codegen_max_output_tokens
+            ),
         )
 
     def clear(self) -> SettingsView:
@@ -173,6 +181,7 @@ class SettingsStore:
             allow_delete_direct=config.allow_delete_direct,
             allow_local_provider=allow_local_provider,
             settings_version=config.version,
+            codegen_max_output_tokens=config.codegen_max_output_tokens,
         )
 
 

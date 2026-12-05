@@ -37,12 +37,16 @@
           "enum": [
             "ipc_response", "settings_changed", "model_selection_invalid", "model_catalog_unavailable",
             "transport", "tcp_connect", "proxy_tunnel", "tls",
-            "request_headers", "request_body", "response_headers", "response_body",
+            "request_headers", "request_body", "response_headers", "response_body", "output_truncated", "output_limit_invalid", "output_limit_rejected",
             "response_validation", "first_output_timeout", "output_idle_timeout"
           ]
-        }
+        },
+        "completionTokens": { "type": "integer", "minimum": 0, "maximum": 999999999 },
+        "generationDurationMs": { "type": "integer", "minimum": 1 },
+        "reasoningTokens": { "type": "integer", "minimum": 0, "maximum": 999999999 }
       },
       "required": ["type", "stage"],
+      "dependentRequired": { "completionTokens": ["generationDurationMs"], "reasoningTokens": ["completionTokens"] },
       "additionalProperties": false
     }
   ]

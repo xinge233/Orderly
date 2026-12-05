@@ -26,7 +26,8 @@ MAX_STEP_BYTES = 400 * 1024
 NO_CANDIDATE_REASONS = {"TARGET_UNCLEAR", "OUT_OF_SCOPE", "INSUFFICIENT_CONTEXT"}
 MODEL_STAGES = {
     "transport", "tcp_connect", "proxy_tunnel", "tls", "request_headers",
-    "request_body", "response_headers", "response_body", "response_validation",
+    "request_body", "response_headers", "response_body", "output_truncated",
+    "output_limit_invalid", "output_limit_rejected", "response_validation",
     "first_output_timeout", "output_idle_timeout",
     "settings_changed", "model_selection_invalid", "model_catalog_unavailable",
 }
@@ -486,6 +487,13 @@ def _read_completion(response, *, preview: _PreviewStream | _PlanStream | None =
             break
         elif event_type == "error":
             stage = event.get("stage")
+            if stage == "output_truncated":
+                tokens = event.get("completionTokens")
+                duration = event.get("generationDurationMs")
+                reasoning = event.get("reasoningTokens")
+                if type(tokens) is int and 0 <= tokens <= 999_999_999 and type(duration) is int and 0 < duration < 2**53:
+                    suffix = f",{reasoning}" if type(reasoning) is int and 0 <= reasoning <= tokens else ""
+                    print(f"ORDERLY_CODEGEN_USAGE={tokens},{duration}{suffix}", file=sys.stderr, flush=True)
             if isinstance(stage, str) and stage in MODEL_STAGES:
                 raise ModelRequestFailure(stage)
             break

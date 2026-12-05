@@ -22,6 +22,8 @@ from .chat import ChatService
 from .decisions import parse_decision, validate_decision_tools
 from .errors import (
     DecisionError,
+    ModelOutputLimitRejected,
+    ModelOutputTruncated,
     ProviderError,
     ServiceError,
     invalid_response,
@@ -81,7 +83,8 @@ class Provider(Protocol):
     async def complete_stream(
         self, config: ProviderConfig, system_prompt: str, messages: Sequence[dict[str, str]],
         idle_seconds: float, on_output: Callable[[], None], diagnostics: ModelDiagnostics | None,
-        *, reasoning_effort: str | None = None, metrics: ModelStreamMetrics | None = None,
+        *, reasoning_effort: str | None = None, max_output_tokens: int | None = None,
+        metrics: ModelStreamMetrics | None = None,
         on_content_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> str: ...
 
@@ -146,15 +149,20 @@ class AIService:
 
     def put_settings(self, request: SettingsPutRequest, source: ModelSource = "global") -> SettingsView:
         """更新内存设置；配置版本由设置存储负责递增。"""
+        if source == "module" and request.codegen_max_output_tokens is not None:
+            raise ServiceError(400, "AI_OUTPUT_LIMIT_INVALID", "请在全局 AI 设置中调整生成器输出上限。")
         if source == "module" and not request.api_key:
             raise ServiceError(400, "AI_API_KEY_REQUIRED", "请输入 API Key。")
         view = self._settings_by_source[source].configure(request)
-        self._invalidate_settings_state(source)
+        if not request.codegen_budget_only:
+            self._invalidate_settings_state(source)
         return view
 
     async def update_settings(
         self, request: SettingsPutRequest, source: ModelSource = "global",
     ) -> SettingsView:
+        if source == "module" and request.codegen_max_output_tokens is not None:
+            raise ServiceError(400, "AI_OUTPUT_LIMIT_INVALID", "请在全局 AI 设置中调整生成器输出上限。")
         if not request.verify_connection:
             return self.put_settings(request, source)
         if not request.api_key:
@@ -372,6 +380,13 @@ class AIService:
                 if effort not in {"low", "medium", "high"}:
                     raise ServiceError(400, "AI_MODEL_SELECTION_INVALID", "自定义模式下的思考强度无效。")
                 options["reasoning_effort"] = effort
+        # Read the AI settings once for this call, even when the generator uses its own model credentials.
+        budget_config = config if source == "global" else self._settings_by_source["global"].snapshot()
+        max_output_tokens = budget_config.codegen_max_output_tokens
+        if config.mode == "DEEPSEEK" and max_output_tokens > 393_216:
+            raise ServiceError(400, "AI_OUTPUT_LIMIT_INVALID", "输出上限超过 DeepSeek API 的最大值。")
+        if max_output_tokens:
+            options["max_output_tokens"] = max_output_tokens
         if metrics is not None:
             options["metrics"] = metrics
         pending_delta = ""
@@ -403,7 +418,11 @@ class AIService:
                 self._check_nested_json_key(content, model_key)
         except ProviderError as exc:
             failure = provider_unavailable(exc)
-            if isinstance(exc, ModelStreamTimeout):
+            if isinstance(exc, ModelOutputTruncated):
+                failure.details["modelStage"] = "output_truncated"
+            elif isinstance(exc, ModelOutputLimitRejected):
+                failure.details["modelStage"] = "output_limit_rejected"
+            elif isinstance(exc, ModelStreamTimeout):
                 failure.details["modelStage"] = exc.stage
             elif diagnostics:
                 failure.details["modelStage"] = diagnostics.stage

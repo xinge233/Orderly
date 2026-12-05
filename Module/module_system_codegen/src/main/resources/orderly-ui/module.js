@@ -596,6 +596,7 @@ export default async function mount(root, context) {
         interfaceKind: "",
         busy: Boolean(latestGeneration && !latestGeneration.finishedAt),
         globalModelConfigured: false,
+        codegenMaxOutputTokens: null,
         modelSource: rememberedModelSource(),
         modelSettings: null,
         selectedModel: "",
@@ -732,7 +733,10 @@ export default async function mount(root, context) {
 
     function applyModelSettings(source, settings) {
         modelSettingsReads.delete(source);
-        if (source === "global") state.globalModelConfigured = settings?.configured === true;
+        if (source === "global") {
+            state.globalModelConfigured = settings?.configured === true;
+            state.codegenMaxOutputTokens = settings ? (settings.codegenMaxOutputTokens ?? 0) : null;
+        }
         if (state.modelSource === source) updateModelSettings(settings);
     }
 
@@ -744,7 +748,7 @@ export default async function mount(root, context) {
             return state.modelSource === source ? state.modelSettings : null;
         }
         applyModelSettings(source, settings);
-        if (root.isConnected && (state.mode === "motion" || state.modelSource === source)) render();
+        if (root.isConnected && (source === "global" || state.modelSource === source)) render();
         return settings;
     }
 
@@ -2179,6 +2183,14 @@ export default async function mount(root, context) {
                                     : state.moduleTarget ? "当前目标暂无可预览版本。" : "");
         if (task?.error || task?.session?.buildStatus === "FAILED" || task?.noCandidate) {
             message.textContent = task.error || task.session?.buildMessage || task.message || "未生成新候选。";
+            const usage = task.modelUsage;
+            if (task.error && !usage?.live && !usage?.estimated && Number.isSafeInteger(usage?.completionTokens)) {
+                const details = [`输出 ${usage.completionTokens.toLocaleString()} token`];
+                if (Number.isSafeInteger(usage.reasoningTokens)) {
+                    details.push(`其中推理 ${usage.reasoningTokens.toLocaleString()} token`);
+                }
+                message.textContent += "。" + details.join("，");
+            }
             if (frame) message.textContent += " · 最后可用的阶段预览";
         }
         status.append(message);
@@ -2253,6 +2265,10 @@ export default async function mount(root, context) {
             effort.trigger.disabled = true;
         }
         options.append(model.trigger, model.panel, effort.trigger, effort.panel);
+        if (state.codegenMaxOutputTokens !== null) {
+            const limit = state.codegenMaxOutputTokens;
+            options.append(make("span", "", limit ? `输出上限 · ${limit.toLocaleString()} token` : "输出上限 · 模型默认"));
+        }
 
         function action(label, callback, selected) {
             const item = make("button", "module-codegen-ui-model-option", label);
@@ -4448,6 +4464,7 @@ export default async function mount(root, context) {
     if (state.generation?.session) applySession(state.generation.session);
     render();
     refreshModelState();
+    if (state.mode === "module" && state.modelSource === "module") refreshGlobalAi();
     if (state.generation && !state.generation.finishedAt) {
         pollGeneration(state.generation);
     } else {

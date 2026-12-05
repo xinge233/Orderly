@@ -47,7 +47,7 @@ public class CodegenProposalRunner {
     private static final int MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
     private static final Duration TIMEOUT = Duration.ofSeconds(100);
     private static final Pattern USAGE_SIGNAL = Pattern.compile(
-            "ORDERLY_CODEGEN_USAGE=([0-9]{1,9}),([1-9][0-9]{0,9})(?:,(live|estimated))?");
+            "ORDERLY_CODEGEN_USAGE=([0-9]{1,9}),([1-9][0-9]{0,9})(?:,(live|estimated)|,([0-9]{1,9}))?");
     private static final String STAGE_PREFIX = "ORDERLY_CODEGEN_STAGE=";
     private static final String PREVIEW_PREFIX = "ORDERLY_CODEGEN_PREVIEW=";
     private static final String IPC_TOKEN = "ORDERLY_AI_IPC_TOKEN";
@@ -90,6 +90,9 @@ public class CodegenProposalRunner {
             Map.entry("request_body", "发送模型请求体失败"),
             Map.entry("response_headers", "等待模型响应头失败"),
             Map.entry("response_body", "读取模型结果失败"),
+            Map.entry("output_limit_invalid", "输出上限超过 DeepSeek API 的最大值 393,216 token，请在 AI 设置中调低"),
+            Map.entry("output_limit_rejected", "模型服务拒绝了带有输出上限的请求，请核对模型支持的上限和参数，或留空使用模型默认值"),
+            Map.entry("output_truncated", "模型达到输出或上下文长度上限，未生成完整提案。可缩小需求、降低思考强度，或在 AI 设置中调整输出上限"),
             Map.entry("response_validation", "模型服务返回错误或无效结果"),
             Map.entry("first_output_timeout", "等待模型开始输出超时"),
             Map.entry("output_idle_timeout", "模型停止输出后等待超时"),
@@ -192,7 +195,8 @@ public class CodegenProposalRunner {
             String stage = stderr.get(5, TimeUnit.SECONDS);
             if (process.exitValue() != 0) {
                 throw failure(diagnosticId, started, stage, HttpStatus.BAD_GATEWAY,
-                        "CODEGEN_AGENT_FAILED", STAGE_MESSAGES.getOrDefault(stage, "模块生成器 AI 执行失败"));
+                        "output_truncated".equals(stage) ? "CODEGEN_OUTPUT_TRUNCATED" : "CODEGEN_AGENT_FAILED",
+                        STAGE_MESSAGES.getOrDefault(stage, "模块生成器 AI 执行失败"));
             }
             JsonNode result = objectMapper.readTree(output);
             if (result == null || !result.isObject()) {
@@ -298,7 +302,8 @@ public class CodegenProposalRunner {
                             if (match.matches()) {
                                 onUsage.accept(new ModelUsage(Integer.parseInt(match.group(1)),
                                         Long.parseLong(match.group(2)), match.group(3) != null,
-                                        "estimated".equals(match.group(3))));
+                                        "estimated".equals(match.group(3)),
+                                        match.group(4) == null ? null : Integer.valueOf(match.group(4))));
                             }
                         } else if (line.startsWith(PREVIEW_PREFIX)) {
                             JsonNode frame = parsePreviewSignal(line.substring(PREVIEW_PREFIX.length()));
@@ -327,9 +332,10 @@ public class CodegenProposalRunner {
         }
     }
 
-    public record ModelUsage(int completionTokens, long durationMs, boolean live, boolean estimated) {
+    public record ModelUsage(int completionTokens, long durationMs, boolean live, boolean estimated,
+                             Integer reasoningTokens) {
         public ModelUsage(int completionTokens, long durationMs) {
-            this(completionTokens, durationMs, false, false);
+            this(completionTokens, durationMs, false, false, null);
         }
     }
 

@@ -4,7 +4,10 @@
   "title": "Orderly AI Provider Settings Request",
   "type": "object",
   "additionalProperties": false,
-  "required": ["mode", "allowDeleteDirect"],
+  "anyOf": [
+    { "required": ["mode", "allowDeleteDirect"] },
+    { "required": ["codegenMaxOutputTokens"], "maxProperties": 1 }
+  ],
   "properties": {
     "mode": {
       "enum": ["DEEPSEEK", "CUSTOM"]
@@ -31,6 +34,12 @@
     },
     "allowDeleteDirect": {
       "type": "boolean"
+    },
+    "codegenMaxOutputTokens": {
+      "description": "模块与动效生成器单次模型调用的输出上限。0 使用服务默认值。",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483647
     },
     "verifyConnection": {
       "description": "使用本次提交的 API Key 验证模型连接，成功后才更新设置。",

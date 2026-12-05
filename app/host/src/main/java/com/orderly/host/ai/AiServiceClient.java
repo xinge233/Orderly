@@ -135,6 +135,10 @@ public class AiServiceClient {
                     "AI 设置不能为空"
             );
         }
+        JsonNode limit = request.codegenMaxOutputTokens();
+        if (limit != null && !limit.isNull() && (!limit.isIntegralNumber() || !limit.canConvertToInt() || limit.intValue() < 0)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_AI_SETTINGS", "生成器输出上限必须是非负整数");
+        }
         return readSettings("PUT", path, request, requestTimeout);
     }
 

@@ -5659,6 +5659,49 @@ function renderAiSettings(panel) {
     customGrid.append(baseUrlLabel, modelLabel);
     customFields.append(customGrid);
 
+    const outputLimitField = element("div", "setting-field");
+    const outputLimitInput = document.createElement("input");
+    outputLimitInput.id = "ai-settings-codegen-max-output-tokens";
+    outputLimitInput.className = "settings-input";
+    outputLimitInput.type = "number";
+    outputLimitInput.min = "1";
+    outputLimitInput.max = "2147483647";
+    outputLimitInput.step = "1";
+    outputLimitInput.placeholder = "由模型决定";
+    outputLimitInput.value = settings.codegenMaxOutputTokens ? String(settings.codegenMaxOutputTokens) : "";
+    const outputLimitLabel = element("label", "settings-input-label");
+    outputLimitLabel.append(element("span", "", "生成器单次输出上限（token）"), outputLimitInput);
+    const saveOutputLimit = element("button", "text-button", "保存输出上限");
+    saveOutputLimit.type = "button";
+    saveOutputLimit.addEventListener("click", async () => {
+        if (state.aiSettingsSaving || state.aiSettingsTesting) return;
+        if (!outputLimitInput.validity.valid) {
+            setSettingsStatus("请输入正整数，或留空使用模型默认值。", { error: true });
+            outputLimitInput.focus({ preventScroll: true });
+            return;
+        }
+        state.aiSettingsSaving = true;
+        saveOutputLimit.disabled = true;
+        try {
+            const saved = await api.saveAiSettings({
+                codegenMaxOutputTokens: outputLimitInput.value ? outputLimitInput.valueAsNumber : 0
+            });
+            state.aiSettings = normalizeAiSettings(saved);
+            globalThis.dispatchEvent(new Event("orderly-ai-settings-changed"));
+            setSettingsStatus("生成器输出上限已保存。");
+        } catch (error) {
+            setSettingsStatus(errorMessage(error), { error: true });
+        } finally {
+            state.aiSettingsSaving = false;
+            saveOutputLimit.disabled = false;
+        }
+    });
+    outputLimitField.append(
+        outputLimitLabel,
+        element("p", "", "留空使用模型默认值。仅应用于模块与动效生成，思考用量是否计入上限由模型服务决定。"),
+        saveOutputLimit
+    );
+
     const deleteRow = element("div", "setting-field setting-field--row ai-danger-setting");
     const deleteCopy = element("div");
     deleteCopy.append(
@@ -5745,7 +5788,7 @@ function renderAiSettings(panel) {
     testButton.addEventListener("click", () => void persistAiSettings(panel, { test: true }));
     clearButton.addEventListener("click", () => void clearAiSettings(panel));
 
-    fields.append(modeField, keyField, customFields, policyField, actions);
+    fields.append(modeField, keyField, customFields, outputLimitField, policyField, actions);
     panel.append(fields);
     updateModeFields();
 }

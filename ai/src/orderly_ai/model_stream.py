@@ -15,12 +15,18 @@ MAX_COMPLETION_BYTES = 2 * 1024 * 1024
 @dataclass(slots=True)
 class ModelStreamMetrics:
     completion_tokens: int | None = None
+    reasoning_tokens: int | None = None
 
     def observe(self, root: dict) -> None:
         usage = root.get("usage")
         tokens = usage.get("completion_tokens") if isinstance(usage, dict) else None
         if type(tokens) is int and 0 <= tokens <= 999_999_999:
             self.completion_tokens = tokens
+            details = usage.get("completion_tokens_details")
+            reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
+            if reasoning is None:
+                reasoning = usage.get("reasoning_tokens")
+            self.reasoning_tokens = reasoning if type(reasoning) is int and 0 <= reasoning <= tokens else None
 
 
 async def completion_events(response: httpx.Response) -> AsyncIterator[bytes]:

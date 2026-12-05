@@ -12,10 +12,11 @@ import json
 import re
 from collections.abc import Awaitable, Callable
 from typing import Any, Sequence
+from urllib.parse import urlsplit
 
 import httpx
 
-from .errors import ProviderError
+from .errors import ModelOutputLimitRejected, ModelOutputTruncated, ProviderError
 from .model_diagnostics import ModelDiagnostics
 from .model_stream import MAX_COMPLETION_BYTES, ModelStreamMetrics, completion_delta, completion_events
 from .models import AvailableModel, ProviderConfig
@@ -141,11 +142,15 @@ class OpenAICompatibleProvider:
     async def complete_stream(
         self, config: ProviderConfig, system_prompt: str, messages: Sequence[dict[str, str]],
         idle_seconds: float, on_output: Callable[[], None], diagnostics: ModelDiagnostics | None,
-        *, reasoning_effort: str | None = None, metrics: ModelStreamMetrics | None = None,
+        *, reasoning_effort: str | None = None, max_output_tokens: int | None = None,
+        metrics: ModelStreamMetrics | None = None,
         on_content_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> str:
         """Read until completion while enforcing first-output and output-idle deadlines."""
         payload, headers = self._completion_request(config, system_prompt, messages, stream=True)
+        if max_output_tokens is not None:
+            parameter = "max_completion_tokens" if urlsplit(config.base_url).hostname == "api.openai.com" else "max_tokens"
+            payload[parameter] = max_output_tokens
         if reasoning_effort is not None:
             payload["reasoning_effort"] = reasoning_effort
         if metrics is not None and config.mode == "DEEPSEEK":
@@ -167,6 +172,8 @@ class OpenAICompatibleProvider:
                         if not response.is_success:
                             if diagnostics:
                                 diagnostics.begin("response_validation")
+                            if max_output_tokens is not None and response.status_code in {400, 422}:
+                                raise ModelOutputLimitRejected("模型服务拒绝了带有输出上限的请求。")
                             raise ProviderError(f"模型服务返回 HTTP {response.status_code}。")
                         content_type = response.headers.get("content-type", "").lower()
                         if "application/json" in content_type:
@@ -177,7 +184,7 @@ class OpenAICompatibleProvider:
                                 if len(parts) > MAX_COMPLETION_BYTES:
                                     raise ProviderError("模型输出超过大小限制。")
                             finished = self._response_content(
-                                httpx.Response(200, content=bytes(parts)), diagnostics, metrics,
+                                httpx.Response(200, content=bytes(parts)), diagnostics, metrics, reject_truncation=True,
                             )
                             on_output()
                             if on_content_delta is not None:
@@ -201,6 +208,8 @@ class OpenAICompatibleProvider:
                                     await on_content_delta(content)
                                 if reason is not None and finished_reason is None:
                                     finished_reason = reason
+                            if finished_reason == "length":
+                                raise ModelOutputTruncated("模型达到输出长度或上下文限制。")
                             if finished_reason is not None and finished_reason != "stop":
                                 raise ProviderError("模型未能完整生成结果。")
                             if finished_reason != "stop" or not output.strip():
@@ -240,7 +249,7 @@ class OpenAICompatibleProvider:
     @staticmethod
     def _response_content(
         response: httpx.Response, diagnostics: ModelDiagnostics | None = None,
-        metrics: ModelStreamMetrics | None = None,
+        metrics: ModelStreamMetrics | None = None, *, reject_truncation: bool = False,
     ) -> str:
         if not 200 <= response.status_code < 300:
             # 只保留状态码；上游正文可能回显请求内容或秘密。
@@ -252,7 +261,10 @@ class OpenAICompatibleProvider:
                 diagnostics.observe_completion(root)
             if metrics is not None and isinstance(root, dict):
                 metrics.observe(root)
-            content = root["choices"][0]["message"]["content"]
+            choice = root["choices"][0]
+            if reject_truncation and isinstance(choice, dict) and choice.get("finish_reason") == "length":
+                raise ModelOutputTruncated("模型达到输出长度或上下文限制。")
+            content = choice["message"]["content"]
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise ProviderError("模型服务返回无法解析的响应。") from exc
 

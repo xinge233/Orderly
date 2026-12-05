@@ -42,10 +42,11 @@ public final class AiContracts {
             String baseUrl,
             String model,
             Boolean allowDeleteDirect,
-            Boolean verifyConnection
+            Boolean verifyConnection,
+            JsonNode codegenMaxOutputTokens
     ) {
         public SettingsRequest(Mode mode, String apiKey, String baseUrl, String model, Boolean allowDeleteDirect) {
-            this(mode, apiKey, baseUrl, model, allowDeleteDirect, null);
+            this(mode, apiKey, baseUrl, model, allowDeleteDirect, null, null);
         }
 
         @Override
@@ -68,8 +69,13 @@ public final class AiContracts {
             boolean configured,
             boolean allowDeleteDirect,
             boolean allowLocalProvider,
-            long settingsVersion
+            long settingsVersion,
+            int codegenMaxOutputTokens
     ) {
+        public SettingsView(Mode mode, String baseUrl, String model, boolean configured,
+                            boolean allowDeleteDirect, boolean allowLocalProvider, long settingsVersion) {
+            this(mode, baseUrl, model, configured, allowDeleteDirect, allowLocalProvider, settingsVersion, 0);
+        }
     }
 
     public record AvailableModel(String id, List<String> reasoningEfforts) {

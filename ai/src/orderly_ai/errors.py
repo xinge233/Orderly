@@ -32,6 +32,14 @@ class ProviderError(RuntimeError):
     """模型 Provider 失败；消息必须经过挑选且不得包含秘密或上游正文。"""
 
 
+class ModelOutputTruncated(ProviderError):
+    """The upstream model reached its output token limit."""
+
+
+class ModelOutputLimitRejected(ProviderError):
+    """A model service rejected a request carrying an explicit output limit."""
+
+
 def invalid_request(message: str) -> ServiceError:
     """构造调用方可修正的请求错误。"""
     return ServiceError(400, "INVALID_REQUEST", message)

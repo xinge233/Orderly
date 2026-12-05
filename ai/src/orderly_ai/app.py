@@ -298,6 +298,7 @@ def create_app(
                         result["completionTokens"] = metrics.completion_tokens
                 return result
 
+            stream_started_at = time.monotonic_ns()
             task = asyncio.create_task(complete())
             task.add_done_callback(lambda _: changed.set())
             output_sent = False
@@ -326,8 +327,14 @@ def create_app(
                     "AI_SETTINGS_CHANGED": "settings_changed",
                     "AI_MODEL_SELECTION_INVALID": "model_selection_invalid",
                     "AI_MODEL_CATALOG_UNAVAILABLE": "model_catalog_unavailable",
+                    "AI_OUTPUT_LIMIT_INVALID": "output_limit_invalid",
                 }.get(exc.code, "ipc_response")
                 event = {"type": "error", "stage": exc.details.get("modelStage", selection_stage)}
+                if event["stage"] == "output_truncated" and metrics is not None and metrics.completion_tokens is not None:
+                    event["completionTokens"] = metrics.completion_tokens
+                    if metrics.reasoning_tokens is not None:
+                        event["reasoningTokens"] = metrics.reasoning_tokens
+                    event["generationDurationMs"] = max(1, (time.monotonic_ns() - stream_started_at) // 1_000_000)
             finally:
                 if not task.done():
                     task.cancel()

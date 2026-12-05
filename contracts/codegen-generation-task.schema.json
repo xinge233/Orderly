@@ -33,7 +33,8 @@
         "live": { "type": "boolean" },
         "estimated": { "type": "boolean" },
         "completionTokens": { "type": "integer", "minimum": 0, "maximum": 999999999 },
-        "durationMs": { "type": "integer", "minimum": 1, "maximum": 9999999999 }
+        "durationMs": { "type": "integer", "minimum": 1, "maximum": 9999999999 },
+        "reasoningTokens": { "type": ["integer", "null"], "minimum": 0, "maximum": 999999999 }
       }
     },
     "taskId": { "type": "string", "format": "uuid" },

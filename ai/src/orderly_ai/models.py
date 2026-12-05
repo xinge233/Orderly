@@ -60,6 +60,13 @@ class SettingsPutRequest(CamelModel):
     model: str | None = None
     allow_delete_direct: bool | None = None
     verify_connection: bool | None = None
+    codegen_max_output_tokens: int | None = Field(default=None, strict=True, ge=0, le=2_147_483_647)
+
+    @property
+    def codegen_budget_only(self) -> bool:
+        return self.codegen_max_output_tokens is not None and all(value is None for value in (
+            self.mode, self.api_key, self.base_url, self.model, self.allow_delete_direct, self.verify_connection,
+        ))
 
     @field_validator("api_key")
     @classmethod
@@ -80,6 +87,7 @@ class SettingsView(CamelModel):
     allow_delete_direct: bool
     allow_local_provider: bool = False
     settings_version: int
+    codegen_max_output_tokens: int = 0
 
 
 class ConnectionTestView(CamelModel):
@@ -579,6 +587,7 @@ class ProviderConfig:
     api_key: str | None
     allow_delete_direct: bool
     version: int
+    codegen_max_output_tokens: int = 0
 
     @property
     def configured(self) -> bool:

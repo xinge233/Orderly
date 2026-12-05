@@ -441,6 +441,73 @@ def test_model_stream_ipc_reports_only_safe_events_and_complete_result():
     assert "private reasoning" not in response.text
 
 
+@pytest.mark.parametrize("response_kind", ["sse", "json", "rejected"])
+def test_codegen_output_limit_and_truncated_result(response_kind):
+    requests = []
+
+    def completion(request):
+        requests.append(json.loads(request.content))
+        if response_kind == "rejected":
+            return httpx.Response(400, json={"message": "private upstream error"})
+        if response_kind == "json":
+            return httpx.Response(200, json={"choices": [
+                {"message": {"content": "partial"}, "finish_reason": "length"}
+            ], "usage": {"completion_tokens": 1024, "completion_tokens_details": {"reasoning_tokens": 1000}}})
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=(
+            b'data: {"choices":[{"delta":{"content":"partial"},"finish_reason":"length"}]}\n\n'
+            b'data: {"choices":[],"usage":{"completion_tokens":1024,"reasoning_tokens":1000}}\n\n'
+            b'data: [DONE]\n\n'
+        ))
+
+    provider = OpenAICompatibleProvider(transport=httpx.MockTransport(completion))
+    with TestClient(create_app(ipc_token=IPC_TOKEN, provider=provider)) as client:
+        budget = client.put("/v1/settings", headers=AUTH_HEADERS, json={"codegenMaxOutputTokens": 1024})
+        assert budget.status_code == 200
+        assert budget.json()["configured"] is False
+        assert budget.json()["codegenMaxOutputTokens"] == 1024
+        settings = client.put("/v1/settings", headers=AUTH_HEADERS, json={
+            "mode": "CUSTOM", "apiKey": "test-secret", "baseUrl": "https://example.com/v1", "model": "default",
+        })
+        assert settings.status_code == 200
+        assert settings.json()["codegenMaxOutputTokens"] == 1024
+        for invalid in (True, -1, 1.5, 2_147_483_648):
+            assert client.put("/v1/settings", headers=AUTH_HEADERS, json={
+                "codegenMaxOutputTokens": invalid,
+            }).status_code == 400
+
+        module_settings = client.put("/v1/configuration/module/settings", headers=AUTH_HEADERS, json={
+            "mode": "CUSTOM", "apiKey": "module-secret", "baseUrl": "https://api.openai.com/v1",
+            "model": "module-model",
+        })
+        assert module_settings.status_code == 200
+        body = {"systemPrompt": "prompt", "messages": [{"role": "user", "content": "test"}], "includeUsage": True}
+        path = "/v1/model/complete/stream"
+        response = client.post(path, headers=AUTH_HEADERS, json=body)
+        module_response = client.post(path, headers=AUTH_HEADERS, json={
+            **body, "modelSource": "module", "settingsVersion": module_settings.json()["settingsVersion"],
+        })
+        assert requests[0]["max_tokens"] == requests[1]["max_completion_tokens"] == 1024
+        for result in (response, module_response):
+            stage = "output_limit_rejected" if response_kind == "rejected" else "output_truncated"
+            terminal = json.loads(result.text.splitlines()[-1])
+            schema_file = Path(__file__).resolve().parents[2] / "contracts/ai-service-model-stream-event.schema.json"
+            Draft202012Validator(json.loads(schema_file.read_text(encoding="utf-8"))).validate(terminal)
+            assert terminal["type"] == "error"
+            assert terminal["stage"] == stage
+            if response_kind != "rejected":
+                assert terminal["completionTokens"] == 1024
+                assert terminal["reasoningTokens"] == 1000
+                assert terminal["generationDurationMs"] > 0
+            assert '"type":"result"' not in result.text
+            assert "private upstream error" not in result.text
+
+        assert client.put("/v1/settings", headers=AUTH_HEADERS, json={
+            "codegenMaxOutputTokens": 0,
+        }).json()["codegenMaxOutputTokens"] == 0
+        client.post(path, headers=AUTH_HEADERS, json=body)
+        assert "max_tokens" not in requests[-1]
+
+
 def test_deepseek_model_catalog_and_stream_use_current_selection():
     requests = []
     now = [0.0]
