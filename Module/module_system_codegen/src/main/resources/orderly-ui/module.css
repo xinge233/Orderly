@@ -2863,23 +2863,65 @@
 }
 
 .module-codegen-ui-report-card.is-plan {
+    position: relative;
     display: block;
     border-inline-start: 3px solid var(--color-accent);
     background: var(--color-surface);
     box-shadow: none;
 }
 
+.module-codegen-ui-report-card.is-plan.is-rejected {
+    border-style: dashed;
+    opacity: .68;
+}
+
 .module-codegen-ui-report-plan summary {
     display: flex;
     align-items: center;
     gap: var(--space-2);
+    min-block-size: 1.6rem;
+    padding-inline: calc(1.6rem + var(--space-2)) calc(1.6rem + var(--space-1));
     cursor: pointer;
     list-style: none;
 }
 
+.module-codegen-ui-plan-number,
+.module-codegen-ui-plan-reject {
+    position: absolute;
+    inset-block-start: var(--space-2);
+    display: grid;
+    place-items: center;
+    inline-size: 1.6rem;
+    block-size: 1.6rem;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-xs);
+}
+
+.module-codegen-ui-plan-number { inset-inline-start: var(--space-2); }
+.module-codegen-ui-plan-reject {
+    inset-inline-end: calc(var(--space-2) + .8rem);
+    background: transparent;
+    color: var(--color-text-soft);
+}
+
+button.module-codegen-ui-plan-number,
+.module-codegen-ui-plan-reject:not(:disabled) { cursor: pointer; }
+
+.module-codegen-ui-plan-reject[aria-pressed="true"] { color: var(--color-danger); }
+
+.module-codegen-ui-plan-comment {
+    display: grid;
+    gap: var(--space-2);
+    margin: var(--space-2) 0 0 calc(1.6rem + var(--space-2));
+}
+
+.module-codegen-ui-plan-comment[hidden] { display: none; }
+.module-codegen-ui-plan-comment .module-codegen-ui-textarea { min-block-size: 4rem; }
+.module-codegen-ui-plan-comment button { justify-self: end; }
+
 .module-codegen-ui-report-plan summary::-webkit-details-marker { display: none; }
 .module-codegen-ui-report-plan summary strong { flex: 1; overflow-wrap: anywhere; }
-.module-codegen-ui-report-plan .module-codegen-ui-report-index { min-width: 1.6rem; }
 
 .module-codegen-ui-report-plan p {
     margin: var(--space-2) 0 0;
@@ -3189,21 +3231,68 @@
 
 .module-codegen-ui-module-workflow-group {
     margin-inline-start: auto;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    display: flex;
+    justify-content: flex-end;
     flex: 1 1 6rem;
     min-inline-size: 6rem;
     gap: var(--space-2);
     align-items: center;
 }
 
-.module-codegen-ui-module-workflow-group > .module-codegen-ui-module-workflow {
-    grid-column: 2;
+.module-codegen-ui-clear-plan {
+    position: relative;
+    flex: 0 0 auto;
+}
+
+.module-codegen-ui-module-prompt-panel:has(.module-codegen-ui-clear-plan-confirm) {
+    position: relative;
+    z-index: 9;
+    overflow: visible;
+}
+
+.module-codegen-ui-clear-plan-confirm {
+    position: absolute;
+    inset-inline-end: 0;
+    inset-block-end: calc(100% + var(--space-2));
+    display: grid;
+    gap: var(--space-2);
+    inline-size: min(16rem, 75vw);
+    padding: var(--space-3);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+    box-shadow: var(--shadow-card);
+}
+
+.module-codegen-ui-clear-plan-confirm p {
+    margin: 0;
+    color: var(--color-text-soft);
+    font-size: .8rem;
+}
+.module-codegen-ui-clear-plan-confirm .is-danger { color: var(--color-danger); }
+
+.module-codegen-ui-plan-history {
+    display: grid;
+    gap: var(--space-2);
+    overflow-wrap: anywhere;
+}
+
+.module-codegen-ui-plan-history-entry {
+    padding: var(--space-2);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-sm);
+}
+
+.module-codegen-ui-plan-history-entry summary { cursor: pointer; }
+.module-codegen-ui-plan-history-entry p,
+.module-codegen-ui-plan-history-entry pre {
+    margin-block: var(--space-2);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }
 
 .module-codegen-ui-module-workflow-advice {
-    grid-column: 1;
-    justify-self: end;
     min-inline-size: 0;
     max-inline-size: 100%;
     overflow: hidden;

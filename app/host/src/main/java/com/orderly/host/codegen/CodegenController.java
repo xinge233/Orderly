@@ -1,6 +1,7 @@
 package com.orderly.host.codegen;
 
 import com.orderly.host.api.ApiException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.orderly.host.ai.AiContracts;
 import com.orderly.host.ai.AiServiceClient;
 import org.springframework.http.CacheControl;
@@ -63,6 +64,42 @@ public class CodegenController {
     @GetMapping("/model/models")
     public ResponseEntity<AiContracts.ModelCatalog> moduleModels() {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ai.listModuleModels());
+    }
+
+    @GetMapping("/plans")
+    public ResponseEntity<CodegenService.PlanHistory> plans() {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.planHistory());
+    }
+
+    @PutMapping("/plans/{planId}/review")
+    public CodegenService.PlanHistory reviewPlan(
+            @PathVariable String planId,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action,
+            @RequestBody JsonNode request
+    ) {
+        requireAction(action, "review-codegen-plan");
+        return service.reviewPlan(planId, request);
+    }
+
+    @PostMapping("/plans/{planId}/revise")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public CodegenService.GenerationTaskView revisePlan(
+            @PathVariable String planId,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action,
+            @RequestHeader(name = "X-Orderly-Task-Id", defaultValue = "") String suppliedTaskId,
+            @RequestBody JsonNode request
+    ) {
+        requireAction(action, "generate-codegen");
+        return service.revisePlan(parseTaskId(suppliedTaskId), planId, request);
+    }
+
+    @PostMapping("/plans/clear")
+    public CodegenService.PlanHistory clearPlan(
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action,
+            @RequestBody JsonNode request
+    ) {
+        requireAction(action, "clear-codegen-plan");
+        return service.clearPlan(request);
     }
 
     @GetMapping("/sessions")

@@ -40,6 +40,31 @@ test("the build command requires an eligible accepted plan", () => {
     }), false);
 });
 
+test("only the active plan for the selected source can drive actions", () => {
+    const { currentCodegenPlan } = codegenModule;
+    const old = { id: "old", targetModuleId: "", sourceSessionId: "", prompt: "archived" };
+    const active = { id: "new", targetModuleId: "module_example", sourceSessionId: "candidate" };
+    const book = { activePlanId: "new", versions: [old, active] };
+    assert.equal(currentCodegenPlan(book, "", ""), null);
+    assert.equal(currentCodegenPlan(book, "module_example", ""), null);
+    assert.equal(currentCodegenPlan(book, "module_example", "candidate"), active);
+    assert.equal(currentCodegenPlan({ ...book, activePlanId: "" }, "module_example", "candidate"), null);
+});
+
+test("plan revision and clearing serialize only their endpoint fields", () => {
+    const { planRevisionBody, planClearBody } = codegenModule;
+    const prior = { id: "current", plan: [{ title: "step" }], reviews: [{ comment: "old comment" }] };
+    assert.deepEqual(planRevisionBody("  refine step  "), { instruction: "refine step" });
+    assert.deepEqual(planRevisionBody({ instruction: "refine", history: [prior] }), { instruction: "" });
+    assert.deepEqual(planClearBody(prior, "unsent draft", [
+        { name: "note.md", content: "unsent note", path: "private" }
+    ]), {
+        planTaskId: "current",
+        draft: "unsent draft",
+        attachments: [{ name: "note.md", content: "unsent note" }]
+    });
+});
+
 test("module progress cards keep their identity and reflect host results", () => {
     const { moduleStageCards, moduleBuildCard } = codegenModule;
     const event = (sequence, stage, status = "RUNNING") => ({ sequence, stage, status, at: sequence });
@@ -224,8 +249,12 @@ test("system service delegates generation to the protected host API", async () =
     assert.match(source, /function openApiDialog/);
     assert.match(source, /dialog\.showModal\(\)/);
     assert.match(source, /context\.openSettings\("ai"\)/);
-    assert.match(source, /else if \(isStartBuildCommand\(state\.modulePrompt\)\) \{\s*if \(!canBuild\) \{[\s\S]*?return;[\s\S]*?void startPlanBuild\(task\);/);
-    assert.match(source, /else if \(building && canBuild\) \{\s*void startPlanBuild\(task\);\s*\} else \{\s*void generate\("module", !building\);/);
+    assert.match(source, /else if \(isStartBuildCommand\(state\.modulePrompt\)\) \{[\s\S]*?!canBuild[\s\S]*?return;[\s\S]*?void startPlanBuild\(task\);/);
+    assert.match(source, /else if \(building && canBuild\) \{[\s\S]*?void startPlanBuild\(task\);/);
+    assert.match(source, /else if \(version && !building\) \{\s*void reviseModulePlan\(version\);/);
+    assert.match(source, /else if \(!version\) \{\s*void generate\("module", !building\);/);
+    assert.match(source, /action: "review-codegen-plan"/);
+    assert.match(source, /action: "clear-codegen-plan"/);
     assert.doesNotMatch(source, /autoBuild|自动进入构建/);
     assert.match(source, /api\/codegen\/tasks\/\$\{task\.planTaskId\}\/build/);
     assert.match(source, /module-codegen-ui-motion-studio/);

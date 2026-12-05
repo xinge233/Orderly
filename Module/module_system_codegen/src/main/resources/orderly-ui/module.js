@@ -63,6 +63,24 @@ export function isStartBuildCommand(value) {
     return typeof value === "string" && /^开始构建[。！!]?$/.test(value.trim());
 }
 
+export function currentCodegenPlan(book, targetModuleId, sourceSessionId) {
+    return listOf(book?.versions).find((version) => version.id === book.activePlanId
+        && (version.targetModuleId || "") === targetModuleId
+        && (version.sourceSessionId || "") === sourceSessionId) ?? null;
+}
+
+export function planRevisionBody(instruction) {
+    return { instruction: text(instruction) };
+}
+
+export function planClearBody(plan, draft, attachments) {
+    return {
+        planTaskId: plan?.id || "",
+        draft,
+        attachments: attachments.map(({ name, content }) => ({ name, content }))
+    };
+}
+
 export function canStartPlannedBuild(task) {
     return Boolean(task?.finishedAt && task.planTaskId
         && (task.planning || task.error || task.noCandidate || task.cancelled || task.session?.buildStatus === "FAILED"));
@@ -632,6 +650,13 @@ export default async function mount(root, context) {
         sessionRequestId: 0,
         generation: latestGeneration,
         moduleSideView: "progress",
+        planBook: null,
+        planRead: 0,
+        planReadError: "",
+        planOperation: false,
+        planClearOpen: false,
+        planCommentEditors: new Set(),
+        planCommentDrafts: new Map(),
         interfaceSearch: "",
         interfaceKind: "",
         busy: Boolean(latestGeneration && !latestGeneration.finishedAt),
@@ -1118,9 +1143,17 @@ export default async function mount(root, context) {
                     task.modelFinished = current.status !== "RUNNING";
                     task.startedAt = Date.parse(current.startedAt);
                     if (current.status === "PLANNED") {
+                        const refreshed = await refreshPlanBook();
+                        if (!root.isConnected || state.generation !== task || task.finishedAt) return;
+                        if (!refreshed) {
+                            task.reconnecting = true;
+                            render();
+                            pollGeneration(task);
+                            return;
+                        }
                         task.planTaskId = task.taskId;
+                        if (state.modulePrompt === task.submittedDraft) state.modulePrompt = "";
                         finishGeneration(task);
-                        if (state.mode === "module" && !task.stopping) state.generationView = "build";
                     } else if (current.status === "FAILED") {
                         task.error = current.message;
                         finishGeneration(task, task.error);
@@ -1197,7 +1230,7 @@ export default async function mount(root, context) {
         if (attachments.length && !await confirmAttachments(attachments, settings, modelSource, model || settings?.model)) return;
         if (!root.isConnected || state.mode !== kind || state.busy) return;
         if (kind === "module" && (moduleTarget !== state.moduleTarget
-                || sourceSessionId !== state.sourceSessionId)) return;
+                || sourceSessionId !== state.sourceSessionId || state.planOperation || activePlanVersion())) return;
         if (kind === "module" && (modelSource !== state.modelSource
                 || modelSettingsVersion !== state.modelSettings?.settingsVersion)) {
             notify("模型配置已变更，请重新确认后提交。", { error: true });
@@ -1215,6 +1248,7 @@ export default async function mount(root, context) {
             mode: kind,
             planning: kind === "module" && planning,
             prompt,
+            submittedDraft: kind === "module" && planning ? state.modulePrompt : null,
             moduleTarget,
             sourceSessionId,
             motionTarget: state.motionTarget,
@@ -1299,8 +1333,9 @@ export default async function mount(root, context) {
     }
 
     async function startPlanBuild(planTask) {
-        if (state.busy || !canStartPlannedBuild(planTask) || planTask.moduleTarget !== state.moduleTarget
-                || planTask.sourceSessionId !== state.sourceSessionId) return;
+        const active = activePlanVersion();
+        if (state.busy || state.planOperation || !active || active.id !== planTask?.planTaskId
+                || planHasRejectedSteps(active) || !canStartPlannedBuild(planTask)) return;
         const task = {
             taskId: globalThis.crypto.randomUUID(),
             mode: "module",
@@ -1344,7 +1379,8 @@ export default async function mount(root, context) {
     }
 
     async function generate(kind, planning = kind === "module") {
-        if (state.busy) return;
+        if (state.busy || (kind === "module" && (!state.planBook || state.planOperation))) return;
+
         const prompt = text(kind === "module" ? state.modulePrompt : state.motionPrompt);
         if (!prompt) {
             setStatus("请先输入生成需求。");
@@ -2062,6 +2098,34 @@ export default async function mount(root, context) {
     }
 
 
+    function buildPlanHistory() {
+        const history = make("section", "module-codegen-ui-plan-history");
+        history.append(make("strong", "", "历史计划版本"));
+        const versions = listOf(state.planBook?.versions).filter((version) => version.id !== state.planBook.activePlanId);
+        if (!versions.length) history.append(make("p", "module-codegen-ui-empty", "暂无历史计划。"));
+        for (const version of versions) {
+            const entry = make("details", "module-codegen-ui-plan-history-entry");
+            const label = version.prompt || version.draft || "归档计划";
+            const date = typeof context.formatDate === "function" ? context.formatDate(version.createdAt) : version.createdAt;
+            const title = make("summary", "", `${date} · ${label}`);
+            entry.append(title);
+            for (const [index, item] of listOf(version.plan).entries()) {
+                const review = listOf(version.reviews).find((note) => note.index === index);
+                entry.append(make("strong", "", `${index + 1}. ${item.title}${review?.rejected ? "（已否定）" : ""}`),
+                    make("p", "", item.detail));
+                if (review?.comment) entry.append(make("p", "", `批注：${review.comment}`));
+            }
+            if (version.draft) entry.append(make("p", "", `未提交需求：${version.draft}`));
+            for (const attachment of listOf(version.attachments)) {
+                const file = make("details", "");
+                file.append(make("summary", "", attachment.name), make("pre", "", attachment.content));
+                entry.append(file);
+            }
+            history.append(entry);
+        }
+        return history;
+    }
+
     function buildRevisionPanel() {
         const panel = make("section", "module-codegen-ui-revision-panel");
         const head = make("header", "module-codegen-ui-panel-head");
@@ -2077,6 +2141,7 @@ export default async function mount(root, context) {
             )
         );
         const body = make("div", "module-codegen-ui-revision-body");
+        body.append(buildPlanHistory());
         if (state.sessionLoading) {
             body.append(make("p", "module-codegen-ui-empty", "正在恢复最近一次生成步骤…"));
         } else if (!session) {
@@ -2304,11 +2369,6 @@ export default async function mount(root, context) {
             effort.trigger.disabled = true;
         }
         options.append(model.trigger, model.panel, effort.trigger, effort.panel);
-        if (state.codegenMaxOutputTokens !== null) {
-            const limit = state.codegenMaxOutputTokens;
-            const defaultLimit = settings?.mode === "DEEPSEEK" ? "262,144 token（默认）" : "模型默认";
-            options.append(make("span", "", `输出上限 · ${limit ? `${limit.toLocaleString()} token` : defaultLimit}`));
-        }
 
         function action(label, callback, selected) {
             const item = make("button", "module-codegen-ui-model-option", label);
@@ -2564,6 +2624,162 @@ export default async function mount(root, context) {
         });
     }
 
+    async function refreshPlanBook() {
+        const read = ++state.planRead;
+        try {
+            const book = await request("/api/codegen/plans", { signal: AbortSignal.timeout(8000) });
+            if (!root.isConnected || read !== state.planRead) return false;
+            state.planBook = book;
+            state.planReadError = "";
+            return true;
+        } catch (error) {
+            if (root.isConnected && read === state.planRead) state.planReadError = error.message;
+            return false;
+        }
+    }
+
+    function activePlanVersion() {
+        return currentCodegenPlan(state.planBook, state.moduleTarget, state.sourceSessionId);
+    }
+
+    function planHasRejectedSteps(version) {
+        return listOf(version?.reviews).some((review) => review.rejected);
+    }
+
+    function hasUnsavedPlanComments(version) {
+        return listOf(version?.plan).some((_, index) => state.planCommentDrafts.has(`${version.id}:${index}`));
+    }
+
+    function buildablePlan(version, task) {
+        if (!version) return null;
+        if (task?.planTaskId === version.id) return task;
+        return {
+            mode: "module",
+            taskId: version.id,
+            planTaskId: version.id,
+            prompt: version.prompt,
+            planning: true,
+            finishedAt: 1,
+            moduleTarget: state.moduleTarget,
+            sourceSessionId: state.sourceSessionId,
+            plan: version.plan
+        };
+    }
+
+    async function updatePlanReview(version, index, comment, rejected) {
+        if (state.busy || state.planOperation || activePlanVersion()?.id !== version.id) return;
+        state.planOperation = true;
+        ++state.planRead;
+        render();
+        try {
+            state.planBook = await request(`/api/codegen/plans/${encodeURIComponent(version.id)}/review`, {
+                method: "PUT", action: "review-codegen-plan", body: { index, comment, rejected },
+                signal: AbortSignal.timeout(8000)
+            });
+            state.planReadError = "";
+            const key = `${version.id}:${index}`;
+            if (state.planCommentDrafts.get(key) === comment) state.planCommentDrafts.delete(key);
+        } catch (error) {
+            notify(error.message, { error: true });
+            await refreshPlanBook();
+        } finally {
+            state.planOperation = false;
+            if (root.isConnected) render();
+        }
+    }
+
+    async function reviseModulePlan(version) {
+        if (state.busy || state.planOperation || activePlanVersion()?.id !== version.id) return;
+        if (hasUnsavedPlanComments(version)) {
+            notify("请先保存步骤批注。", { error: true });
+            render();
+            return;
+        }
+        const task = {
+            mode: "module",
+            taskId: globalThis.crypto.randomUUID(),
+            moduleTarget: state.moduleTarget,
+            sourceSessionId: state.sourceSessionId,
+            planning: true,
+            prompt: version.prompt || "",
+            submittedDraft: state.modulePrompt,
+            stage: "PREPARING",
+            startedAt: Date.now(),
+            submitting: true
+        };
+        state.busy = true;
+        state.generationView = "plan";
+        state.moduleSideView = "progress";
+        state.status = "";
+        latestGeneration = state.generation = task;
+        render();
+        const path = `/api/codegen/plans/${encodeURIComponent(version.id)}/revise`;
+        const options = {
+            method: "POST", action: "generate-codegen", taskId: task.taskId,
+            body: planRevisionBody(task.submittedDraft)
+        };
+        try {
+            try {
+                await request(path, { ...options, signal: AbortSignal.timeout(8000) });
+            } catch (error) {
+                if (!retryableGenerationError(error)) throw error;
+                await request(path, { ...options, signal: AbortSignal.timeout(8000) });
+            }
+        } catch (error) {
+            if (retryableGenerationError(error)) task.reconnecting = true;
+            else {
+                task.error = error.message;
+                finishGeneration(task, task.error);
+            }
+        } finally {
+            task.submitting = false;
+            if (!task.finishedAt) {
+                saveGenerationResume(task);
+                pollGeneration(task);
+            }
+            if (root.isConnected && state.generation === task) render();
+        }
+    }
+
+    async function clearModulePlan(version) {
+        if (state.busy || state.planOperation || state.readingAttachments
+                || (activePlanVersion()?.id ?? "") !== (version?.id ?? "")) return;
+        if (hasUnsavedPlanComments(version)) {
+            notify("请先保存步骤批注，再清空计划。", { error: true });
+            render();
+            return;
+        }
+        state.planOperation = true;
+        ++state.planRead;
+        render();
+        try {
+            const book = await request("/api/codegen/plans/clear", {
+                method: "POST", action: "clear-codegen-plan", signal: AbortSignal.timeout(8000),
+                body: planClearBody(version, state.modulePrompt, state.attachments)
+            });
+            state.planBook = book;
+            state.planReadError = "";
+            state.modulePrompt = "";
+            state.attachments = [];
+            state.planCommentEditors.clear();
+            state.planCommentDrafts.clear();
+            state.planClearOpen = false;
+            state.generationView = "plan";
+            state.moduleSideView = "progress";
+            if (moduleGenerationTask()) latestGeneration = state.generation = null;
+            notify("计划上下文已归档。");
+        } catch (error) {
+            notify(error.message, { error: true });
+            await refreshPlanBook();
+        } finally {
+            state.planOperation = false;
+            if (root.isConnected) {
+                render();
+                root.querySelector(".module-codegen-ui-module-entry")?.focus({ preventScroll: true });
+            }
+        }
+    }
+
     function moduleGenerationTask() {
         const task = state.generation;
         return task?.mode === "module" && task.moduleTarget === state.moduleTarget
@@ -2585,7 +2801,8 @@ export default async function mount(root, context) {
         const session = state.session;
         const current = moduleGenerationTask();
         const task = current && (!current.sessionId || !session || current.sessionId === session.sessionId) ? current : null;
-        report.dataset.progressRun = task?.planTaskId || task?.taskId || session?.sessionId || "";
+        const active = activePlanVersion();
+        report.dataset.progressRun = active?.id || task?.planTaskId || task?.taskId || session?.sessionId || "";
         report.dataset.progressTask = task?.taskId || "";
         const list = make("ol", "module-codegen-ui-report-cards");
         const appendStages = (events, planning, run) => {
@@ -2611,21 +2828,9 @@ export default async function mount(root, context) {
         const planRun = task?.planTaskId || task?.taskId;
         if (task?.planEvents) appendStages(task.planEvents, true, planRun);
         if (task?.planning) appendStages(task.events, true, planRun);
-        for (const [index, item] of listOf(task?.plan).entries()) {
-            const row = make("li", "module-codegen-ui-report-card is-plan");
-            row.dataset.progressEvent = `plan:${planRun}:${index}`;
-            const showStatus = state.showPlanStatus && Boolean(task.planTaskId);
-            row.dataset.reportRevision = JSON.stringify([item.title, item.detail, showStatus]);
-            const details = make("details", "module-codegen-ui-report-plan");
-            const title = make("summary", "");
-            const number = make("span", "module-codegen-ui-report-index", String(index + 1));
-            number.setAttribute("aria-label", `计划步骤 ${index + 1}`);
-            title.append(number, make("strong", "", item.title));
-            if (showStatus) title.append(reportStatusIcon("unconfirmed", "待独立验收"));
-            title.append(make("span", "module-codegen-ui-report-chevron"));
-            details.append(title, make("p", "", item.detail));
-            row.append(details);
-            list.append(row);
+        const draftPlan = !active && task?.planning && !task.finishedAt ? task.plan : [];
+        for (const [index, item] of listOf(active?.plan ?? draftPlan).entries()) {
+            list.append(buildPlanStepCard(item, index, active, planRun));
         }
         if (task && !task.planning) appendStages(task.events, false, task.taskId);
         const candidate = task ? task.session : session;
@@ -2642,6 +2847,138 @@ export default async function mount(root, context) {
         empty.hidden = !list.hidden;
         report.append(list, empty);
         return report;
+    }
+
+    function buildPlanStepCard(item, index, version, planRun) {
+        const key = `${version?.id || planRun}:${index}`;
+        const review = listOf(version?.reviews).find((entry) => entry.index === index);
+        const rejected = review?.rejected === true;
+        const comment = review?.comment || "";
+        const readOnly = state.busy || state.planOperation;
+        const row = make("li", `module-codegen-ui-report-card is-plan${rejected ? " is-rejected" : ""}`);
+        row.dataset.progressEvent = `plan:${key}`;
+        row.dataset.reportRevision = JSON.stringify([item.title, item.detail, comment, rejected, readOnly, state.showPlanStatus]);
+        const details = make("details", "module-codegen-ui-report-plan");
+        const title = make("summary", "");
+        const expand = make("span", "module-codegen-ui-report-chevron");
+        expand.setAttribute("aria-hidden", "true");
+        title.append(make("strong", "", item.title), expand);
+        details.append(title, make("p", "", item.detail));
+        row.append(details);
+
+        if (!version) {
+            const number = make("span", "module-codegen-ui-plan-number module-codegen-ui-report-index", String(index + 1));
+            number.setAttribute("aria-label", `计划步骤 ${index + 1}`);
+            row.append(number);
+            return row;
+        }
+
+        const number = make("button", "module-codegen-ui-plan-number module-codegen-ui-report-index", String(index + 1));
+        number.type = "button";
+        number.title = comment ? "编辑批注" : "添加批注";
+        number.setAttribute("aria-label", `步骤 ${index + 1} · ${number.title}`);
+        const editor = make("div", "module-codegen-ui-plan-comment");
+        editor.id = `module-codegen-comment-${key.replace(":", "-")}`;
+        editor.hidden = !state.planCommentEditors.has(key);
+        number.setAttribute("aria-controls", editor.id);
+        number.setAttribute("aria-expanded", String(!editor.hidden));
+        const input = make("textarea", "module-codegen-ui-textarea");
+        input.value = state.planCommentDrafts.get(key) ?? comment;
+        input.rows = 2;
+        input.maxLength = 1000;
+        input.placeholder = "这一步有哪些要调整？";
+        input.setAttribute("aria-label", `步骤 ${index + 1} 批注`);
+        input.disabled = readOnly;
+        input.addEventListener("input", () => {
+            if (input.value === comment) state.planCommentDrafts.delete(key);
+            else state.planCommentDrafts.set(key, input.value);
+        });
+        const save = make("button", "module-codegen-ui-button is-small", "保存批注");
+        save.type = "button";
+        save.disabled = readOnly;
+        save.addEventListener("click", () => {
+            const nextComment = input.value.trim();
+            if (nextComment === comment) {
+                input.value = comment;
+                state.planCommentDrafts.delete(key);
+                return;
+            }
+            state.planCommentDrafts.set(key, nextComment);
+            void updatePlanReview(version, index, nextComment, rejected);
+        });
+        editor.append(input, save);
+        number.addEventListener("click", () => {
+            editor.hidden = !editor.hidden;
+            number.setAttribute("aria-expanded", String(!editor.hidden));
+            if (editor.hidden) state.planCommentEditors.delete(key);
+            else {
+                state.planCommentEditors.add(key);
+                if (!input.disabled) input.focus();
+            }
+        });
+        const reject = make("button", "module-codegen-ui-plan-reject");
+        reject.type = "button";
+        reject.disabled = readOnly;
+        reject.title = rejected ? "撤销否定" : "否定步骤";
+        reject.setAttribute("aria-label", `${reject.title} ${index + 1}`);
+        reject.setAttribute("aria-pressed", String(rejected));
+        if (rejected || !state.showPlanStatus) reject.append(icon("close", 15));
+        else reject.append(reportStatusIcon("unconfirmed", "待独立验收"));
+        reject.addEventListener("click", () => updatePlanReview(version, index, comment, !rejected));
+        row.append(number, reject, editor);
+        return row;
+    }
+
+    function clearPlanDisabled(version) {
+        return state.busy || state.planOperation || state.readingAttachments
+            || (!version && !text(state.modulePrompt) && !state.attachments.length);
+    }
+
+    function buildClearPlanControl(version) {
+        const holder = make("div", "module-codegen-ui-clear-plan");
+        const opener = make("button", "module-codegen-ui-button is-small", "清空计划");
+        opener.type = "button";
+        opener.disabled = clearPlanDisabled(version);
+        opener.setAttribute("aria-expanded", String(state.planClearOpen));
+        opener.setAttribute("aria-controls", "module-codegen-clear-plan-confirm");
+        opener.addEventListener("click", () => {
+            state.planClearOpen = !state.planClearOpen;
+            render();
+            focusClearPlanControl();
+        });
+        holder.append(opener);
+        if (!state.planClearOpen) return holder;
+        const confirmation = make("div", "module-codegen-ui-clear-plan-confirm");
+        confirmation.id = "module-codegen-clear-plan-confirm";
+        confirmation.setAttribute("role", "group");
+        confirmation.setAttribute("aria-label", "确认清空计划");
+        confirmation.append(make("strong", "", "清空当前计划？"),
+            make("p", "", "当前计划、批注和输入草稿将归入历史。"));
+        const buttons = make("div", "module-codegen-ui-inline-actions");
+        const cancel = make("button", "module-codegen-ui-button is-small", "取消");
+        const confirm = make("button", "module-codegen-ui-button is-small is-danger", "确认清空");
+        for (const control of [cancel, confirm]) {
+            control.type = "button";
+            control.disabled = state.planOperation;
+        }
+        cancel.addEventListener("click", closeClearPlanControl);
+        confirm.addEventListener("click", () => clearModulePlan(version));
+        buttons.append(cancel, confirm);
+        confirmation.append(buttons);
+        holder.append(confirmation);
+        return holder;
+    }
+
+    function focusClearPlanControl() {
+        const selector = state.planClearOpen
+            ? ".module-codegen-ui-clear-plan-confirm button" : ".module-codegen-ui-clear-plan > button";
+        root.querySelector(selector)?.focus({ preventScroll: true });
+    }
+
+    function closeClearPlanControl() {
+        state.planClearOpen = false;
+        render();
+        focusClearPlanControl();
     }
 
     function buildModulePromptPanel() {
@@ -2664,11 +3001,14 @@ export default async function mount(root, context) {
 
         const body = make("div", "module-codegen-ui-module-prompt-body");
         const options = buildModuleModelOptions();
-        const task = moduleGenerationTask();
-        const building = state.generationView === "build";
-        const canBuild = canStartPlannedBuild(task);
+        const version = activePlanVersion();
+        const task = buildablePlan(version, moduleGenerationTask());
+        const needsReplan = planHasRejectedSteps(version);
+        const building = !needsReplan && state.generationView === "build";
+        const canBuild = !needsReplan && canStartPlannedBuild(task);
         const workflow = make("button", "module-codegen-ui-button is-small module-codegen-ui-module-workflow");
         workflow.type = "button";
+        workflow.disabled = state.busy || state.planOperation || needsReplan;
         workflow.setAttribute("aria-label", building ? "当前为构建，点击切换到计划" : "当前为计划，点击切换到构建");
         for (const [view, label] of [["plan", "计划"], ["build", "构建"]]) {
             const segment = make("span", view === state.generationView ? "is-active" : "", label);
@@ -2681,17 +3021,20 @@ export default async function mount(root, context) {
             root.querySelector(".module-codegen-ui-module-workflow")?.focus();
         });
         const workflowGroup = make("div", "module-codegen-ui-module-workflow-group");
-        if (configured && building && !task?.planTaskId && !state.busy) {
+        if (configured && building && !version && !state.busy) {
             const advice = make("span", "module-codegen-ui-module-workflow-advice", "建议先计划再构建");
             advice.id = "module-codegen-workflow-advice";
             workflowGroup.append(advice);
+        }
+        if (state.planBook && (version || !state.planBook.activePlanId)) {
+            workflowGroup.append(buildClearPlanControl(version));
         }
         workflowGroup.append(workflow);
         options.append(workflowGroup);
         const composer = make("div", "module-codegen-ui-module-input");
         const attachment = make("button", "module-codegen-ui-button is-small", "添加附件");
         attachment.type = "button";
-        attachment.disabled = !configured || state.busy || state.readingAttachments;
+        attachment.disabled = !configured || state.busy || state.planOperation || state.readingAttachments || Boolean(version);
         const picker = make("input", "");
         picker.type = "file";
         picker.accept = ".txt,.md,.json";
@@ -2705,11 +3048,16 @@ export default async function mount(root, context) {
         prompt.classList.add("module-codegen-ui-module-entry");
         if (configured) {
             prompt.setAttribute("aria-label", "需求描述");
+            prompt.maxLength = 8000;
             prompt.value = state.modulePrompt;
-            prompt.placeholder = "描述模块功能、接口、风险确认和界面要求";
+            prompt.disabled = state.planOperation;
+            prompt.placeholder = version ? "说明希望怎样调整计划" : "描述模块功能、接口、风险确认和界面要求";
             prompt.addEventListener("input", () => {
                 state.modulePrompt = prompt.value;
                 generateButton.lastElementChild.textContent = buttonLabel();
+                generateButton.disabled = submitDisabled();
+                const clearButton = workflowGroup.querySelector(".module-codegen-ui-clear-plan > button");
+                if (clearButton) clearButton.disabled = clearPlanDisabled(version);
             });
             prompt.addEventListener("keydown", (event) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229
@@ -2726,34 +3074,56 @@ export default async function mount(root, context) {
                 if (event.key === "Enter") void connectModuleModel(prompt);
             });
         }
-        const buttonLabel = () => configured
-            ? building || isStartBuildCommand(state.modulePrompt) ? "开始构建" : "生成计划"
-            : "接入";
+        const buttonLabel = () => {
+            if (!configured) return "接入";
+            if (needsReplan) return "重新计划";
+            if (building) return "开始构建";
+            return version ? "修改计划" : "生成计划";
+        };
+        const submitDisabled = () => state.busy || state.planOperation || state.readingAttachments
+            || (configured && (!state.planBook || state.planReadError || (building && version && !canBuild)));
         const generateButton = button(buttonLabel(), "spark", "module-codegen-ui-button is-primary");
-        generateButton.disabled = state.busy || state.readingAttachments;
-        if (workflowGroup.firstElementChild !== workflow) {
+        generateButton.disabled = submitDisabled();
+        if (workflowGroup.querySelector("#module-codegen-workflow-advice")) {
             generateButton.setAttribute("aria-describedby", "module-codegen-workflow-advice");
         }
         generateButton.addEventListener("click", () => {
             if (!configured) {
                 void connectModuleModel(prompt);
             } else if (isStartBuildCommand(state.modulePrompt)) {
-                if (!canBuild) {
-                    notify("请先生成可用的模块计划，再提交「开始构建」。", { error: true });
+                if (!canBuild || hasUnsavedPlanComments(version)) {
+                    notify(needsReplan ? "请先重新计划，再开始构建。" : "请先生成可用的计划并保存批注，再开始构建。", { error: true });
                     render();
                     return;
                 }
-                state.modulePrompt = task.prompt || "";
+                state.modulePrompt = "";
                 void startPlanBuild(task);
             } else if (building && canBuild) {
+                if (hasUnsavedPlanComments(version)) {
+                    notify("请先保存步骤批注。", { error: true });
+                    render();
+                    return;
+                }
                 void startPlanBuild(task);
-            } else {
+            } else if (version && !building) {
+                void reviseModulePlan(version);
+            } else if (!version) {
                 void generate("module", !building);
             }
         });
         composer.append(attachment, picker, prompt, generateButton);
         body.append(options);
         body.append(composer);
+        if (state.planReadError && !state.busy) {
+            const retry = make("button", "module-codegen-ui-button is-small", "重试读取计划");
+            retry.type = "button";
+            retry.addEventListener("click", async () => {
+                retry.disabled = true;
+                await refreshPlanBook();
+                if (root.isConnected) render();
+            });
+            body.append(make("p", "module-codegen-ui-empty-small", state.planReadError), retry);
+        }
         if (state.attachments.length) {
             const files = make("div", "module-codegen-ui-module-toolbar");
             state.attachments.forEach((file, index) => {
@@ -2917,13 +3287,15 @@ export default async function mount(root, context) {
             const row = reused || fresh;
             if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
             if (reused && reused.dataset.reportRevision !== fresh.dataset.reportRevision) {
+                reused.classList.toggle("is-rejected", fresh.classList.contains("is-rejected"));
                 reused.dataset.reportRevision = fresh.dataset.reportRevision;
                 const oldDetails = reused.querySelector("details");
                 const newDetails = fresh.querySelector("details");
                 if (oldDetails && newDetails) newDetails.open = oldDetails.open;
-                const focused = reused.contains(document.activeElement);
+                const selector = "summary, button, textarea";
+                const focused = [...reused.querySelectorAll(selector)].indexOf(document.activeElement);
                 reused.replaceChildren(...fresh.children);
-                if (focused) newDetails?.querySelector("summary")?.focus({ preventScroll: true });
+                if (focused >= 0) reused.querySelectorAll(selector)[focused]?.focus({ preventScroll: true });
             }
             if (!reused && live && reportFlights.length < 4) {
                 row.classList.add("is-in-flight");
@@ -4351,7 +4723,39 @@ export default async function mount(root, context) {
         const actions = make("footer", "module-codegen-ui-api-dialog-actions");
         actions.append(clear, save);
         provider.append(field("Base URL", baseUrl), field("模型", model), field("API Key", apiKey), actions);
-        body.append(title, statusLabel, field("API 来源", source), globalSettings, provider, error, done);
+        const outputLimit = make("input", "module-codegen-ui-input");
+        outputLimit.type = "number";
+        outputLimit.min = "1";
+        outputLimit.max = "2147483647";
+        outputLimit.step = "1";
+        outputLimit.placeholder = "使用默认上限";
+        outputLimit.value = state.codegenMaxOutputTokens ? String(state.codegenMaxOutputTokens) : "";
+        const saveOutputLimit = make("button", "module-codegen-ui-button", "保存输出上限");
+        saveOutputLimit.type = "button";
+        saveOutputLimit.disabled = state.codegenMaxOutputTokens === null;
+        saveOutputLimit.addEventListener("click", async () => {
+            if (!outputLimit.reportValidity()) return;
+            saveOutputLimit.disabled = true;
+            error.textContent = "";
+            try {
+                const updated = await request(modelSettingsPath("global"), {
+                    method: "PUT",
+                    body: { codegenMaxOutputTokens: outputLimit.value ? outputLimit.valueAsNumber : 0 }
+                });
+                applyModelSettings("global", updated);
+                globalThis.dispatchEvent(new Event("orderly-ai-settings-changed"));
+                notify("生成器输出上限已保存。");
+            } catch (failure) {
+                error.textContent = failure.message;
+            } finally {
+                saveOutputLimit.disabled = false;
+            }
+        });
+        const limitLabel = field("生成器单次输出上限（token）", outputLimit);
+        const limitHelp = make("p", "module-codegen-ui-empty-small",
+            "留空时 DeepSeek 每次最多输出 262,144 token，自定义模式使用模型服务的默认值。仅应用于模块与动效生成。");
+        body.append(title, statusLabel, limitLabel, limitHelp, saveOutputLimit,
+            field("API 来源", source), globalSettings, provider, error, done);
         dialog.append(body);
         dialog.addEventListener("close", () => {
             apiKey.value = "";
@@ -4422,6 +4826,13 @@ export default async function mount(root, context) {
         showSource(state.modelSettings);
         root.append(dialog);
         dialog.showModal();
+        if (state.codegenMaxOutputTokens === null) {
+            void refreshModelState("global").then((settings) => {
+                if (!dialog.isConnected || !settings) return;
+                outputLimit.value = settings.codegenMaxOutputTokens ? String(settings.codegenMaxOutputTokens) : "";
+                saveOutputLimit.disabled = false;
+            });
+        }
     }
 
     function buildHeaderActions() {
@@ -4529,6 +4940,10 @@ export default async function mount(root, context) {
     });
     root.addEventListener("keydown", (event) => {
         if (event.key !== "Escape") return;
+        if (state.planClearOpen && !state.planOperation) {
+            closeClearPlanControl();
+            return;
+        }
         if (state.moduleTargetExpanded || state.motionTargetExpanded) {
             state.moduleTargetExpanded = false;
             state.motionTargetExpanded = false;
@@ -4565,6 +4980,7 @@ export default async function mount(root, context) {
     mirrorLifecycle.observe(document, { childList: true, subtree: true });
     if (state.generation?.session) applySession(state.generation.session);
     render();
+    void refreshPlanBook().then(() => { if (root.isConnected) render(); });
     refreshModelState();
     if (state.mode === "module" && state.modelSource === "module") refreshGlobalAi();
     if (state.generation && !state.generation.finishedAt) {

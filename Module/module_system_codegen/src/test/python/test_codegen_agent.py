@@ -20,6 +20,44 @@ def load_agent():
     return module
 
 
+
+def test_revision_sends_only_current_plan_and_review_fields(monkeypatch):
+    agent = load_agent()
+    captured = {}
+
+    def complete(**request):
+        captured.update(request)
+        return '{"plan":[{"title":"Updated","detail":"Keep the approved behavior"}]}'
+
+    monkeypatch.setattr(agent, "_complete", complete)
+    planned = {"title": "Current", "detail": "Step before revision"}
+    review = {"index": 0, "comment": "Check dependencies", "rejected": True}
+    payload = {
+        "mode": "module",
+        "prompt": "Original request",
+        "planSchema": {"type": "array"},
+        "planRevision": {
+            "instruction": "Replace the step",
+            "plan": [{**planned, "history": "private plan archive"}],
+            "reviews": [{**review, "history": "private review archive"}],
+            "history": "private revision archive",
+        },
+        "planHistory": ["private draft archive"],
+    }
+    assert agent.build_proposal(payload)["plan"][0]["title"] == "Updated"
+    request = json.loads(captured["user_content"])
+    assert request["currentPlan"] == [planned]
+    assert request["planReviews"] == [review]
+    assert request["revisionInstruction"] == "Replace the step"
+    assert "不得原样恢复" in captured["system_prompt"]
+    assert "private" not in captured["user_content"]
+
+    payload.pop("planRevision")
+    agent.build_proposal(payload)
+    assert "currentPlan" not in json.loads(captured["user_content"])
+    assert "private" not in captured["user_content"]
+
+
 def test_normalizes_steps_and_rejects_duplicate_paths():
     agent = load_agent()
     proposal = agent._normalize_proposal(

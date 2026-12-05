@@ -199,6 +199,90 @@ class CodegenServiceTest {
         }
     }
 
+
+    @Test
+    void rejectsBuildUntilReplannedAndKeepsClearedContextOutOfNewRequests() throws Exception {
+        var context = contextWithTheme();
+        var runner = mock(CodegenProposalRunner.class);
+        var mapper = context.mapper();
+        var original = new CodegenService.PlanItem("Archived title", "Archived detail");
+        var replacement = new CodegenService.PlanItem("Replacement", "Keep only the approved behavior");
+        var payloads = new java.util.concurrent.CopyOnWriteArrayList<Map<String, Object>>();
+        when(runner.propose(any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+            Map<String, Object> payload = invocation.getArgument(0);
+            payloads.add(payload);
+            if (payload.containsKey("planRevision") && payloads.size() == 2) {
+                throw new ApiException(HttpStatus.BAD_GATEWAY, "CODEGEN_AGENT_FAILED", "Model unavailable");
+            }
+            return mapper.valueToTree(Map.of("plan", List.of(payloads.size() == 1 ? original : replacement)));
+        });
+        var service = service(context, runner, mock(CodegenPreviewService.class));
+        var request = moduleRequest("", null, "Archived original prompt");
+        UUID initial = UUID.randomUUID();
+        UUID failedRevision = UUID.randomUUID();
+        UUID successRevision = UUID.randomUUID();
+        var revise = mapper.readTree("{\"instruction\":\"replace the rejected step\"}");
+        try {
+            service.startPlan(initial, request);
+            assertThat(awaitGeneration(service, initial).status()).isEqualTo(CodegenService.GenerationStatus.PLANNED);
+            String initialId = initial.toString();
+            assertThat(service.planHistory().activePlanId()).isEqualTo(initialId);
+            assertThatThrownBy(() -> service.reviewPlan(initialId,
+                    mapper.readTree("{\"index\":0.5,\"comment\":\"bad\",\"rejected\":true}")))
+                    .isInstanceOf(ApiException.class);
+            var review = mapper.readTree("{\"index\":0,\"comment\":\"Archived review\",\"rejected\":true}");
+            service.reviewPlan(initialId, review);
+            assertThatThrownBy(() -> service.buildPlan(UUID.randomUUID(), initialId))
+                    .isInstanceOfSatisfying(ApiException.class, error -> assertThat(error.code()).isEqualTo("CODEGEN_PLAN_REJECTED"));
+            assertThatThrownBy(() -> service.startGeneration(UUID.randomUUID(), request))
+                    .isInstanceOfSatisfying(ApiException.class, error -> assertThat(error.code()).isEqualTo("CODEGEN_PLAN_REJECTED"));
+            assertThatThrownBy(() -> service.generate(request))
+                    .isInstanceOfSatisfying(ApiException.class, error -> assertThat(error.code()).isEqualTo("CODEGEN_PLAN_REJECTED"));
+            assertThat(payloads).hasSize(1);
+
+            service.revisePlan(failedRevision, initialId, revise);
+            assertThat(awaitGeneration(service, failedRevision).status()).isEqualTo(CodegenService.GenerationStatus.FAILED);
+            assertThat(service.planHistory().activePlanId()).isEqualTo(initialId);
+            assertThat(service.planHistory().versions().getFirst().reviews()).containsExactly(
+                    new CodegenService.PlanReview(0, "Archived review", true));
+
+            service.revisePlan(successRevision, initialId, revise);
+            var revised = awaitGeneration(service, successRevision);
+            assertThat(revised.status()).isEqualTo(CodegenService.GenerationStatus.PLANNED);
+            assertThat(service.revisePlan(successRevision, initialId, revise)).isEqualTo(revised);
+            assertThat(service.planHistory().versions()).hasSize(2);
+            assertThat(service.planHistory().versions().getFirst().parentId()).isEqualTo(initialId);
+            assertThatThrownBy(() -> service.buildPlan(UUID.randomUUID(), initialId)).isInstanceOf(ApiException.class);
+            String revisionId = successRevision.toString();
+            var cleared = service.clearPlan(mapper.valueToTree(Map.of("planTaskId", revisionId, "draft", "Archived draft",
+                    "attachments", List.of(new CodegenService.Attachment("notes.txt", "Archived attachment")))));
+            assertThat(cleared.activePlanId()).isEmpty();
+            assertThat(cleared.versions().getFirst().draft()).isEqualTo("Archived draft");
+            assertThatThrownBy(() -> service.buildPlan(UUID.randomUUID(), revisionId)).isInstanceOf(ApiException.class);
+            assertThatThrownBy(() -> service.revisePlan(UUID.randomUUID(), revisionId, revise)).isInstanceOf(ApiException.class);
+
+            UUID fresh = UUID.randomUUID();
+            service.startPlan(fresh, moduleRequest("", null, "Fresh request"));
+            assertThat(awaitGeneration(service, fresh).status()).isEqualTo(CodegenService.GenerationStatus.PLANNED);
+            assertThat(mapper.writeValueAsString(payloads.getLast()))
+                    .contains("Fresh request").doesNotContain("Archived", "planRevision", "approvedPlan");
+            assertThat(mapper.writeValueAsString(payloads.get(2).get("planRevision")))
+                    .contains("Archived review", "Archived title", "replace the rejected step");
+            var reopened = service(context, runner, mock(CodegenPreviewService.class));
+            try {
+                assertThat(reopened.planHistory().activePlanId()).isEmpty();
+                assertThat(reopened.planHistory().versions()).hasSize(3);
+                assertThat(reopened.planHistory().versions().get(1).attachments())
+                        .containsExactly(new CodegenService.Attachment("notes.txt", "Archived attachment"));
+                assertThatThrownBy(() -> reopened.startPlan(initial, request)).isInstanceOf(ApiException.class);
+            } finally {
+                reopened.shutdown();
+            }
+        } finally {
+            service.shutdown();
+        }
+    }
+
     @Test
     void exposesOnlyValidatedPreviewStagesBeforeCreatingACandidate() throws Exception {
         var context = contextWithTheme();

@@ -483,6 +483,7 @@ try {
         "contracts\ai-query-continuation-request.schema.json",
         "contracts\codegen-generate-request.schema.json",
         "contracts\codegen-generation-task.schema.json",
+        "contracts\codegen-plan-history.schema.json",
         "contracts\codegen-proposal-result.schema.json",
         "contracts\module-ai-risk-level.schema.json",
         "contracts\build-settings.schema.json",

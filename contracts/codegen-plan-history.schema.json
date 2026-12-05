@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orderly.local/contracts/codegen-plan-history.schema.json",
+  "title": "Orderly Module Generator Plan History",
+  "description": "Local plan versions and the active plan ID. Historical drafts and attachments are for local viewing only.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "activePlanId",
+    "versions"
+  ],
+  "properties": {
+    "activePlanId": {
+      "type": "string",
+      "maxLength": 36
+    },
+    "versions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/version"
+      }
+    }
+  },
+  "$defs": {
+    "planItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "detail"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        }
+      }
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "comment",
+        "rejected"
+      ],
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 11
+        },
+        "comment": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "rejected": {
+          "type": "boolean"
+        }
+      }
+    },
+    "revise": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "instruction"
+      ],
+      "properties": {
+        "instruction": {
+          "type": "string",
+          "maxLength": 8000
+        }
+      }
+    },
+    "attachment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "content"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8000
+        }
+      }
+    },
+    "clear": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "planTaskId",
+        "draft",
+        "attachments"
+      ],
+      "properties": {
+        "planTaskId": {
+          "type": "string",
+          "maxLength": 36
+        },
+        "draft": {
+          "type": "string",
+          "maxLength": 8000
+        },
+        "attachments": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/attachment"
+          }
+        }
+      }
+    },
+    "version": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "parentId",
+        "createdAt",
+        "targetModuleId",
+        "sourceSessionId",
+        "prompt",
+        "plan",
+        "reviews",
+        "draft",
+        "attachments"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "parentId": {
+          "type": "string",
+          "maxLength": 36
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "targetModuleId": {
+          "type": "string"
+        },
+        "sourceSessionId": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string",
+          "maxLength": 8000
+        },
+        "plan": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "$ref": "#/$defs/planItem"
+          }
+        },
+        "reviews": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "$ref": "#/$defs/review"
+          }
+        },
+        "draft": {
+          "type": "string",
+          "maxLength": 8000
+        },
+        "attachments": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/attachment"
+          }
+        }
+      }
+    }
+  }
+}

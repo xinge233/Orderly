@@ -80,10 +80,12 @@ public class CodegenService {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(CodegenService.class);
     private static final int SCHEMA_VERSION = 1;
+    private static final int PLAN_HISTORY_SCHEMA_VERSION = 1;
     private static final int MAX_GENERATION_TASKS = 32;
     private static final int MAX_REFERENCE_BYTES = 64 * 1024;
     private static final String PREVIEW_FRAME_SCHEMA = "contracts/codegen-generation-task.schema.json";
     private static final String PROPOSAL_SCHEMA = "contracts/codegen-proposal-result.schema.json";
+    private static final String PLAN_HISTORY_SCHEMA = "contracts/codegen-plan-history.schema.json";
     private static final String MODULE_SCHEMA = "contracts/module.schema.json";
     private static final String MODULE_UI_SCHEMA = "contracts/module-ui.schema.json";
     private static final String FRAMEWORK_TOKENS = "static/styles/tokens.css";
@@ -143,6 +145,10 @@ public class CodegenService {
     private final Path versionsDirectory;
     private final Path trashDirectory;
     private final Path ledgerFile;
+    private final Path planHistoryFile;
+    // Access is serialized with generationTasks so review and build admission share one authority.
+    private String activePlanId = "";
+    private boolean synchronousModuleGeneration;
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private final Map<String, Object> sessionLocks = new ConcurrentHashMap<>();
     private final Map<String, Set<UUID>> inlinePreviewOwners = new ConcurrentHashMap<>();
@@ -185,6 +191,7 @@ public class CodegenService {
         this.versionsDirectory = root.resolve("versions");
         this.trashDirectory = runtime.dataRoot().resolve("trash").resolve("codegen").normalize();
         this.ledgerFile = root.resolve("module-versions.json");
+        this.planHistoryFile = root.resolve("plan-history.json");
         initializeDirectories();
         resetStalePreviews();
         reconcileVersions();
@@ -221,26 +228,44 @@ public class CodegenService {
     /** Start one generation request and automatically build runnable candidates. */
     public SessionView generate(GenerateRequest request) {
         validateRequest(request);
-        return generate(request, stage -> {}, usage -> {}, frame -> {}, UUID.randomUUID().toString(), null, List.of());
+        boolean module = "module".equals(trim(request.mode()));
+        if (module) {
+            synchronized (generationTasks) {
+                requirePlanIdle();
+                requireNoRejectedPlan(request);
+                synchronousModuleGeneration = true;
+            }
+        }
+        try {
+            return generate(request, stage -> {}, usage -> {}, frame -> {}, UUID.randomUUID().toString(), null, List.of(), null);
+        } finally {
+            if (module) {
+                synchronized (generationTasks) {
+                    synchronousModuleGeneration = false;
+                }
+            }
+        }
     }
 
     public GenerationTaskView startGeneration(UUID id, GenerateRequest request) {
-        return startGeneration(id, request, false, List.of(), "");
+        return startGeneration(id, request, false, List.of(), "", null);
     }
 
     public GenerationTaskView startPlan(UUID id, GenerateRequest request) {
         if (!"module".equals(trim(request.mode()))) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "CODEGEN_PLAN_MODE", "仅模块生成支持计划");
         }
-        return startGeneration(id, request, true, List.of(), "");
+        return startGeneration(id, request, true, List.of(), "", null);
     }
 
     public GenerationTaskView buildPlan(UUID id, String planTaskId) {
         synchronized (generationTasks) {
-            GenerationTask plan = generationTasks.get(planTaskId);
-            if (plan == null || plan.view().status() != GenerationStatus.PLANNED) {
-                throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_PLAN_UNAVAILABLE", "计划不可用，请重新生成");
+            GenerationTask existing = generationTasks.get(id.toString());
+            if (existing != null && !existing.view().planning() && planTaskId.equals(existing.planTaskId())) {
+                return existing.view();
             }
+            GenerationTask plan = requireActivePlan(planTaskId);
+            requireNoRejectedPlan(plan.request());
             for (GenerationTask task : generationTasks.values()) {
                 if (!planTaskId.equals(task.planTaskId()) || id.toString().equals(task.view().taskId())) continue;
                 var view = task.view();
@@ -249,32 +274,178 @@ public class CodegenService {
                     throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_PLAN_ALREADY_BUILDING", "该计划已有构建任务");
                 }
             }
-            return startGeneration(id, plan.request(), false, plan.view().plan(), planTaskId);
+            return startGeneration(id, plan.request(), false, plan.view().plan(), planTaskId, null);
         }
     }
 
-    private GenerationTaskView startGeneration(UUID id, GenerateRequest request, boolean planning, List<PlanItem> plan, String planTaskId) {
+    public PlanHistory planHistory() {
+        synchronized (generationTasks) {
+            return new PlanHistory(activePlanId, readPlanVersions());
+        }
+    }
+
+    public PlanHistory reviewPlan(String planId, JsonNode body) {
+        validatePlanRequest(body, "review", "计划批注格式无效");
+        int index = body.path("index").intValue();
+        String comment = checkedPlanText(body.path("comment").textValue(), 1000);
+        boolean rejected = body.path("rejected").booleanValue();
+        synchronized (generationTasks) {
+            requirePlanIdle();
+            GenerationTask plan = requireActivePlan(planId);
+            if (index < 0 || index >= plan.view().plan().size()) throw invalidRequest("计划步骤不存在");
+            List<PlanVersion> versions = readPlanVersions();
+            PlanVersion current = findPlanVersion(versions, planId);
+            List<PlanReview> reviews = new ArrayList<>(current.reviews());
+            reviews.removeIf(review -> review.index() == index);
+            if (!comment.isBlank() || rejected) reviews.add(new PlanReview(index, comment, rejected));
+            reviews.sort(Comparator.comparingInt(PlanReview::index));
+            PlanVersion updated = new PlanVersion(current.id(), current.parentId(), current.createdAt(),
+                    current.targetModuleId(), current.sourceSessionId(), current.prompt(), current.plan(),
+                    List.copyOf(reviews), current.draft(), current.attachments());
+            return new PlanHistory(activePlanId, replacePlanVersion(versions, updated));
+        }
+    }
+
+    public GenerationTaskView revisePlan(UUID id, String planId, JsonNode body) {
+        validatePlanRequest(body, "revise", "计划修改说明格式无效");
+        String instruction = checkedPlanText(body.path("instruction").textValue(), 8000);
+        synchronized (generationTasks) {
+            String hash = revisionRequestHash(planId, instruction);
+            GenerationTask existing = generationTasks.get(id.toString());
+            if (existing != null) {
+                if (!hash.equals(existing.requestHash())) throw taskIdConflict();
+                return existing.view();
+            }
+            requirePlanIdle();
+            GenerationTask plan = requireActivePlan(planId);
+            PlanVersion current = findPlanVersion(readPlanVersions(), planId);
+            if (instruction.isBlank() && current.reviews().isEmpty()) throw invalidRequest("请填写修改说明或逐条批注");
+            PlanRevision revision = new PlanRevision(instruction, plan.view().plan(), current.reviews());
+            return startGeneration(id, plan.request(), true, List.of(), planId, revision);
+        }
+    }
+
+    public PlanHistory clearPlan(JsonNode body) {
+        validatePlanRequest(body, "clear", "清空计划请求格式无效");
+        String planId = body.path("planTaskId").textValue();
+        String draft = checkedPlanText(body.path("draft").textValue(), 8000);
+        List<Attachment> attachments = new ArrayList<>();
+        for (JsonNode attachment : body.path("attachments")) {
+            attachments.add(new Attachment(attachment.path("name").textValue(), attachment.path("content").textValue()));
+        }
+        validateAttachments(attachments);
+        synchronized (generationTasks) {
+            requirePlanIdle();
+            if (!planId.equals(activePlanId)) throw planUnavailable();
+            List<PlanVersion> versions = readPlanVersions();
+            if (!planId.isEmpty()) {
+                PlanVersion current = findPlanVersion(versions, planId);
+                versions = replacePlanVersion(versions, new PlanVersion(current.id(), current.parentId(),
+                        current.createdAt(), current.targetModuleId(), current.sourceSessionId(), current.prompt(),
+                        current.plan(), current.reviews(), draft, List.copyOf(attachments)));
+            } else if (!draft.isBlank() || !attachments.isEmpty()) {
+                versions = addPlanVersion(versions, new PlanVersion(UUID.randomUUID().toString(), "",
+                        Instant.now().toString(), "", "", "", List.of(), List.of(), draft, List.copyOf(attachments)));
+            }
+            activePlanId = "";
+            return new PlanHistory(activePlanId, versions);
+        }
+    }
+
+    private void requirePlanIdle() {
+        if (synchronousModuleGeneration
+                || generationTasks.values().stream().anyMatch(task -> task.view().status() == GenerationStatus.RUNNING)) {
+            throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_GENERATION_BUSY", "生成正在执行，请结束后再操作计划");
+        }
+        for (GenerationTask task : generationTasks.values()) {
+            if (!activePlanId.isEmpty() && activePlanId.equals(task.planTaskId())
+                    && task.view().status() == GenerationStatus.GENERATED
+                    && Set.of("PENDING", "QUEUED", "BUILDING").contains(requireSession(task.view().sessionId()).build().status())) {
+                throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_GENERATION_BUSY", "构建正在执行，请结束后再操作计划");
+            }
+        }
+    }
+
+    private GenerationTask requireActivePlan(String planId) {
+        GenerationTask plan = generationTasks.get(planId);
+        if (!activePlanId.equals(planId) || plan == null || plan.view().status() != GenerationStatus.PLANNED) {
+            throw planUnavailable();
+        }
+        return plan;
+    }
+
+    private ApiException planUnavailable() {
+        return new ApiException(HttpStatus.CONFLICT, "CODEGEN_PLAN_UNAVAILABLE", "该计划已不再活动，请使用当前计划");
+    }
+
+    private boolean matchesPlanTarget(GenerateRequest request, GenerateRequest plan) {
+        return "module".equals(trim(request.mode()))
+                && trim(request.targetModuleId()).equals(trim(plan.targetModuleId()))
+                && trim(request.sourceSessionId()).equals(trim(plan.sourceSessionId()));
+    }
+
+    private void requireNoRejectedPlan(GenerateRequest request) {
+        if (!"module".equals(trim(request.mode())) || activePlanId.isEmpty()) return;
+        GenerationTask current = requireActivePlan(activePlanId);
+        if (matchesPlanTarget(request, current.request())
+                && findPlanVersion(readPlanVersions(), activePlanId).reviews().stream().anyMatch(PlanReview::rejected)) {
+            throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_PLAN_REJECTED", "计划有否定项，请重新计划后再构建");
+        }
+    }
+
+    private void validatePlanRequest(JsonNode body, String definition, String error) {
+        JsonNode contract = readSchema(PLAN_HISTORY_SCHEMA);
+        if (body == null || !matchesProposalSchema(body, contract.path("$defs").path(definition), contract)) {
+            throw invalidRequest(error);
+        }
+    }
+
+    private String checkedPlanText(String value, int maximum) {
+        if (value.indexOf(0) >= 0 || value.length() > maximum) throw invalidRequest("计划文字超过限制或包含无效字符");
+        return value;
+    }
+
+    private ApiException taskIdConflict() {
+        return new ApiException(HttpStatus.CONFLICT, "CODEGEN_TASK_ID_CONFLICT", "生成任务标识已用于其他请求");
+    }
+
+    private String revisionRequestHash(String planId, String instruction) {
+        return "revision:" + generationRequestHash(List.of(planId, instruction));
+    }
+
+    private GenerationTaskView startGeneration(UUID id, GenerateRequest request, boolean planning,
+                                               List<PlanItem> plan, String planTaskId, PlanRevision revision) {
         validateRequest(request);
         String taskId = id.toString();
-        String requestHash = generationRequestHash(request) + ":" + planning + ":" + planTaskId;
+        String requestHash = revision == null ? generationRequestHash(request) + ":" + planning + ":" + planTaskId
+                : revisionRequestHash(planTaskId, revision.instruction());
         synchronized (generationTasks) {
             GenerationTask existing = generationTasks.get(taskId);
             if (existing != null) {
                 if (!existing.requestHash().equals(requestHash)) {
-                    throw new ApiException(HttpStatus.CONFLICT,
-                            "CODEGEN_TASK_ID_CONFLICT", "生成任务标识已用于其他请求");
+                    throw taskIdConflict();
                 }
                 return existing.view();
             }
-            if (generationTasks.values().stream().anyMatch(task -> task.view().status() == GenerationStatus.RUNNING)) {
+            if (synchronousModuleGeneration
+                    || generationTasks.values().stream().anyMatch(task -> task.view().status() == GenerationStatus.RUNNING)) {
                 throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_GENERATION_BUSY", "已有候选正在生成");
+            }
+            if (planning && readPlanVersions().stream().anyMatch(version -> version.id().equals(taskId))) {
+                throw taskIdConflict();
+            }
+            if (!planning) {
+                requireNoRejectedPlan(request);
+            } else if (revision == null && !activePlanId.isEmpty()
+                    && matchesPlanTarget(request, requireActivePlan(activePlanId).request())) {
+                throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_PLAN_ALREADY_ACTIVE", "请修改或清空当前计划");
             }
             String started = Instant.now().toString();
             var first = new ProgressEvent(1, GenerationStage.PREPARING, GenerationStatus.RUNNING, started);
             var task = new GenerationTaskView(taskId, request.mode().trim(), GenerationStatus.RUNNING,
                     GenerationStage.PREPARING, started, "", "", List.of(first), null, List.of(), planning, plan);
             String diagnosticId = UUID.randomUUID().toString();
-            var worker = new FutureTask<Void>(() -> runGeneration(taskId, request, diagnosticId, planning, plan), null);
+            var worker = new FutureTask<Void>(() -> runGeneration(taskId, request, diagnosticId, planning, plan, revision), null);
             generationTasks.put(taskId, new GenerationTask(requestHash, task, worker, diagnosticId, planning ? request : null, planTaskId));
             try {
                 workers.execute(worker);
@@ -284,13 +455,14 @@ public class CodegenService {
                         "CODEGEN_GENERATION_UNAVAILABLE", "生成器当前无法接收新任务");
             }
             if (generationTasks.size() > MAX_GENERATION_TASKS) {
-                generationTasks.remove(generationTasks.keySet().iterator().next());
+                generationTasks.keySet().stream().filter(key -> !key.equals(activePlanId)).findFirst()
+                        .ifPresent(generationTasks::remove);
             }
             return task;
         }
     }
 
-    private String generationRequestHash(GenerateRequest request) {
+    private String generationRequestHash(Object request) {
         try {
             byte[] bytes = objectMapper.writeValueAsBytes(request);
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
@@ -329,11 +501,11 @@ public class CodegenService {
     }
 
     private void runGeneration(String taskId, GenerateRequest request, String diagnosticId,
-                               boolean planning, List<PlanItem> plan) {
+                               boolean planning, List<PlanItem> plan, PlanRevision revision) {
         try {
             SessionView session = generate(request, stage -> advanceGeneration(taskId, stage),
                     usage -> recordModelUsage(taskId, usage),
-                    frame -> recordPreviewFrame(taskId, frame), diagnosticId, planning ? taskId : null, plan);
+                    frame -> recordPreviewFrame(taskId, frame), diagnosticId, planning ? taskId : null, plan, revision);
             updateGenerationTask(taskId, GenerationStatus.GENERATED, null, session.sessionId(), "");
             LOGGER.info("codegen_task diagnosticId={} outcome=candidate_created sessionId={}",
                     diagnosticId, session.sessionId());
@@ -342,6 +514,15 @@ public class CodegenService {
                 GenerationTask task = generationTasks.get(taskId);
                 if (task == null || task.view().status() != GenerationStatus.RUNNING) return;
                 GenerationTaskView old = task.view();
+                try {
+                    addPlanVersion(readPlanVersions(), new PlanVersion(taskId, task.planTaskId(), Instant.now().toString(),
+                            trim(request.targetModuleId()), trim(request.sourceSessionId()), request.prompt(),
+                            result.items, List.of(), "", List.of()));
+                } catch (RuntimeException failure) {
+                    failGeneration(taskId, diagnosticId, request, failure);
+                    return;
+                }
+                activePlanId = taskId;
                 var view = new GenerationTaskView(old.taskId(), old.mode(), old.status(), old.stage(),
                         old.startedAt(), "", "", old.events(), old.modelUsage(), List.of(), true, result.items);
                 generationTasks.put(taskId, new GenerationTask(task.requestHash(), view, task.worker(),
@@ -505,6 +686,47 @@ public class CodegenService {
                                   FutureTask<Void> worker, String diagnosticId, GenerateRequest request, String planTaskId) {}
 
     public record PlanItem(String title, String detail) {}
+    public record PlanReview(int index, String comment, boolean rejected) {}
+    public record PlanVersion(String id, String parentId, String createdAt, String targetModuleId,
+                              String sourceSessionId, String prompt, List<PlanItem> plan,
+                              List<PlanReview> reviews, String draft, List<Attachment> attachments) {}
+    public record PlanHistory(String activePlanId, List<PlanVersion> versions) {}
+    private record PlanRevision(String instruction, List<PlanItem> plan, List<PlanReview> reviews) {}
+    private record StoredPlanHistory(int schemaVersion, List<PlanVersion> versions) {}
+
+    private List<PlanVersion> readPlanVersions() {
+        if (!Files.exists(planHistoryFile, LinkOption.NOFOLLOW_LINKS)) return List.of();
+        try {
+            if (!Files.isRegularFile(planHistoryFile, LinkOption.NOFOLLOW_LINKS)) throw new IOException();
+            StoredPlanHistory history = objectMapper.readValue(planHistoryFile.toFile(), StoredPlanHistory.class);
+            if (history == null || history.schemaVersion() != PLAN_HISTORY_SCHEMA_VERSION || history.versions() == null) throw new IOException();
+            return List.copyOf(history.versions());
+        } catch (IOException exception) {
+            throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "CODEGEN_PLAN_HISTORY_FAILED", "无法读取计划历史");
+        }
+    }
+
+    private List<PlanVersion> addPlanVersion(List<PlanVersion> versions, PlanVersion version) {
+        List<PlanVersion> result = new ArrayList<>(versions.size() + 1);
+        result.add(version);
+        result.addAll(versions);
+        return savePlanVersions(result);
+    }
+
+    private List<PlanVersion> replacePlanVersion(List<PlanVersion> versions, PlanVersion version) {
+        return savePlanVersions(versions.stream().map(current -> current.id().equals(version.id())
+                ? version : current).toList());
+    }
+
+    private List<PlanVersion> savePlanVersions(List<PlanVersion> versions) {
+        writeJsonAtomically(planHistoryFile, new StoredPlanHistory(PLAN_HISTORY_SCHEMA_VERSION, versions));
+        return List.copyOf(versions);
+    }
+
+    private PlanVersion findPlanVersion(List<PlanVersion> versions, String planId) {
+        return versions.stream().filter(version -> version.id().equals(planId)).findFirst()
+                .orElseThrow(this::planUnavailable);
+    }
 
     private static final class PlanReady extends RuntimeException {
         private final List<PlanItem> items;
@@ -516,7 +738,8 @@ public class CodegenService {
 
     private SessionView generate(GenerateRequest request, Consumer<GenerationStage> progress,
                                  Consumer<CodegenProposalRunner.ModelUsage> usage,
-                                 Consumer<JsonNode> preview, String diagnosticId, String planningTask, List<PlanItem> plan) {
+                                 Consumer<JsonNode> preview, String diagnosticId, String planningTask,
+                                 List<PlanItem> plan, PlanRevision revision) {
         String mode = request.mode().trim();
         String target = trim(request.targetModuleId());
         String themeId = trim(request.themeId());
@@ -549,7 +772,7 @@ public class CodegenService {
                 reference = resolved.sourceRoot();
             }
             return generateCandidate(request, progress, usage, preview, diagnosticId, resolved,
-                    sessionId, workspace, formalSourceHash, inheritedSteps, snapshotTextFiles(reference), planningTask, plan);
+                    sessionId, workspace, formalSourceHash, inheritedSteps, snapshotTextFiles(reference), planningTask, plan, revision);
         } catch (RuntimeException failure) {
             if (Files.isDirectory(workspace, LinkOption.NOFOLLOW_LINKS)
                     && !Files.exists(sessionsDirectory.resolve(sessionId + ".json"), LinkOption.NOFOLLOW_LINKS)) {
@@ -568,7 +791,7 @@ public class CodegenService {
                                           Consumer<JsonNode> preview, String diagnosticId, Target resolved,
                                           String sessionId, Path workspace, String formalSourceHash,
                                           List<CodegenStep> inheritedSteps, ReferenceSnapshot snapshot,
-                                          String planningTask, List<PlanItem> plan) {
+                                          String planningTask, List<PlanItem> plan, PlanRevision revision) {
         String mode = request.mode().trim();
         String themeId = trim(request.themeId());
         Map<String, String> currentFiles = snapshot.files();
@@ -624,6 +847,7 @@ public class CodegenService {
             JsonNode schema = contract.path("$defs").path("planItems");
             payload.remove("proposalSchema");
             payload.put("planSchema", schema);
+            if (revision != null) payload.put("planRevision", revision);
             progress.accept(GenerationStage.WAITING_FOR_MODEL);
             JsonNode result = proposalRunner.propose(payload, () -> progress.accept(GenerationStage.MODEL_OUTPUT),
                     diagnosticId, usage, frame -> recordPlanItem(planningTask, frame.path("planItem"), schema, contract));
@@ -1501,9 +1725,14 @@ public class CodegenService {
                 && !Set.of("low", "medium", "high", "max").contains(request.reasoningEffort())) {
             throw invalidRequest("思考强度无效");
         }
-        if (attachments.size() > 3 || (!attachments.isEmpty() && !request.attachmentsConfirmed())) {
-            throw invalidRequest("最多可提交 3 个已确认的附件");
+        if (!attachments.isEmpty() && !request.attachmentsConfirmed()) {
+            throw invalidRequest("提交附件前需要明确确认");
         }
+        validateAttachments(attachments);
+    }
+
+    private void validateAttachments(List<Attachment> attachments) {
+        if (attachments.size() > 3) throw invalidRequest("最多可提交 3 个附件");
         int total = 0;
         for (Attachment file : attachments) {
             if (file == null || file.name() == null || file.name().length() > 128
@@ -1950,7 +2179,7 @@ public class CodegenService {
         throw referenceUnavailable(path);
     }
 
-    /** Validates the object, array and text constraints used by the packaged proposal contract. */
+    /** Validates the structural constraints used by the packaged generation contracts. */
     private static boolean matchesProposalSchema(JsonNode value, JsonNode schema, JsonNode contract) {
         if (schema.has("$ref")) {
             String reference = schema.path("$ref").asText();
@@ -2001,6 +2230,10 @@ public class CodegenService {
                         && length <= schema.path("maxLength").asInt(Integer.MAX_VALUE)
                         && (!schema.has("pattern") || text.matches(schema.get("pattern").asText()));
             }
+            case "boolean" -> value.isBoolean();
+            case "integer" -> value.isIntegralNumber() && value.canConvertToInt()
+                    && value.intValue() >= schema.path("minimum").asInt(Integer.MIN_VALUE)
+                    && value.intValue() <= schema.path("maximum").asInt(Integer.MAX_VALUE);
             default -> schema.has("const");
         };
     }
