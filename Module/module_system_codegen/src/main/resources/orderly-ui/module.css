@@ -3130,6 +3130,129 @@ button.module-codegen-ui-plan-number,
     min-height: 1.4rem;
 }
 
+.module-codegen-ui-preview-apply {
+    margin-inline-start: auto;
+}
+
+.module-codegen-ui-preview-viewport:modal > .module-codegen-ui-preview-exit {
+    z-index: 5;
+}
+
+.module-codegen-ui-preview-annotations,
+.module-codegen-ui-preview-note-marks,
+.module-codegen-ui-preview-note-capture {
+    position: absolute;
+    inset: 0;
+}
+
+.module-codegen-ui-preview-annotations {
+    z-index: 2;
+    pointer-events: none;
+    --preview-note-blue: var(--color-focus);
+}
+
+.module-codegen-ui-preview-note-capture {
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: crosshair;
+    pointer-events: auto;
+    touch-action: none;
+}
+
+.module-codegen-ui-preview-note-capture:focus-visible {
+    outline: 2px solid var(--preview-note-blue);
+    outline-offset: -2px;
+}
+
+.module-codegen-ui-preview-note,
+.module-codegen-ui-preview-note-selection {
+    position: absolute;
+    box-sizing: border-box;
+}
+
+.module-codegen-ui-preview-note.is-box,
+.module-codegen-ui-preview-note-selection {
+    border: 1px solid var(--preview-note-blue);
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--preview-note-blue) 12%, transparent);
+}
+
+.module-codegen-ui-preview-note-selection {
+    z-index: 2;
+}
+
+.module-codegen-ui-preview-note-pin {
+    position: absolute;
+    inset: 0 auto auto 0;
+    transform: translate(-30%, -30%);
+    display: grid;
+    place-items: center;
+    min-width: 1.55rem;
+    height: 1.55rem;
+    border-radius: 50%;
+    border: 1px solid var(--color-surface);
+    background: var(--preview-note-blue);
+    color: var(--color-surface);
+    font: inherit;
+    font-size: .75rem;
+    font-weight: 700;
+    pointer-events: auto;
+    cursor: pointer;
+}
+
+.module-codegen-ui-preview-note-toolbar,
+.module-codegen-ui-preview-note-editor {
+    position: absolute;
+    z-index: 4;
+    inset-inline-start: var(--space-2);
+    padding: var(--space-2);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+    color: var(--color-text);
+    box-shadow: var(--shadow-card);
+}
+
+.module-codegen-ui-preview-note-toolbar {
+    inset-block-start: var(--space-2);
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    max-inline-size: calc(100% - 7.5rem);
+    flex-wrap: wrap;
+}
+
+.module-codegen-ui-preview-note-toolbar [aria-pressed="true"] {
+    border-color: var(--color-focus);
+    outline: 1px solid var(--color-focus);
+}
+
+.module-codegen-ui-preview-note-editor {
+    inset-block-end: var(--space-2);
+    width: min(22rem, calc(100% - var(--space-4)));
+    max-height: calc(100% - 4rem);
+    overflow-y: auto;
+}
+
+.module-codegen-ui-preview-note-editor textarea {
+    display: block;
+    width: 100%;
+    color: var(--color-text);
+}
+
+.module-codegen-ui-preview-annotations[hidden],
+.module-codegen-ui-preview-note-toolbar[hidden],
+.module-codegen-ui-preview-note-editor[hidden],
+.module-codegen-ui-preview-note-capture[hidden],
+.module-codegen-ui-preview-note-selection[hidden],
+.module-codegen-ui-preview-note-editor button[hidden] {
+    display: none;
+}
+
 .module-codegen-ui-stage-preview {
     --module-codegen-stage-accent: var(--color-accent);
     --module-codegen-stage-spacing: var(--space-3);
@@ -3284,7 +3407,16 @@ button.module-codegen-ui-plan-number,
     border-radius: var(--radius-sm);
 }
 
-.module-codegen-ui-plan-history-entry summary { cursor: pointer; }
+.module-codegen-ui-plan-history-entry > summary {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    list-style: none;
+    cursor: pointer;
+}
+
+.module-codegen-ui-plan-history-entry > summary::-webkit-details-marker { display: none; }
+.module-codegen-ui-plan-history-entry[open] > summary > .module-codegen-ui-icon { rotate: 90deg; }
 .module-codegen-ui-plan-history-entry p,
 .module-codegen-ui-plan-history-entry pre {
     margin-block: var(--space-2);

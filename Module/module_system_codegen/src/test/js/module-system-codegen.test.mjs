@@ -20,6 +20,32 @@ const contractUrl = new URL(
 );
 const codegenModule = await import(moduleUrl.href);
 
+test("preview annotations support click, reverse drag, and clamped edge releases", () => {
+    const region = codegenModule.previewAnnotationRegion;
+    const bounds = { left: 20, top: 10, width: 200, height: 100 };
+    assert.deepEqual(region(bounds, { x: 120, y: 60 }), { x: .5, y: .5, width: 0, height: 0 });
+    assert.deepEqual(region(bounds, { x: 170, y: 85 }, { x: 70, y: 35 }),
+        { x: .25, y: .25, width: .5, height: .5 });
+    assert.deepEqual(region(bounds, { x: -10, y: -20 }, { x: 300, y: 120 }),
+        { x: 0, y: 0, width: 1, height: 1 });
+    assert.equal(region({ ...bounds, width: 0 }, { x: 40, y: 40 }), null);
+    assert.equal(codegenModule.previewAnnotationText([
+        { region: { x: .25, y: .25, width: .5, height: .5 }, comment: "move title" }
+    ]), "1. [25%, 25% 至 75%, 75%] move title");
+});
+
+test("module apply is offered only for the matching ready candidate mirror", () => {
+    const { canApplyModulePreview, codegenVisibleModes } = codegenModule;
+    const session = { mode: "module", status: "GENERATED", buildStatus: "READY",
+        previewStatus: "READY", moduleId: "module_demo", sessionId: "s" };
+    const target = { kind: "candidate", sessionId: "s", key: "s" };
+    assert.deepEqual(codegenVisibleModes.map(([mode]) => mode), ["module"]);
+    assert.equal(canApplyModulePreview(session, target, { key: "s" }), true);
+    assert.equal(canApplyModulePreview(session, target, { key: "old" }), false);
+    assert.equal(canApplyModulePreview({ ...session, previewStatus: "STOPPED" }, target, { key: "s" }), false);
+    assert.equal(canApplyModulePreview({ ...session, applyVersionId: "v1" }, target, { key: "s" }), false);
+});
+
 test("module output rate distinguishes live estimates from final provider usage", () => {
     const live = { modelUsage: { completionTokens: 75, durationMs: 3000, live: true, estimated: true } };
     assert.equal(codegenModule.moduleTokenRate(live), "输出速率 · 约 25 token/s");
