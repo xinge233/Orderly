@@ -146,6 +146,9 @@ public class CodegenService {
     private final Path trashDirectory;
     private final Path ledgerFile;
     private final Path planHistoryFile;
+    private final Path repairSettingsFile;
+    private final Object repairSettingsLock = new Object();
+    private final Map<String, Integer> candidateVersionCounters = new LinkedHashMap<>();
     // Access is serialized with generationTasks so review and build admission share one authority.
     private String activePlanId = "";
     private boolean synchronousModuleGeneration;
@@ -193,13 +196,20 @@ public class CodegenService {
         this.trashDirectory = runtime.dataRoot().resolve("trash").resolve("codegen").normalize();
         this.ledgerFile = root.resolve("module-versions.json");
         this.planHistoryFile = root.resolve("plan-history.json");
+        this.repairSettingsFile = root.resolve("repair-settings.json");
         initializeDirectories();
+        initializeCandidateVersions();
         resetStalePreviews();
         reconcileVersions();
     }
 
     /** List recent sessions without exposing full proposed file contents. */
     public List<SessionSummary> sessions() {
+        return storedSessions().stream().sorted(Comparator.comparing(CodegenSession::updatedAt).reversed())
+                .map(SessionSummary::from).toList();
+    }
+
+    private List<CodegenSession> storedSessions() {
         if (!Files.isDirectory(sessionsDirectory, LinkOption.NOFOLLOW_LINKS)) {
             return List.of();
         }
@@ -209,8 +219,6 @@ public class CodegenService {
                     .filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
                     .filter(path -> !Files.isSymbolicLink(path))
                     .map(this::readSession)
-                    .sorted(Comparator.comparing(CodegenSession::updatedAt).reversed())
-                    .map(SessionSummary::from)
                     .toList();
         } catch (IOException exception) {
             throw new ApiException(
@@ -975,8 +983,12 @@ public class CodegenService {
             ));
         }
         ensureProposalComplete(mode, resolved, moduleId, workspace);
-        RepairBudget repairBudget = new RepairBudget("module".equals(mode) && request.repairAttempts() != null
-                ? request.repairAttempts() : 0);
+        RepairSettings limits = "module".equals(mode) ? repairSettings() : RepairSettings.DEFAULT;
+        // Explicit legacy API overrides remain compatible; the module UI always uses its saved settings.
+        int perError = "module".equals(mode)
+                ? (request.repairAttempts() != null ? request.repairAttempts()
+                        : request.interactivePreview() ? limits.perError() : 0) : 0;
+        RepairBudget repairBudget = new RepairBudget(perError, limits.total());
         BuildRepair repair = repairBudget.limit == 0 ? null : new BuildRepair(request.prompt(), repairPayload(payload), repairBudget);
         JsonNode contract;
         String pauseMessage = "";
@@ -1026,7 +1038,8 @@ public class CodegenService {
                 "",
                 "",
                 now,
-                now
+                now,
+                null
         );
         saveSession(session);
         journal.append(
@@ -1509,6 +1522,45 @@ public class CodegenService {
     private record PausedRepair(BuildRepair repair, CandidateDiagnostic diagnostic) {}
     public record RepairLine(int line, String content) {}
     public record RepairLocation(String path, String field, Integer line, Integer column, List<RepairLine> lines) {}
+
+    private String repairState(CodegenSession session) {
+        if (!"FAILED".equals(session.build().status()) || !session.build().message().contains("自动修复暂停：")) {
+            return "NONE";
+        }
+        synchronized (pausedRepairs) {
+            return pausedRepairs.containsKey(session.sessionId()) ? "PAUSED" : "EXPIRED";
+        }
+    }
+
+    public RepairSettings repairSettings() {
+        synchronized (repairSettingsLock) {
+            if (!Files.isRegularFile(repairSettingsFile, LinkOption.NOFOLLOW_LINKS)) return RepairSettings.DEFAULT;
+            try {
+                return objectMapper.readValue(repairSettingsFile.toFile(), RepairSettings.class);
+            } catch (IOException exception) {
+                throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "CODEGEN_REPAIR_SETTINGS_READ",
+                        "无法读取模组自动修复设置");
+            }
+        }
+    }
+
+    public RepairSettings saveRepairSettings(RepairSettings settings) {
+        synchronized (repairSettingsLock) {
+            writeJsonAtomically(repairSettingsFile, settings);
+            return settings;
+        }
+    }
+
+    public record RepairSettings(int perError, int total) {
+        static final RepairSettings DEFAULT = new RepairSettings(3, 6);
+
+        public RepairSettings {
+            if (perError < 1 || perError > 3 || total < 1 || total > 6) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "CODEGEN_REPAIR_SETTINGS_INVALID",
+                        "每个错误的修复次数必须为 1 至 3，整单为 1 至 6");
+            }
+        }
+    }
 
     public RepairLocation repairLocation(String sessionId) {
         CodegenSession session = requireSession(sessionId);
@@ -2317,16 +2369,20 @@ public class CodegenService {
     private static final class RepairBudget {
         private final Map<String, Integer> spent = new LinkedHashMap<>();
         private final int limit;
+        private final int totalLimit;
         private int total;
         private boolean manualMode;
         private int manualRemaining;
         private final Map<String, Integer> manualSpent = new LinkedHashMap<>();
 
-        RepairBudget(int limit) { this.limit = limit; }
+        RepairBudget(int limit, int totalLimit) {
+            this.limit = limit;
+            this.totalLimit = totalLimit;
+        }
         int count(CandidateDiagnostic point) { return spent.getOrDefault(point.key(), 0); }
         void grantOne() { manualMode = true; manualRemaining = 1; }
         boolean canRetry(CandidateDiagnostic point) {
-            return manualMode ? manualRemaining > 0 : count(point) < limit && total < 6;
+            return manualMode ? manualRemaining > 0 : count(point) < limit && total < totalLimit;
         }
         void charge(CandidateDiagnostic point) {
             if (manualMode) {
@@ -2342,7 +2398,7 @@ public class CodegenService {
         }
         String summary(CandidateDiagnostic point) {
             int manual = manualSpent.getOrDefault(point.key(), 0);
-            return "当前错误 " + count(point) + "/" + limit + " 次，整单自动 " + total + "/6 次"
+            return "当前错误 " + count(point) + "/" + limit + " 次，整单自动 " + total + "/" + totalLimit + " 次"
                     + (manual == 0 ? "" : "，手动追加 " + manual + " 次");
         }
     }
@@ -3501,7 +3557,41 @@ public class CodegenService {
         }
     }
 
+    private static boolean isNumberableCandidate(CodegenSession session) {
+        return "module".equals(session.mode()) && session.moduleId() != null && !session.moduleId().isBlank()
+                && ("READY".equals(session.build().status()) || "APPLIED".equals(session.status()));
+    }
+
+    private void initializeCandidateVersions() {
+        synchronized (candidateVersionCounters) {
+            List<CodegenSession> known = storedSessions().stream()
+                    .filter(session -> "module".equals(session.mode()))
+                    .sorted(Comparator.comparing(CodegenSession::createdAt).thenComparing(CodegenSession::sessionId))
+                    .toList();
+            for (CodegenSession session : known) {
+                if (session.candidateNumber() != null) {
+                    candidateVersionCounters.merge(session.moduleId(), session.candidateNumber(), Math::max);
+                }
+            }
+            for (CodegenSession session : known) {
+                if (session.candidateNumber() == null && isNumberableCandidate(session)) saveSession(session);
+            }
+        }
+    }
+
     private void saveSession(CodegenSession session) {
+        if (session.candidateNumber() == null && isNumberableCandidate(session)) {
+            synchronized (candidateVersionCounters) {
+                int next = candidateVersionCounters.getOrDefault(session.moduleId(), 0) + 1;
+                writeSession(session.withCandidateNumber(next));
+                candidateVersionCounters.put(session.moduleId(), next);
+            }
+            return;
+        }
+        writeSession(session);
+    }
+
+    private void writeSession(CodegenSession session) {
         Path file = sessionsDirectory.resolve(session.sessionId() + ".json").normalize();
         requireInside(sessionsDirectory, file, "生成会话路径越界");
         writeJsonAtomically(file, session);
@@ -3559,7 +3649,9 @@ public class CodegenService {
                 session.interfaces(),
                 history,
                 session.createdAt(),
-                session.updatedAt()
+                session.updatedAt(),
+                session.candidateNumber(),
+                repairState(session)
         );
     }
 
@@ -3897,17 +3989,24 @@ public class CodegenService {
             String applyVersionId,
             String reuseNote,
             String createdAt,
-            String updatedAt
+            String updatedAt,
+            Integer candidateNumber
     ) {
         public CodegenSession {
             steps = List.copyOf(steps == null ? List.of() : steps);
             interfaces = Map.copyOf(interfaces == null ? Map.of() : interfaces);
         }
 
+        private CodegenSession withCandidateNumber(int number) {
+            return new CodegenSession(schemaVersion, sessionId, mode, motionTarget, themeId, targetModuleId, moduleId,
+                    prompt, summary, status, steps, interfaces, formalSourceHash, build, preview, applyVersionId,
+                    reuseNote, createdAt, updatedAt, number);
+        }
+
         private CodegenSession withSteps(List<CodegenStep> nextSteps, Map<String, Object> nextInterfaces) {
             return new CodegenSession(schemaVersion, sessionId, mode, motionTarget, themeId, targetModuleId, moduleId,
                     prompt, summary, status, nextSteps, nextInterfaces, formalSourceHash, build, preview, applyVersionId,
-                    reuseNote, createdAt, Instant.now().toString());
+                    reuseNote, createdAt, Instant.now().toString(), candidateNumber);
         }
 
         private CodegenSession withBuild(BuildState nextBuild, String timestamp) {
@@ -3930,7 +4029,8 @@ public class CodegenService {
                     applyVersionId,
                     reuseNote,
                     createdAt,
-                    timestamp
+                    timestamp,
+                    candidateNumber
             );
         }
 
@@ -3954,7 +4054,8 @@ public class CodegenService {
                     applyVersionId,
                     reuseNote,
                     createdAt,
-                    Instant.now().toString()
+                    Instant.now().toString(),
+                    candidateNumber
             );
         }
 
@@ -3982,7 +4083,8 @@ public class CodegenService {
                     versionId,
                     reuseNote,
                     createdAt,
-                    timestamp
+                    timestamp,
+                    candidateNumber
             );
         }
 
@@ -4022,7 +4124,8 @@ public class CodegenService {
                     applyVersionId,
                     reuseNote,
                     createdAt,
-                    timestamp
+                    timestamp,
+                    candidateNumber
             );
         }
     }
@@ -4128,7 +4231,8 @@ public class CodegenService {
             String previewStatus,
             int stepCount,
             String createdAt,
-            String updatedAt
+            String updatedAt,
+            Integer candidateNumber
     ) {
         private static SessionSummary from(CodegenSession session) {
             return new SessionSummary(
@@ -4140,7 +4244,8 @@ public class CodegenService {
                     session.preview().status(),
                     session.steps().size(),
                     session.createdAt(),
-                    session.updatedAt()
+                    session.updatedAt(),
+                    session.candidateNumber()
             );
         }
     }
@@ -4186,7 +4291,9 @@ public class CodegenService {
             Map<String, Object> interfaces,
             List<CodegenVersion> versions,
             String createdAt,
-            String updatedAt
+            String updatedAt,
+            Integer candidateNumber,
+            String repairState
     ) {
         public SessionView {
             steps = List.copyOf(steps == null ? List.of() : steps);

@@ -16,6 +16,7 @@ function listOf(value) {
 const MODULE_MIRROR_CHANNEL = "orderly-module-mirror";
 const MOTION_PREVIEW_CHANNEL = "orderly-motion-preview";
 const GENERATION_RESUME_KEY = "orderly.codegen.generation";
+const MODULE_PROMPT_LIMIT = 8000;
 const CANDIDATE_SELECTION_KEY = "orderly.codegen.candidate-selection";
 const candidateBuilding = new Set(["PENDING", "QUEUED", "BUILDING"]);
 let latestGeneration = null;
@@ -161,19 +162,46 @@ function resumeGeneration() {
 
 function saveGenerationResume(task) {
     try {
-        if (task.finishedAt) {
+        if (task.finishedAt && moduleRepairStatus(task.session) === "NONE") {
             if (resumeGeneration()?.taskId === task.taskId) {
                 globalThis.sessionStorage.removeItem(GENERATION_RESUME_KEY);
             }
         } else {
             const { taskId, mode, startedAt, moduleTarget, sourceSessionId, motionTarget, themeId, planTaskId, planning } = task;
             globalThis.sessionStorage.setItem(GENERATION_RESUME_KEY, JSON.stringify({
-                taskId, mode, startedAt, moduleTarget, sourceSessionId, motionTarget, themeId, planTaskId, planning
+                taskId, mode, startedAt, moduleTarget, sourceSessionId, motionTarget, themeId, planTaskId, planning,
+                sessionId: task.sessionId
             }));
         }
     } catch {
         // 普通页签切换仍可从内存恢复。
     }
+}
+
+function forgetGenerationResume(task) {
+    try {
+        if (task?.taskId && resumeGeneration()?.taskId === task.taskId) {
+            globalThis.sessionStorage.removeItem(GENERATION_RESUME_KEY);
+        }
+    } catch { /* Storage is optional. */ }
+}
+
+export function moduleRepairStatus(session) {
+    return session?.mode === "module" && session.buildStatus === "FAILED"
+        && ["PAUSED", "EXPIRED"].includes(session.repairState) ? session.repairState : "NONE";
+}
+
+export function isModuleSubmitKey(event) {
+    return event.key === "Enter" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
+        && !event.isComposing && event.keyCode !== 229;
+}
+
+export function mergePreviewAnnotationDraft(draft, notes) {
+    const original = draft.trimEnd();
+    const content = "界面批注（坐标从预览左上角起算）：\n" + previewAnnotationText(notes);
+    const next = original ? original + "\n\n" + content : content;
+    const excess = Math.max(0, next.length - MODULE_PROMPT_LIMIT);
+    return { draft: excess ? draft : next, excess };
 }
 
 function readCandidateSelection() {
@@ -259,6 +287,9 @@ export function normalizeCodegenSession(input) {
         moduleId: text(input.moduleId),
         summary: text(input.summary),
         status: text(input.status, "GENERATED"),
+        candidateNumber: Number.isSafeInteger(input.candidateNumber) && input.candidateNumber > 0
+            ? input.candidateNumber : null,
+        repairState: text(input.repairState, "NONE"),
         buildStatus: text(input.buildStatus, "PENDING"),
         buildMessage: text(input.buildMessage),
         previewStatus: text(input.previewStatus, "STOPPED"),
@@ -401,6 +432,8 @@ export function normalizeCodegenSessions(input) {
             buildStatus: text(session?.buildStatus, "PENDING"),
             previewStatus: text(session?.previewStatus, "STOPPED"),
             stepCount: Number(session?.stepCount) || 0,
+            candidateNumber: Number.isSafeInteger(session?.candidateNumber) && session.candidateNumber > 0
+                ? session.candidateNumber : null,
             createdAt: text(session?.createdAt),
             updatedAt: text(session?.updatedAt)
         }))
@@ -412,12 +445,9 @@ export function normalizeCodegenSessions(input) {
 export function moduleCandidateVersions(input, moduleId) {
     if (!moduleId) return [];
     return normalizeCodegenSessions(input)
-        .filter((session) => session.mode === "module" && session.moduleId === moduleId
-            && (isReadyModuleCandidate(session) || session.status === "APPLIED"))
-        .sort((left, right) => sessionTimestamp(left.createdAt) - sessionTimestamp(right.createdAt)
-            || left.sessionId.localeCompare(right.sessionId))
-        .map((session, index) => ({ ...session, number: index + 1 }))
-        .reverse();
+        .filter((session) => session.mode === "module" && session.moduleId === moduleId && session.candidateNumber)
+        .map((session) => ({ ...session, number: session.candidateNumber, selectable: isReadyModuleCandidate(session) }))
+        .sort((left, right) => right.number - left.number || left.sessionId.localeCompare(right.sessionId));
 }
 
 function isReadyModuleCandidate(session) {
@@ -1089,7 +1119,10 @@ export default async function mount(root, context) {
                     || candidate.sessionId !== version.sessionId) {
                 throw new Error("这个候选版本已不可用，请选择其他版本。");
             }
-            if (state.generation?.mode === "module") latestGeneration = state.generation = null;
+            if (state.generation?.mode === "module") {
+                forgetGenerationResume(state.generation);
+                latestGeneration = state.generation = null;
+            }
             activateModuleCandidate(candidate);
             notify("已切换到候选版本 V" + version.number + "，正式模块未更改。");
         } catch (error) {
@@ -1300,6 +1333,7 @@ export default async function mount(root, context) {
                         markGenerationCancelled(task);
                     }
                     task.sessionId = current.sessionId;
+                    if (task.sessionId && !task.finishedAt) saveGenerationResume(task);
                 }
                 if (task.sessionId) {
                     const payload = await request(
@@ -1389,7 +1423,6 @@ export default async function mount(root, context) {
             state.generationView = planning ? "plan" : "build";
         }
         if (attachments.length) state.attachments = [];
-        const repairAttempts = kind === "module" && state.contractRepair ? (state.repairLimit || 3) : 0;
         const task = {
             taskId: globalThis.crypto.randomUUID(),
             mode: kind,
@@ -1426,7 +1459,7 @@ export default async function mount(root, context) {
                     prompt,
                     ...(kind === "module" ? {
                         ...(sourceSessionId ? { sourceSessionId } : {}),
-                        interactivePreview: true, repairAttempts,
+                        interactivePreview: true,
                         ...(model ? { model } : {}),
                         ...(reasoningEffort ? { reasoningEffort } : {}),
                         ...(attachments.length ? { attachments, attachmentsConfirmed: true } : {}),
@@ -1843,7 +1876,10 @@ export default async function mount(root, context) {
             item.append(iconNode, copy);
             item.addEventListener("click", () => {
                 closeModuleMirror();
-                if (state.generation?.mode === "module") latestGeneration = state.generation = null;
+                if (state.generation?.mode === "module") {
+                    forgetGenerationResume(state.generation);
+                    latestGeneration = state.generation = null;
+                }
                 rememberCandidateSelection(sourceSessionId ? { sessionId: sourceSessionId, moduleId: id } : null);
                 state.moduleTarget = id;
                 state.sourceSessionId = sourceSessionId;
@@ -2330,7 +2366,8 @@ export default async function mount(root, context) {
     }
 
     function drawPreviewNotes() {
-        const { marks, append } = mirrorAnnotationUi;
+        const { marks, append, lengthWarning } = mirrorAnnotationUi;
+        lengthWarning.hidden = true;
         const rows = previewNotes.map((note, index) => {
             const item = make("div", "module-codegen-ui-preview-note" + (note.region.width ? " is-box" : ""));
             placePreviewRegion(item, note.region);
@@ -2376,7 +2413,10 @@ export default async function mount(root, context) {
         mode.title = "在预览上点击或拖框，添加本地批注";
         const append = button("加入生成需求 (0)", "check-plain", "module-codegen-ui-button is-small");
         append.disabled = true;
-        toolbar.append(mode, append);
+        const lengthWarning = make("span", "module-codegen-ui-empty-small");
+        lengthWarning.setAttribute("role", "status");
+        lengthWarning.hidden = true;
+        toolbar.append(mode, append, lengthWarning);
 
         const editor = make("form", "module-codegen-ui-preview-note-editor");
         editor.hidden = true;
@@ -2409,9 +2449,14 @@ export default async function mount(root, context) {
         });
         append.addEventListener("click", () => {
             if (!previewNotes.length || state.busy || previewAnnotationSource() !== previewNoteSource) return;
-            const content = "界面批注（坐标从预览左上角起算）：\n" + previewAnnotationText(previewNotes);
-            const draft = state.modulePrompt.trimEnd();
-            state.modulePrompt = draft ? draft + "\n\n" + content : content;
+            const merged = mergePreviewAnnotationDraft(state.modulePrompt, previewNotes);
+            if (merged.excess) {
+                lengthWarning.textContent = "加入后超过 8,000 字符，请缩短需求或批注至少 " + merged.excess + " 字符。";
+                lengthWarning.hidden = false;
+                return;
+            }
+            state.modulePrompt = merged.draft;
+            lengthWarning.hidden = true;
             closeEnlargedPreview();
             render();
             root.querySelector(".module-codegen-ui-module-input textarea")?.focus();
@@ -2464,7 +2509,7 @@ export default async function mount(root, context) {
         capture.addEventListener("click", (event) => {
             if (event.detail === 0 && previewMarking) begin({ x: .5, y: .5, width: 0, height: 0 });
         });
-        return { layer, toolbar, editor, capture, marks, mode, selection, append, input, remove };
+        return { layer, toolbar, editor, capture, marks, mode, selection, append, lengthWarning, input, remove };
     }
 
     function buildPlanHistory() {
@@ -2530,9 +2575,13 @@ export default async function mount(root, context) {
                 if (version.sessionId === currentId) {
                     row.setAttribute("aria-current", "true");
                     row.append(make("span", "module-codegen-ui-version-chip",
-                        version.status === "APPLIED" ? "已应用 · 当前记录" : "当前版本"));
+                        version.status === "APPLIED" ? "已应用 · 当前记录"
+                            : version.selectable ? "当前版本" : "当前记录 · 不可回退"));
                 } else if (version.status === "APPLIED") {
                     row.append(make("span", "module-codegen-ui-version-chip", "已应用"));
+                } else if (!version.selectable) {
+                    row.append(make("span", "module-codegen-ui-version-chip",
+                        candidateBuilding.has(version.buildStatus) ? "重建中" : "不可回退"));
                 } else {
                     const label = currentNumber && version.number < currentNumber ? "回退到此版本" : "切换到此版本";
                     const select = button(label, "route", "module-codegen-ui-button is-small");
@@ -3429,34 +3478,6 @@ export default async function mount(root, context) {
         }
         workflowGroup.append(workflow);
         options.append(workflowGroup);
-        if (configured && !version) {
-            const repair = make("button", "module-codegen-ui-button is-small",
-                state.contractRepair ? "自动修复：开" : "自动修复：关");
-            repair.type = "button";
-            repair.disabled = state.busy || state.planOperation;
-            repair.title = "开启后，每个可定位的契约或编译错误最多额外调用所选模型 3 次，整单最多 6 次；默认关闭。";
-            repair.setAttribute("aria-pressed", String(Boolean(state.contractRepair)));
-            repair.addEventListener("click", () => {
-                state.contractRepair = !state.contractRepair;
-                render();
-            });
-            options.append(repair);
-            if (state.contractRepair) {
-                const limit = make("select", "module-codegen-ui-button is-small");
-                limit.setAttribute("aria-label", "每个错误的自动修复次数");
-                limit.disabled = state.busy || state.planOperation;
-                for (const count of [1, 2, 3]) {
-                    const option = make("option", "", count + " 次/错误");
-                    option.value = String(count);
-                    limit.append(option);
-                }
-                limit.value = String(state.repairLimit || 3);
-                limit.addEventListener("change", () => {
-                    state.repairLimit = Number(limit.value);
-                });
-                options.append(limit);
-            }
-        }
         const composer = make("div", "module-codegen-ui-module-input");
         const attachment = make("button", "module-codegen-ui-button is-small", "添加附件");
         attachment.type = "button";
@@ -3474,7 +3495,8 @@ export default async function mount(root, context) {
         prompt.classList.add("module-codegen-ui-module-entry");
         if (configured) {
             prompt.setAttribute("aria-label", "需求描述");
-            prompt.maxLength = 8000;
+            prompt.maxLength = MODULE_PROMPT_LIMIT;
+            prompt.setAttribute("aria-describedby", "module-codegen-prompt-keys");
             prompt.value = state.modulePrompt;
             prompt.disabled = state.planOperation;
             prompt.placeholder = version ? "说明希望怎样调整计划" : state.sourceSessionId
@@ -3486,12 +3508,13 @@ export default async function mount(root, context) {
                 const clearButton = workflowGroup.querySelector(".module-codegen-ui-clear-plan > button");
                 if (clearButton) clearButton.disabled = clearPlanDisabled(version);
             });
+            let composing = false;
+            prompt.addEventListener("compositionstart", () => { composing = true; });
+            prompt.addEventListener("compositionend", () => { composing = false; });
             prompt.addEventListener("keydown", (event) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229
-                        && isStartBuildCommand(prompt.value)) {
-                    event.preventDefault();
-                    if (!generateButton.disabled) generateButton.click();
-                }
+                if (composing || !isModuleSubmitKey(event)) return;
+                event.preventDefault();
+                if (!event.repeat && !generateButton.disabled) generateButton.click();
             });
         } else {
             prompt.setAttribute("aria-label", "DeepSeek API Key");
@@ -3508,7 +3531,8 @@ export default async function mount(root, context) {
             return version ? "修改计划" : "生成计划";
         };
         const submitDisabled = () => state.busy || state.planOperation || state.readingAttachments
-            || (configured && (!state.planBook || state.planReadError || (building && version && !canBuild)));
+            || (configured && (state.modulePrompt.length > MODULE_PROMPT_LIMIT
+                || !state.planBook || state.planReadError || (building && version && !canBuild)));
         const generateButton = button(buttonLabel(), "spark", "module-codegen-ui-button is-primary");
         generateButton.disabled = submitDisabled();
         if (workflowGroup.querySelector("#module-codegen-workflow-advice")) {
@@ -3541,6 +3565,11 @@ export default async function mount(root, context) {
         composer.append(attachment, picker, prompt, generateButton);
         body.append(options);
         body.append(composer);
+        if (configured) {
+            const keys = make("p", "module-codegen-ui-empty-small", "Enter 发送 · Shift + Enter 换行");
+            keys.id = "module-codegen-prompt-keys";
+            body.append(keys);
+        }
         if (state.planReadError && !state.busy) {
             const retry = make("button", "module-codegen-ui-button is-small", "重试读取计划");
             retry.type = "button";
@@ -3620,40 +3649,71 @@ export default async function mount(root, context) {
         if (session?.buildStatus === "BUILDING" && session.buildMessage?.startsWith("自动修复：")) {
             controls.append(make("p", "module-codegen-ui-generation-message", session.buildMessage));
         }
-        const repairPaused = task?.session?.buildStatus === "FAILED"
-            && task.session.buildMessage?.includes("自动修复暂停：");
+        const repairState = moduleRepairStatus(session);
+        const repairPaused = repairState === "PAUSED";
+        const repairExpired = repairState === "EXPIRED";
+        if (repairExpired) controls.append(make("p", "module-codegen-ui-generation-message",
+            "本次修复上下文已失效，请修改提示词后重新生成。"));
         if (repairPaused) {
             const retry = make("button", "module-codegen-ui-button is-small", "再试一次");
             retry.type = "button";
             retry.title = "使用所选模型追加一次修复请求，可能产生额外用量。";
             retry.disabled = state.busy;
             retry.addEventListener("click", async () => {
-                if (state.busy || state.generation !== task || !task.sessionId) return;
+                if (state.busy || state.planOperation || !session?.sessionId) return;
+                const previous = state.generation;
+                const resumed = task || {
+                    mode: "module", taskId: globalThis.crypto.randomUUID(),
+                    moduleTarget: state.moduleTarget, sourceSessionId: state.sourceSessionId,
+                    sessionId: session.sessionId, startedAt: Date.now(), planning: false
+                };
                 state.busy = true;
                 render();
+                const sessionPath = `/api/codegen/sessions/${encodeURIComponent(session.sessionId)}`;
+                const trackRetry = (response) => {
+                    resumed.session = normalizeCodegenSession(response);
+                    resumed.error = "";
+                    resumed.message = "";
+                    resumed.finishedAt = null;
+                    resumed.startingBuild = false;
+                    latestGeneration = state.generation = resumed;
+                    saveGenerationResume(resumed);
+                    if (state.mode === "module" && (!state.sourceSessionId
+                            || state.session?.sessionId === session.sessionId)) applySession(response);
+                    pollGeneration(resumed);
+                };
                 try {
-                    const response = await request(`/api/codegen/sessions/${encodeURIComponent(task.sessionId)}/repair`, {
+                    const response = await request(sessionPath + "/repair", {
                         method: "POST", action: "retry-codegen-repair", signal: AbortSignal.timeout(8000)
                     });
-                    if (!root.isConnected || state.generation !== task) return;
-                    task.session = normalizeCodegenSession(response);
-                    task.error = "";
-                    task.message = "";
-                    task.finishedAt = null;
-                    task.startingBuild = false;
-                    if (state.mode === task.mode && !state.sourceSessionId) applySession(response);
-                    saveGenerationResume(task);
-                    pollGeneration(task);
+                    if (!root.isConnected || state.generation !== previous) return;
+                    trackRetry(response);
                 } catch (error) {
-                    state.busy = false;
-                    notify(error.message, { error: true });
+                    if (!root.isConnected || state.generation !== previous) return;
+                    // A timed-out POST might already have been accepted. Only read its state; never replay it.
+                    let tracked = false;
+                    try {
+                        const response = await request(sessionPath, { signal: AbortSignal.timeout(3000) });
+                        if (!root.isConnected || state.generation !== previous) return;
+                        if (candidateBuilding.has(response.buildStatus) || response.buildStatus === "READY") {
+                            trackRetry(response);
+                            tracked = true;
+                        } else {
+                            if (task) task.session = normalizeCodegenSession(response);
+                            if (state.session?.sessionId === session.sessionId) applySession(response);
+                        }
+                    } catch { /* Keep the displayed error if the host is unreachable. */ }
+                    if (!tracked) {
+                        state.busy = false;
+                        notify(error.message, { error: true });
+                    }
                 } finally {
-                    if (root.isConnected && state.generation === task) render();
+                    if (root.isConnected) render();
                 }
             });
             controls.append(retry);
         }
-        if (task?.error?.includes("自动修复未通过") || repairPaused) {
+        if (task?.error?.includes("自动修复未通过") || repairPaused || repairExpired) {
             const revise = make("button", "module-codegen-ui-button is-small", "修改提示词");
             revise.type = "button";
             revise.addEventListener("click", () => {
@@ -3677,8 +3737,8 @@ export default async function mount(root, context) {
                 jump.disabled = true;
                 try {
                     const location = await request("/api/codegen/sessions/"
-                        + encodeURIComponent(task.sessionId) + "/repair-location");
-                    if (!controls.isConnected || state.generation !== task) return;
+                        + encodeURIComponent(session.sessionId) + "/repair-location");
+                    if (!controls.isConnected) return;
                     const detail = make("details", "");
                     detail.open = true;
                     const position = Number.isSafeInteger(location.line)
@@ -5268,8 +5328,50 @@ export default async function mount(root, context) {
         const limitLabel = field("生成器单次输出上限（token）", outputLimit);
         const limitHelp = make("p", "module-codegen-ui-empty-small",
             "留空时 DeepSeek 每次最多输出 262,144 token，自定义模式使用模型服务的默认值。仅应用于模块与动效生成。");
+        const repairPerError = make("input", "module-codegen-ui-input");
+        const repairTotal = make("input", "module-codegen-ui-input");
+        for (const [input, max] of [[repairPerError, 3], [repairTotal, 6]]) {
+            input.type = "number";
+            input.min = "1";
+            input.max = String(max);
+            input.step = "1";
+            input.required = true;
+            input.disabled = true;
+        }
+        const repairSave = make("button", "module-codegen-ui-button", "保存自动修复次数");
+        repairSave.type = "button";
+        repairSave.disabled = true;
+        const repairNotice = make("p", "module-codegen-ui-empty-small",
+            "自动修复始终开启，可能产生额外模型用量。达到任一上限后暂停。");
+        repairNotice.setAttribute("role", "status");
+        function showRepairSettings(settings) {
+            repairPerError.value = String(settings.perError);
+            repairTotal.value = String(settings.total);
+            repairPerError.disabled = repairTotal.disabled = repairSave.disabled = false;
+        }
+        repairSave.addEventListener("click", async () => {
+            if (!repairPerError.reportValidity() || !repairTotal.reportValidity()) return;
+            repairSave.disabled = true;
+            error.textContent = "";
+            try {
+                const saved = await request("/api/codegen/repair-settings", {
+                    method: "PUT", action: "save-codegen-repair-settings",
+                    body: { perError: repairPerError.valueAsNumber, total: repairTotal.valueAsNumber }
+                });
+                showRepairSettings(saved);
+                notify("自动修复次数已保存。");
+            } catch (failure) {
+                error.textContent = failure.message;
+            } finally {
+                repairSave.disabled = false;
+            }
+        });
         body.append(title, statusLabel, limitLabel, limitHelp, saveOutputLimit,
-            field("API 来源", source), globalSettings, provider, error, done);
+            field("每个错误最多自动修复次数", repairPerError), field("整单最多自动修复次数", repairTotal),
+            repairNotice, repairSave, field("API 来源", source), globalSettings, provider, error, done);
+        void request("/api/codegen/repair-settings").then(showRepairSettings).catch((failure) => {
+            if (dialog.isConnected) repairNotice.textContent = "读取自动修复设置失败：" + failure.message;
+        });
         dialog.append(body);
         dialog.addEventListener("close", () => {
             apiKey.value = "";
@@ -5503,6 +5605,16 @@ export default async function mount(root, context) {
     if (state.generation && !state.generation.finishedAt) {
         if (state.mode === "module" && state.sourceSessionId && !state.session) {
             void restoreSession({ mode: "module", sourceSessionId: state.sourceSessionId });
+        }
+        if (state.mode === "module" && !state.sourceSessionId) {
+            void request("/api/codegen/sessions").then((sessions) => {
+                if (!root.isConnected || state.mode !== "module") return;
+                const known = new Set(state.moduleSessions.map((entry) => entry.sessionId));
+                state.moduleSessions = normalizeCodegenSessions([
+                    ...state.moduleSessions, ...listOf(sessions).filter((entry) => !known.has(entry.sessionId))
+                ]).filter((entry) => entry.mode === "module");
+                render();
+            }).catch(() => { /* The current session can still be restored by ID. */ });
         }
         pollGeneration(state.generation);
     } else {

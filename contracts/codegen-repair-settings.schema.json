@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orderly.local/contracts/codegen-repair-settings.schema.json",
+  "title": "Orderly Codegen Automatic Repair Limits",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "perError",
+    "total"
+  ],
+  "properties": {
+    "perError": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3,
+      "default": 3
+    },
+    "total": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 6,
+      "default": 6
+    }
+  }
+}
