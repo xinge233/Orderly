@@ -1310,8 +1310,8 @@ public class ContractCatalog implements AutoCloseable {
         requireText(node, "actionId");
         requireText(node, "pattern");
         JsonNode rawArguments = node.path("argumentGroups");
-        if (!rawArguments.isObject() || rawArguments.isEmpty()) {
-            throw new IllegalStateException("计划规则 argumentGroups 必须是非空对象：" + node.path("id").asText());
+        if (!rawArguments.isObject()) {
+            throw new IllegalStateException("计划规则 argumentGroups 必须是对象：" + node.path("id").asText());
         }
         Map<String, Integer> argumentGroups = new LinkedHashMap<>();
         rawArguments.fields().forEachRemaining(entry -> {
@@ -1416,6 +1416,12 @@ public class ContractCatalog implements AutoCloseable {
         Set<String> actionParameters = action.parameters().stream()
                 .map(ParameterContract::name)
                 .collect(java.util.stream.Collectors.toSet());
+        for (ParameterContract parameter : action.parameters()) {
+            if (parameter.required() && !rule.argumentGroups().containsKey(parameter.name())) {
+                throw new IllegalStateException("计划规则 argumentGroups 缺少必填动作参数："
+                        + rule.id() + "/" + parameter.name());
+            }
+        }
         Pattern pattern;
         try {
             pattern = Pattern.compile(rule.pattern());

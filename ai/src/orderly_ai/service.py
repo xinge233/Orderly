@@ -431,6 +431,8 @@ class AIService:
                 failure.details["modelStage"] = exc.stage
             elif diagnostics:
                 failure.details["modelStage"] = diagnostics.stage
+            if diagnostics and diagnostics.error_type:
+                failure.details["modelErrorType"] = diagnostics.error_type
             raise failure from exc
         self._require_same_settings(source, config)
         if pending_delta and on_content_delta is not None:

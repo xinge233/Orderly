@@ -426,3 +426,16 @@ def test_oversized_module_catalog_preserves_target_source(monkeypatch):
     result = json.loads(agent._fit_user_message(context, source, "module", "module_demo", []))
     assert result["existingFiles"] == source
     assert result["moduleCatalog"] == [{"moduleId": "module_other", "title": "Other"}]
+
+
+@pytest.mark.parametrize("kind, suffix", [("RemoteProtocolError", ":RemoteProtocolError"), ("untrusted", "")])
+def test_model_response_failure_carries_only_known_error_types(kind, suffix):
+    agent = load_agent()
+
+    class FakeStream:
+        def readline(self, _limit):
+            return (json.dumps({"type": "error", "stage": "response_body", "errorType": kind}) + "\n").encode()
+
+    with pytest.raises(agent.ModelRequestFailure) as exc:
+        agent._read_completion(FakeStream(), preview=None)
+    assert str(exc.value) == "response_body" + suffix

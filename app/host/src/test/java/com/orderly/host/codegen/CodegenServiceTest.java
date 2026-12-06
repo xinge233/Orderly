@@ -1400,8 +1400,9 @@ class CodegenServiceTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"0, 1, false", "3, 4, false", "3, 2, true"})
-    void repairsOrLimitsTheSameContractError(int limit, int expectedCalls, boolean corrected) throws Exception {
+    @CsvSource({"0, 1, false, false", "3, 4, false, false", "3, 2, true, false", "3, 2, false, true"})
+    void repairsOrLimitsTheSameContractError(int limit, int expectedCalls, boolean corrected,
+                                            boolean interrupted) throws Exception {
         TestContext context = contextWithTheme();
         String id = "module_candidate";
         String relative = "src/main/resources/orderly-modules/" + id + ".json";
@@ -1435,6 +1436,8 @@ class CodegenServiceTest {
                 assertThat((Map<?, ?>) payload.get("files")).hasSize(1);
                 assertThat(payload.get("repairTarget").toString()).contains(relative, "JSON_SYNTAX");
                 assertThat(payload).doesNotContainKeys("attachments", "plan");
+                if (interrupted) throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                        "CODEGEN_AGENT_FAILED", "读取模型结果失败 · RemoteProtocolError");
             }
             var proposal = context.mapper().createObjectNode();
             proposal.put("moduleId", id).put("summary", "candidate");
@@ -1473,17 +1476,24 @@ class CodegenServiceTest {
             } else {
                 var paused = service.session(view.sessionId());
                 assertThat(paused.buildStatus()).isEqualTo("FAILED");
-                assertThat(paused.buildMessage()).contains(relative, "JSON_SYNTAX", "当前错误 3/3 次");
+                String count = interrupted ? "当前错误 1/3 次" : "当前错误 3/3 次";
+                int lineNumber = interrupted ? 2 : 5;
+                assertThat(paused.buildMessage()).contains(relative, "JSON_SYNTAX", count, "契约 JSON 无效");
+                if (interrupted) assertThat(paused.buildMessage()).contains("模型请求中断", "RemoteProtocolError");
                 var location = service.repairLocation(view.sessionId());
                 assertThat(location.path()).isEqualTo(relative);
-                assertThat(location.line()).isEqualTo(5);
-                assertThat(location.lines()).anyMatch(line -> line.line() == 5 && line.content().contains("BROKEN"));
+                assertThat(location.line()).isEqualTo(lineNumber);
+                assertThat(location.lines()).anyMatch(line -> line.line() == lineNumber && line.content().contains("BROKEN"));
                 service.retryRepair(view.sessionId());
                 for (int round = 0; round < 150 && !"FAILED".equals(service.session(view.sessionId()).buildStatus()); round++) {
                     Thread.sleep(20);
                 }
-                assertThat(service.session(view.sessionId()).buildMessage()).contains("当前错误 3/3 次", "手动追加 1 次");
-                assertThat(calls.get()).isEqualTo(5);
+                assertThat(service.session(view.sessionId()).buildMessage()).contains(count, "手动追加 1 次");
+                assertThat(calls.get()).isEqualTo(expectedCalls + 1);
+                if (interrupted) {
+                    assertThat(service.repairLocation(view.sessionId()).line()).isEqualTo(lineNumber);
+                    assertThat(service.session(view.sessionId()).buildMessage()).contains("模型请求中断");
+                }
             }
             assertThat(Files.readString(source.resolve(relative))).isEqualTo("{}");
         } finally {

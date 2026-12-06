@@ -31,6 +31,13 @@ MODEL_STAGES = {
     "first_output_timeout", "output_idle_timeout",
     "settings_changed", "model_selection_invalid", "model_catalog_unavailable",
 }
+MODEL_ERROR_TYPES = {
+    "ReadError", "RemoteProtocolError", "LocalProtocolError", "ConnectError",
+    "ProxyError", "ReadTimeout", "ConnectTimeout", "WriteTimeout",
+    "WriteError", "CloseError", "DecodingError", "TimeoutError",
+    "ProviderError", "ValueError", "ModelOutputTruncated", "ModelOutputLimitRejected",
+    "InvalidModelResponse", "HTTPStatus",
+}
 MAX_IPC_EVENT_BYTES = 12 * 1024 * 1024
 PROMPTS_ROOT = Path(__file__).resolve().parent / "prompts"
 
@@ -528,7 +535,9 @@ def _read_completion(response, *, preview: _PreviewStream | _PlanStream | None =
                     suffix = f",{reasoning}" if type(reasoning) is int and 0 <= reasoning <= tokens else ""
                     print(f"ORDERLY_CODEGEN_USAGE={tokens},{duration}{suffix}", file=sys.stderr, flush=True)
             if isinstance(stage, str) and stage in MODEL_STAGES:
-                raise ModelRequestFailure(stage)
+                kind = event.get("errorType")
+                suffix = f":{kind}" if isinstance(kind, str) and kind in MODEL_ERROR_TYPES else ""
+                raise ModelRequestFailure(stage + suffix)
             break
         else:
             break

@@ -330,6 +330,8 @@ def create_app(
                     "AI_OUTPUT_LIMIT_INVALID": "output_limit_invalid",
                 }.get(exc.code, "ipc_response")
                 event = {"type": "error", "stage": exc.details.get("modelStage", selection_stage)}
+                if exc.details.get("modelErrorType"):
+                    event["errorType"] = exc.details["modelErrorType"]
                 if event["stage"] == "output_truncated" and metrics is not None and metrics.completion_tokens is not None:
                     event["completionTokens"] = metrics.completion_tokens
                     if metrics.reasoning_tokens is not None:

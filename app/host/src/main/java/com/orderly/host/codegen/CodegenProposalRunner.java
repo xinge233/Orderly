@@ -179,7 +179,7 @@ public class CodegenProposalRunner {
 
         CompletableFuture<byte[]> stdout = readBounded(process.getInputStream());
         AtomicLong lastSignal = new AtomicLong(System.nanoTime());
-        CompletableFuture<String> stderr = readSignals(process.getErrorStream(), lastSignal, onOutput, onUsage, onPreview);
+        CompletableFuture<AgentExit> stderr = readSignals(process.getErrorStream(), lastSignal, onOutput, onUsage, onPreview);
         try {
             byte[] input = objectMapper.writeValueAsBytes(modelRequest);
             process.getOutputStream().write(input);
@@ -192,11 +192,17 @@ public class CodegenProposalRunner {
                 }
             }
             byte[] output = stdout.get(5, TimeUnit.SECONDS);
-            String stage = stderr.get(5, TimeUnit.SECONDS);
+            AgentExit agentExit = stderr.get(5, TimeUnit.SECONDS);
             if (process.exitValue() != 0) {
+                String stage = agentExit.stage();
+                String errorType = agentExit.errorType();
+                String message = STAGE_MESSAGES.getOrDefault(stage, "模块生成器 AI 执行失败");
+                if (!errorType.isEmpty()) {
+                    LOGGER.warn("codegen_model_error diagnosticId={} stage={} errorType={}", diagnosticId, stage, errorType);
+                    message += " · " + errorType;
+                }
                 throw failure(diagnosticId, started, stage, HttpStatus.BAD_GATEWAY,
-                        "output_truncated".equals(stage) ? "CODEGEN_OUTPUT_TRUNCATED" : "CODEGEN_AGENT_FAILED",
-                        STAGE_MESSAGES.getOrDefault(stage, "模块生成器 AI 执行失败"));
+                        "output_truncated".equals(stage) ? "CODEGEN_OUTPUT_TRUNCATED" : "CODEGEN_AGENT_FAILED", message);
             }
             JsonNode result = objectMapper.readTree(output);
             if (result == null || !result.isObject()) {
@@ -275,14 +281,24 @@ public class CodegenProposalRunner {
         });
     }
 
-    private CompletableFuture<String> readSignals(java.io.InputStream stream, AtomicLong lastSignal,
+    private static final java.util.Set<String> MODEL_ERROR_TYPES = java.util.Set.of(
+            "ReadError", "RemoteProtocolError", "LocalProtocolError", "ConnectError",
+            "ProxyError", "ReadTimeout", "ConnectTimeout", "WriteTimeout",
+            "WriteError", "CloseError", "DecodingError", "TimeoutError",
+            "ProviderError", "ValueError", "ModelOutputTruncated", "ModelOutputLimitRejected",
+            "InvalidModelResponse", "HTTPStatus"
+    );
+
+    private record AgentExit(String stage, String errorType) {}
+
+    private CompletableFuture<AgentExit> readSignals(java.io.InputStream stream, AtomicLong lastSignal,
                                                   Runnable onOutput, Consumer<ModelUsage> onUsage, Consumer<JsonNode> onPreview) {
         return CompletableFuture.supplyAsync(() -> {
             try (var input = new BufferedInputStream(stream)) {
                 byte[] lineBytes = new byte[16385];
                 int length = 0;
                 int next;
-                String stage = "agent_exit";
+                AgentExit exit = new AgentExit("agent_exit", "");
                 while ((next = input.read()) != -1) {
                     if (next != '\n') {
                         if (length < lineBytes.length) {
@@ -309,15 +325,17 @@ public class CodegenProposalRunner {
                             JsonNode frame = parsePreviewSignal(line.substring(PREVIEW_PREFIX.length()));
                             if (frame != null) onPreview.accept(frame);
                         } else if (line.startsWith(STAGE_PREFIX)) {
-                            String reported = line.substring(STAGE_PREFIX.length());
-                            if (STAGE_MESSAGES.containsKey(reported)) {
-                                stage = reported;
+                            String[] reported = line.substring(STAGE_PREFIX.length()).split(":", 2);
+                            if (STAGE_MESSAGES.containsKey(reported[0])) {
+                                String type = reported.length == 2 && MODEL_ERROR_TYPES.contains(reported[1])
+                                        ? reported[1] : "";
+                                exit = new AgentExit(reported[0], type);
                             }
                         }
                     }
                     length = 0;
                 }
-                return stage;
+                return exit;
             } catch (IOException exception) {
                 throw new IllegalStateException("读取生成器状态失败", exception);
             }

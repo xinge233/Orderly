@@ -43,6 +43,7 @@
         },
         "completionTokens": { "type": "integer", "minimum": 0, "maximum": 999999999 },
         "generationDurationMs": { "type": "integer", "minimum": 1 },
+        "errorType": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9]{0,47}$" },
         "reasoningTokens": { "type": "integer", "minimum": 0, "maximum": 999999999 }
       },
       "required": ["type", "stage"],
