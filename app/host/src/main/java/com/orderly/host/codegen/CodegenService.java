@@ -1990,23 +1990,50 @@ public class CodegenService {
         }
     }
 
+    static List<String> candidateMavenCommand(String executable, Path pom, Path project,
+                                               String configuredRepository, boolean offline) {
+        List<String> command = new ArrayList<>(List.of(executable, "-q", "-f", pom.toString(), "-DskipTests"));
+        if (offline) command.add("-o");
+        if (configuredRepository != null && !configuredRepository.isBlank()) {
+            Path configured;
+            try {
+                configured = project.resolve(configuredRepository).normalize();
+            } catch (java.nio.file.InvalidPathException invalid) {
+                throw new IllegalStateException("指定的 Maven 依赖库路径无效；未回退到默认仓库。");
+            }
+            if (!Files.isDirectory(configured) || !Files.isReadable(configured)) {
+                throw new IllegalStateException("指定的 Maven 依赖库不存在或不可读；未回退到默认仓库。");
+            }
+            command.add("-Dmaven.repo.local=" + configured);
+        } else {
+            Path legacyRepository = project.resolve(".m2-repository");
+            if (Files.isDirectory(legacyRepository, LinkOption.NOFOLLOW_LINKS)) {
+                command.add("-Dmaven.repo.local=" + legacyRepository);
+            }
+        }
+        command.add("package");
+        return List.copyOf(command);
+    }
+
+    static boolean isMavenDependencyFailure(String output) {
+        String normalized = output.toLowerCase(Locale.ROOT);
+        return normalized.contains("could not resolve dependencies")
+                || normalized.contains("could not resolve plugin")
+                || normalized.contains("pluginresolutionexception")
+                || normalized.contains("non-resolvable parent pom")
+                || normalized.contains("non-resolvable import pom")
+                || normalized.contains("has not been downloaded from it before")
+                || normalized.contains("offline mode") && normalized.contains("cannot access");
+    }
+
     private Path runMavenPackage(Path buildRoot, String moduleId, BuildControl control) {
         Path pom = buildRoot.resolve("pom.xml");
         if (!Files.isRegularFile(pom, LinkOption.NOFOLLOW_LINKS)) {
             throw new IllegalStateException("候选模块缺少 pom.xml");
         }
-        String maven = mavenExecutable();
-        List<String> command = new ArrayList<>();
-        command.add(maven);
-        command.add("-q");
-        command.add("-f");
-        command.add(pom.toString());
-        command.add("-DskipTests");
-        Path localRepository = repositoryRoot.resolve(".m2-repository");
-        if (Files.isDirectory(localRepository, LinkOption.NOFOLLOW_LINKS)) {
-            command.add("-Dmaven.repo.local=" + localRepository);
-        }
-        command.add("package");
+        List<String> command = candidateMavenCommand(mavenExecutable(), pom, repositoryRoot,
+                System.getProperty("orderly.codegen.maven-repository", ""),
+                Boolean.getBoolean("orderly.codegen.maven-offline"));
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.directory(repositoryRoot.toFile());
         builder.redirectErrorStream(true);
@@ -2030,7 +2057,11 @@ public class CodegenService {
             }
             byte[] output = outputFuture.join();
             if (process.exitValue() != 0) {
-                String text = new String(output, StandardCharsets.UTF_8).trim();
+                String text = new String(output, StandardCharsets.UTF_8)
+                        .replaceAll("\\x1B\\[[0-9;]*m", "").trim();
+                if (isMavenDependencyFailure(text)) {
+                    throw new IllegalStateException("Maven 无法解析候选依赖或构建插件；请检查指定依赖库和离线设置。未触发自动修复。");
+                }
                 CandidateCompileFailure compilation = candidateCompileFailure(buildRoot, text);
                 if (compilation != null) throw compilation;
                 throw new IllegalStateException("Maven 候选构建失败，请检查依赖或本地构建环境；未触发自动修复。");
@@ -2539,7 +2570,13 @@ public class CodegenService {
         while (matches.find()) {
             Path file;
             try {
-                file = Path.of(matches.group(1));
+                String location = matches.group(1);
+                // Maven on Windows can print absolute drive paths as /C:/... .
+                if (root.getFileSystem().getSeparator().equals("\\")
+                        && location.matches("^/[A-Za-z]:/.*")) {
+                    location = location.substring(1);
+                }
+                file = Path.of(location);
                 file = (file.isAbsolute() ? file : root.resolve(file)).normalize();
             } catch (java.nio.file.InvalidPathException invalid) {
                 continue;

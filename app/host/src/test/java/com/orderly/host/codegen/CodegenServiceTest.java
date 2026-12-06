@@ -1607,6 +1607,43 @@ class CodegenServiceTest {
     }
 
     @Test
+    void candidateMavenUsesConfiguredOfflineRepositoryInsteadOfLegacyCache() throws Exception {
+        Path legacy = Files.createDirectory(tempDir.resolve(".m2-repository"));
+        Path configured = Files.createDirectory(tempDir.resolve("verified offline repository"));
+        Path pom = tempDir.resolve("candidate/pom.xml");
+        assertThat(CodegenService.candidateMavenCommand("mvn", pom, tempDir,
+                configured.toString(), true)).containsExactly(
+                "mvn", "-q", "-f", pom.toString(), "-DskipTests", "-o",
+                "-Dmaven.repo.local=" + configured, "package");
+        assertThat(CodegenService.candidateMavenCommand("mvn", pom, tempDir, "", false))
+                .contains("-Dmaven.repo.local=" + legacy).doesNotContain("-o");
+        assertThatThrownBy(() -> CodegenService.candidateMavenCommand("mvn", pom, tempDir,
+                "not-present", true)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("未回退到默认仓库");
+    }
+
+    @Test
+    void separatesMavenDependencyFailuresFromCompilerDiagnostics() {
+        assertThat(CodegenService.isMavenDependencyFailure("[ERROR] Could not resolve dependencies")).isTrue();
+        assertThat(CodegenService.isMavenDependencyFailure("[ERROR] Non-resolvable parent POM")).isTrue();
+        assertThat(CodegenService.isMavenDependencyFailure("[ERROR] Compilation failure: cannot find symbol")).isFalse();
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
+    void compilerDiagnosticAcceptsMavenWindowsSlashBeforeDrive() throws Exception {
+        Path source = tempDir.resolve("src/main/java/Example.java");
+        Files.createDirectories(source.getParent());
+        Files.writeString(source, "class Example {}");
+        var diagnostic = CodegenService.candidateCompileFailure(tempDir, "[ERROR] /"
+                + source.toString().replace('\\', '/') + ":[1,7] cannot find symbol");
+        assertThat(diagnostic).isNotNull();
+        assertThat(diagnostic.diagnostic.path()).isEqualTo("src/main/java/Example.java");
+        assertThat(diagnostic.diagnostic.line()).isEqualTo(1);
+        assertThat(diagnostic.diagnostic.column()).isEqualTo(7);
+    }
+
+    @Test
     void compilerLocationIsCandidateRelativeAndDoesNotIncludeRawMavenOutput() throws Exception {
         TestContext context = contextWithTheme();
         Path root = context.moduleSource();
