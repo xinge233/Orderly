@@ -989,7 +989,7 @@ public class CodegenService {
             if (repair == null || !(rejected.details().get("repairCount") instanceof Integer)
                     || !(rejected.details().get("candidateDiagnostic") instanceof CandidateDiagnostic point)) throw rejected;
             pausePoint = point;
-            pauseMessage = "候选模块契约未通过校验：" + point.label() + "。自动修复暂停：" + repairBudget.summary(point);
+            pauseMessage = "候选模块契约未通过校验：" + pausedRepairMessage(rejected, point, repairBudget);
             contract = null;
         }
         if ("module".equals(mode) && contract != null) {
@@ -1623,8 +1623,8 @@ public class CodegenService {
                     if (rejected.details().get("repairCount") instanceof Integer
                             && rejected.details().get("candidateDiagnostic") instanceof CandidateDiagnostic point) {
                         rememberRepair(sessionId, repair, point);
-                        throw new IllegalStateException("候选模块契约未通过校验：" + point.label()
-                                + "。自动修复暂停：" + repair.budget().summary(point));
+                        throw new IllegalStateException("候选模块契约未通过校验："
+                                + pausedRepairMessage(rejected, point, repair.budget()));
                     }
                     throw rejected;
                 }
@@ -1666,8 +1666,10 @@ public class CodegenService {
                             CodegenSession current = requireSession(sessionId);
                             saveSession(current.withSteps(steps, current.interfaces()));
                         }
-                    } catch (ApiException providerFailure) {
-                        throw new IllegalStateException(error.getMessage() + "。自动修复请求失败，请检查模型连接。");
+                    } catch (RepairModelFailure interrupted) {
+                        rememberRepair(sessionId, repair, diagnostic);
+                        throw new IllegalStateException(error.getMessage() + "。自动修复暂停："
+                                + repair.budget().summary(diagnostic) + "。模型请求中断：" + interrupted.getMessage());
                     }
                 }
             }
@@ -2379,13 +2381,36 @@ public class CodegenService {
             int index = repairStep(steps, diagnostic);
             if (index < 0) throw failure;
             if (!budget.canRetry(diagnostic)) {
-                throw new ApiException(failure.status(), failure.code(), failure.getMessage(),
-                        Map.of("candidateDiagnostic", diagnostic, "repairCount", budget.count(diagnostic),
-                                "repairTotal", budget.total));
+                throw pauseContractRepair(failure, diagnostic, budget, null);
             }
-            repairFile(goal, progress, usage, workspace, moduleId, steps, payload, budget, diagnostic, index,
-                    "按原模块契约和现有能力修复 JSON，不得通过删除功能让校验通过");
+            try {
+                repairFile(goal, progress, usage, workspace, moduleId, steps, payload, budget, diagnostic, index,
+                        "按原模块契约和现有能力修复 JSON，不得通过删除功能让校验通过");
+            } catch (RepairModelFailure interrupted) {
+                progress.accept(GenerationStage.VALIDATING);
+                throw pauseContractRepair(failure, diagnostic, budget, interrupted);
+            }
         }
+    }
+
+    private ApiException pauseContractRepair(ApiException failure, CandidateDiagnostic point, RepairBudget budget,
+                                             RepairModelFailure interrupted) {
+        var details = new LinkedHashMap<String, Object>();
+        details.put("candidateDiagnostic", point);
+        details.put("repairCount", budget.count(point));
+        details.put("repairTotal", budget.total);
+        if (interrupted != null) details.put("repairInterruption", interrupted.getMessage());
+        return new ApiException(failure.status(), failure.code(), failure.getMessage(), details);
+    }
+
+    private String pausedRepairMessage(ApiException rejected, CandidateDiagnostic point, RepairBudget budget) {
+        Object interrupted = rejected.details().get("repairInterruption");
+        return point.label() + " · " + rejected.getMessage() + "。自动修复暂停：" + budget.summary(point)
+                + (interrupted instanceof String reason ? "。模型请求中断：" + reason : "");
+    }
+
+    private static final class RepairModelFailure extends RuntimeException {
+        RepairModelFailure(ApiException failure) { super(failure.getMessage(), failure); }
     }
 
     private int repairStep(List<CodegenStep> steps, CandidateDiagnostic diagnostic) {
@@ -2409,8 +2434,14 @@ public class CodegenService {
         repair.put("repairTarget", Map.of("path", diagnostic.path(), "location", diagnostic.label(), "advice", advice));
         progress.accept(GenerationStage.WAITING_FOR_MODEL);
         budget.charge(diagnostic);
-        JsonNode result = proposalRunner.propose(repair, () -> progress.accept(GenerationStage.MODEL_OUTPUT),
-                UUID.randomUUID().toString(), usage, ignored -> {});
+        JsonNode result;
+        try {
+            result = proposalRunner.propose(repair, () -> progress.accept(GenerationStage.MODEL_OUTPUT),
+                    UUID.randomUUID().toString(), usage, ignored -> {});
+        } catch (ApiException failure) {
+            if (Thread.currentThread().isInterrupted()) throw failure;
+            throw new RepairModelFailure(failure);
+        }
         progress.accept(GenerationStage.VALIDATING);
         JsonNode patch = result.path("steps");
         if (!patch.isArray() || patch.size() != 1

@@ -37,6 +37,7 @@ class ModelDiagnostics:
         self.content_chars = 0
         self.reasoning_chars = 0
         self.finish_reason: str | None = None
+        self.error_type: str | None = None
         self.usage: dict[str, int] | None = None
 
     async def trace(self, event, info) -> None:
@@ -114,6 +115,7 @@ class ModelDiagnostics:
         self.phases[self.stage] = round((monotonic() - self.phase_started) * 1000)
 
     def log(self, outcome: str, error_type: str | None = None) -> None:
+        self.error_type = error_type
         finished = monotonic()
         record = {
             "diagnosticId": self.diagnostic_id,

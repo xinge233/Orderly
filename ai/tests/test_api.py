@@ -622,3 +622,23 @@ def test_model_stream_content_deltas_require_internal_opt_in(upstream_json):
     assert events[2:-1] == [{"type": "content_delta", "content": part}
                            for part in ([content] if upstream_json else parts)]
     assert events[-1] == {"type": "result", "content": content}
+
+
+def test_model_stream_error_reports_type_without_upstream_message():
+    async def aborted(request):
+        await request.extensions["trace"]("http11.receive_response_body.started", {})
+        raise httpx.RemoteProtocolError("private upstream details", request=request)
+
+    provider = OpenAICompatibleProvider(transport=httpx.MockTransport(aborted))
+    with TestClient(create_app(ipc_token=IPC_TOKEN, provider=provider)) as client:
+        settings = client.put("/v1/settings", headers=AUTH_HEADERS, json={
+            "mode": "CUSTOM", "apiKey": "test-secret", "baseUrl": "https://example.com/v1", "model": "test",
+        })
+        assert settings.status_code == 200
+        result = client.post("/v1/model/complete/stream", headers={
+            **AUTH_HEADERS, "X-Orderly-Diagnostic-Id": "b1baf158-97af-4430-a996-ff3eafab56c1",
+        }, json={"systemPrompt": "prompt", "messages": [{"role": "user", "content": "test"}]})
+    assert json.loads(result.text.splitlines()[-1]) == {
+        "type": "error", "stage": "response_body", "errorType": "RemoteProtocolError",
+    }
+    assert "private upstream details" not in result.text

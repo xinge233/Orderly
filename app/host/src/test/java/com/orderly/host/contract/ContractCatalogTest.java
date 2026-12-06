@@ -85,6 +85,25 @@ class ContractCatalogTest {
     }
 
     @Test
+    void plannerRuleMayOmitOptionalArgumentsButMustMapRequiredArguments() throws Exception {
+        var mapper = new ObjectMapper();
+        try (var catalog = new ContractCatalog(mapper, Path.of("target", "missing-modules-" + UUID.randomUUID()).toString())) {
+            var contract = mapper.readTree("""
+                    {"moduleId":"module_hanoi","title":"Hanoi","description":"Test","order":1,
+                     "actions":[{"id":"hanoi.start","title":"Start","description":"Start","risk":"READ_ONLY",
+                                 "parameters":[{"name":"disks","type":"integer","required":false,"description":"Disks"}]}],
+                     "queries":[],
+                     "plannerRules":[{"id":"hanoi.rule.start.plain","actionId":"hanoi.start","pattern":"^start$",
+                                      "argumentGroups":{},"pathArguments":[],"wholeGoal":true}]}
+                    """);
+            assertThat(catalog.parseAndValidateModule(contract).plannerRules().getFirst().argumentGroups()).isEmpty();
+            ((ObjectNode) contract.at("/actions/0/parameters/0")).put("required", true);
+            assertThatThrownBy(() -> catalog.parseAndValidateModule(contract))
+                    .hasMessageContaining("argumentGroups").hasMessageContaining("hanoi.rule.start.plain/disks");
+        }
+    }
+
+    @Test
     void contractWithoutMatchingExecutorFailsAtStartup() throws Exception {
         Path directory = testDirectory("contract-mismatch");
         rewriteStagedJar(directory.resolve("module_without_executor.jar"), "module_calendar.json", root ->
