@@ -172,6 +172,7 @@
 }
 
 .module-codegen-ui-module-timeline {
+    flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
 }
@@ -2972,8 +2973,21 @@ button.module-codegen-ui-plan-number,
 
 .module-codegen-ui-report-status.is-stopped::before { border-radius: var(--radius-xs); }
 
+.module-codegen-ui-report-elapsed {
+    flex: 0 0 auto;
+    align-self: center;
+    margin-inline-start: auto;
+    padding-inline-end: var(--space-1);
+    color: var(--color-text-soft);
+    font-size: .8rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
 .module-codegen-ui-report-controls {
     display: flex;
+    flex: 0 0 auto;
+    min-block-size: 2rem;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-2);
@@ -2981,7 +2995,6 @@ button.module-codegen-ui-plan-number,
     font-size: .8rem;
 }
 
-.module-codegen-ui-report-controls[hidden] { display: none; }
 .module-codegen-ui-report-controls p { flex-basis: 100%; }
 .module-codegen-ui-report-card.is-in-flight { visibility: hidden; }
 
