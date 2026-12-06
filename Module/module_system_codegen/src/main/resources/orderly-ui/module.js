@@ -665,6 +665,37 @@ export function moduleProgressFlight(from, to) {
     };
 }
 
+export function previewAnnotationRegion(bounds, from, to = from) {
+    if (!(bounds.width > 0 && bounds.height > 0)
+            || ![bounds.left, bounds.top, from.x, from.y, to.x, to.y].every(Number.isFinite)) return null;
+    const clamp = (value) => Math.min(1, Math.max(0, value));
+    const x1 = clamp((from.x - bounds.left) / bounds.width);
+    const y1 = clamp((from.y - bounds.top) / bounds.height);
+    const x2 = clamp((to.x - bounds.left) / bounds.width);
+    const y2 = clamp((to.y - bounds.top) / bounds.height);
+    if (Math.abs(from.x - to.x) < 5 || Math.abs(from.y - to.y) < 5) {
+        return { x: x1, y: y1, width: 0, height: 0 };
+    }
+    return { x: Math.min(x1, x2), y: Math.min(y1, y2), width: Math.abs(x1 - x2), height: Math.abs(y1 - y2) };
+}
+
+export function previewAnnotationText(notes) {
+    const percentage = (value) => Math.round(value * 100) + "%";
+    return notes.map(({ region, comment }, index) => {
+        const start = percentage(region.x) + ", " + percentage(region.y);
+        const area = region.width && region.height
+            ? " 至 " + percentage(region.x + region.width) + ", " + percentage(region.y + region.height) : "";
+        return (index + 1) + ". [" + start + area + "] " + comment;
+    }).join("\n");
+}
+
+export const codegenVisibleModes = Object.freeze([["module", "模块生成", "modules"]]);
+
+export function canApplyModulePreview(session, target, current) {
+    return Boolean(isReadyModuleCandidate(session) && !session.applyVersionId && session.previewStatus === "READY"
+        && target?.kind === "candidate" && target.sessionId === session.sessionId && current?.key === target.key);
+}
+
 export default async function mount(root, context) {
     const make = context.element;
     const modules = normalizeCodegenModules(context.moduleCatalog);
@@ -681,7 +712,7 @@ export default async function mount(root, context) {
     const rememberedModule = !running && candidateSelection?.moduleTarget
         ? candidateSelection : null;
     const state = {
-        mode: latestGeneration?.mode ?? "module",
+        mode: "module",
         moduleTarget: rememberedModule?.moduleTarget ?? latestGeneration?.moduleTarget ?? modules[0]?.moduleId ?? "",
         sourceSessionId: rememberedModule?.sessionId ?? latestGeneration?.sourceSessionId ?? "",
         motionTarget: latestGeneration?.motionTarget ?? "framework",
@@ -707,7 +738,7 @@ export default async function mount(root, context) {
         planCommentDrafts: new Map(),
         interfaceSearch: "",
         interfaceKind: "",
-        busy: Boolean(latestGeneration && !latestGeneration.finishedAt),
+        busy: Boolean(latestGeneration?.mode === "module" && !latestGeneration.finishedAt),
         globalModelConfigured: false,
         codegenMaxOutputTokens: null,
         modelSource: rememberedModelSource(),
@@ -749,6 +780,12 @@ export default async function mount(root, context) {
     const mirrorResizeObserver = typeof globalThis.ResizeObserver === "function"
         ? new globalThis.ResizeObserver(syncModuleMirrorSize) : null;
     let mirrorViewport = null;
+    let mirrorAnnotationUi = null;
+    let previewNoteSource = "";
+    let previewNotes = [];
+    let previewMarking = false;
+    let previewNoteEdit = null;
+    let previewGesture = null;
 
     function icon(name, size = 17) {
         const holder = make("span", "module-codegen-ui-icon");
@@ -1735,10 +1772,7 @@ export default async function mount(root, context) {
         const tabs = make("div", "module-codegen-ui-tabs");
         tabs.setAttribute("role", "tablist");
         tabs.setAttribute("aria-label", "生成模式");
-        [
-            ["module", "模块生成", "modules"],
-            ["motion", "动效生成", "spark"]
-        ].forEach(([mode, label, iconName]) => {
+        codegenVisibleModes.forEach(([mode, label, iconName]) => {
             const tab = button(label, iconName, "module-codegen-ui-tab");
             tab.setAttribute("role", "tab");
             tab.setAttribute("aria-selected", String(state.mode === mode));
@@ -2156,12 +2190,16 @@ export default async function mount(root, context) {
         mirrorViewport.showModal();
         mirrorViewport.querySelector(".module-codegen-ui-preview-expand").setAttribute("aria-expanded", "true");
         syncModuleMirrorSize();
+        syncPreviewAnnotations();
     }
 
     function closeEnlargedPreview(restoreFocus = true) {
         if (!mirrorViewport?.matches(":modal")) return;
+        setPreviewMarking(false);
+        previewNoteEdit = null;
         mirrorViewport.close();
         mirrorViewport.setAttribute("open", "");
+        syncPreviewAnnotations();
         const launch = mirrorViewport.querySelector(".module-codegen-ui-preview-expand");
         launch?.setAttribute("aria-expanded", "false");
         syncModuleMirrorSize();
@@ -2175,6 +2213,7 @@ export default async function mount(root, context) {
         mirrorViewport.style.setProperty("--module-codegen-mirror-width", fit.width + "px");
         mirrorViewport.style.setProperty("--module-codegen-mirror-height", fit.height + "px");
         mirrorViewport.style.setProperty("--module-codegen-mirror-scale", String(fit.scale));
+        syncPreviewAnnotationBounds();
     }
 
     function syncModuleMirrorFrames() {
@@ -2182,7 +2221,12 @@ export default async function mount(root, context) {
         if (viewport !== mirrorViewport) {
             mirrorResizeObserver?.disconnect();
             mirrorViewport = viewport;
-            if (viewport) mirrorResizeObserver?.observe(viewport);
+            mirrorAnnotationUi = viewport ? buildPreviewAnnotationUi() : null;
+            if (viewport) {
+                const ui = mirrorAnnotationUi;
+                viewport.append(ui.layer, ui.toolbar, ui.editor);
+                mirrorResizeObserver?.observe(viewport);
+            }
         }
         if (!viewport) return;
         syncModuleMirrorSize();
@@ -2207,8 +2251,220 @@ export default async function mount(root, context) {
         }
         frames.hidden = !mirror.current || showingDraft;
         // Loading frames remain connected in a hidden container so the candidate can signal readiness.
+        syncPreviewAnnotations();
     }
 
+    function previewAnnotationSource() {
+        const draft = modulePreviewDraft();
+        if (draft) return "draft-" + moduleGenerationTask()?.taskId + "-" + draft.stage;
+        const target = moduleMirrorTarget();
+        if (!target || mirror.current?.key !== target.key) return "";
+        const published = state.session?.moduleId === target.moduleId ? state.session.applyVersionId : "";
+        return target.key + (target.kind === "installed" && published ? "-" + published : "");
+    }
+
+    function readPreviewNotes(key) {
+        if (!key) return [];
+        try {
+            return listOf(JSON.parse(globalThis.sessionStorage.getItem("orderly.preview.notes:" + key)))
+                .filter(({ id, comment, region }) => typeof id === "string" && typeof comment === "string"
+                    && ["x", "y", "width", "height"].every((name) =>
+                        Number.isFinite(region?.[name]) && region[name] >= 0 && region[name] <= 1))
+                .slice(0, 30);
+        } catch { return []; }
+    }
+
+    function savePreviewNotes() {
+        if (!previewNoteSource) return;
+        try {
+            globalThis.sessionStorage.setItem("orderly.preview.notes:" + previewNoteSource, JSON.stringify(previewNotes));
+        } catch { /* Keep the current preview usable when browser storage is unavailable. */ }
+    }
+
+    function setPreviewMarking(enabled) {
+        previewMarking = enabled;
+        previewGesture = null;
+        if (!mirrorAnnotationUi) return;
+        const { capture, selection, mode } = mirrorAnnotationUi;
+        capture.hidden = !enabled;
+        selection.hidden = true;
+        mode.setAttribute("aria-pressed", String(enabled));
+    }
+
+    function syncPreviewAnnotationBounds() {
+        if (!mirrorAnnotationUi || !mirrorViewport) return;
+        const { layer } = mirrorAnnotationUi;
+        const outer = mirrorViewport.getBoundingClientRect();
+        const inner = modulePreviewDraft() ? outer : mirror.current?.frame?.getBoundingClientRect();
+        if (!inner) return;
+        layer.style.left = inner.left - outer.left + "px";
+        layer.style.top = inner.top - outer.top + "px";
+        layer.style.width = inner.width + "px";
+        layer.style.height = inner.height + "px";
+    }
+
+    function syncPreviewAnnotations() {
+        if (!mirrorAnnotationUi) return;
+        const source = previewAnnotationSource();
+        const { toolbar, layer, editor } = mirrorAnnotationUi;
+        if (source !== previewNoteSource) {
+            previewNoteSource = source;
+            previewNotes = readPreviewNotes(source);
+            previewNoteEdit = null;
+            setPreviewMarking(false);
+        }
+        const visible = Boolean(source && mirrorViewport.matches(":modal"));
+        toolbar.hidden = layer.hidden = !visible;
+        editor.hidden = !visible || !previewNoteEdit;
+        if (visible) {
+            syncPreviewAnnotationBounds();
+            drawPreviewNotes();
+        }
+    }
+
+    function placePreviewRegion(node, region) {
+        for (const [property, value] of Object.entries({
+            left: region.x, top: region.y, width: region.width, height: region.height
+        })) node.style[property] = value * 100 + "%";
+    }
+
+    function drawPreviewNotes() {
+        const { marks, append } = mirrorAnnotationUi;
+        const rows = previewNotes.map((note, index) => {
+            const item = make("div", "module-codegen-ui-preview-note" + (note.region.width ? " is-box" : ""));
+            placePreviewRegion(item, note.region);
+            const mark = make("button", "module-codegen-ui-preview-note-pin", String(index + 1));
+            mark.type = "button";
+            mark.title = note.comment;
+            mark.setAttribute("aria-label", "批注 " + (index + 1) + "：" + note.comment);
+            mark.addEventListener("click", () => editPreviewNote(note));
+            item.append(mark);
+            return item;
+        });
+        marks.replaceChildren(...rows);
+        append.disabled = !previewNotes.length || state.busy;
+        append.lastElementChild.textContent = "加入生成需求 (" + previewNotes.length + ")";
+    }
+
+    function editPreviewNote(note) {
+        if (!previewNoteSource) return;
+        setPreviewMarking(false);
+        previewNoteEdit = note;
+        const { editor, input, remove } = mirrorAnnotationUi;
+        editor.hidden = false;
+        input.value = note.comment ?? "";
+        remove.hidden = !note.id;
+        input.focus({ preventScroll: true });
+    }
+
+    function buildPreviewAnnotationUi() {
+        const layer = make("div", "module-codegen-ui-preview-annotations");
+        const marks = make("div", "module-codegen-ui-preview-note-marks");
+        const capture = make("button", "module-codegen-ui-preview-note-capture");
+        capture.type = "button";
+        capture.setAttribute("aria-label", "点击定位或拖动框选；用键盘可在预览中心添加批注");
+        capture.hidden = true;
+        const selection = make("span", "module-codegen-ui-preview-note-selection");
+        selection.hidden = true;
+        layer.append(marks, capture, selection);
+
+        const toolbar = make("div", "module-codegen-ui-preview-note-toolbar");
+        toolbar.hidden = true;
+        const mode = button("批注", "file", "module-codegen-ui-button is-small");
+        mode.setAttribute("aria-pressed", "false");
+        mode.title = "在预览上点击或拖框，添加本地批注";
+        const append = button("加入生成需求 (0)", "check-plain", "module-codegen-ui-button is-small");
+        append.disabled = true;
+        toolbar.append(mode, append);
+
+        const editor = make("form", "module-codegen-ui-preview-note-editor");
+        editor.hidden = true;
+        const label = make("label", "module-codegen-ui-label", "批注内容");
+        const input = make("textarea", "module-codegen-ui-input");
+        input.maxLength = 500;
+        input.rows = 3;
+        input.placeholder = "比如：把这个按钮移到右侧";
+        label.append(input);
+        const actions = make("div", "module-codegen-ui-inline-actions");
+        const save = button("保存", "check-plain", "module-codegen-ui-button is-small is-primary");
+        save.type = "submit";
+        const cancel = button("取消", null, "module-codegen-ui-button is-small");
+        const remove = button("删除批注", "trash", "module-codegen-ui-button is-small");
+        actions.append(save, cancel, remove);
+        editor.append(label, actions);
+
+        const closeEditor = () => {
+            previewNoteEdit = null;
+            editor.hidden = true;
+            mode.focus({ preventScroll: true });
+        };
+        const begin = (region) => {
+            if (region && previewNotes.length < 30) editPreviewNote({ region, comment: "" });
+        };
+        mode.addEventListener("click", () => {
+            if (previewNoteEdit) closeEditor();
+            setPreviewMarking(!previewMarking);
+            if (previewMarking) capture.focus({ preventScroll: true });
+        });
+        append.addEventListener("click", () => {
+            if (!previewNotes.length || state.busy || previewAnnotationSource() !== previewNoteSource) return;
+            const content = "界面批注（坐标从预览左上角起算）：\n" + previewAnnotationText(previewNotes);
+            const draft = state.modulePrompt.trimEnd();
+            state.modulePrompt = draft ? draft + "\n\n" + content : content;
+            closeEnlargedPreview();
+            render();
+            root.querySelector(".module-codegen-ui-module-input textarea")?.focus();
+            notify("批注已加入需求草稿，尚未提交。");
+        });
+        editor.addEventListener("submit", (event) => {
+            event.preventDefault();
+            const comment = input.value.trim();
+            if (!previewNoteEdit || !comment || previewAnnotationSource() !== previewNoteSource) return;
+            const id = previewNoteEdit.id;
+            const note = { ...previewNoteEdit, id: id ?? globalThis.crypto.randomUUID(), comment };
+            previewNotes = id ? previewNotes.map((item) => item.id === id ? note : item) : [...previewNotes, note];
+            savePreviewNotes();
+            closeEditor();
+            drawPreviewNotes();
+        });
+        cancel.addEventListener("click", closeEditor);
+        remove.addEventListener("click", () => {
+            const id = previewNoteEdit?.id;
+            if (!id || previewAnnotationSource() !== previewNoteSource) return;
+            previewNotes = previewNotes.filter((note) => note.id !== id);
+            savePreviewNotes();
+            closeEditor();
+            drawPreviewNotes();
+        });
+        const point = (event) => ({ x: event.clientX, y: event.clientY });
+        capture.addEventListener("pointerdown", (event) => {
+            if (!previewMarking || !event.isPrimary || event.button !== 0) return;
+            previewGesture = { start: point(event), id: event.pointerId, source: previewNoteSource };
+            capture.setPointerCapture(event.pointerId);
+        });
+        capture.addEventListener("pointermove", (event) => {
+            if (previewGesture?.id !== event.pointerId) return;
+            const region = previewAnnotationRegion(layer.getBoundingClientRect(), previewGesture.start, point(event));
+            if (!region) return;
+            selection.hidden = !region.width;
+            placePreviewRegion(selection, region);
+        });
+        capture.addEventListener("pointerup", (event) => {
+            if (previewGesture?.id !== event.pointerId) return;
+            const { start, source } = previewGesture;
+            previewGesture = null;
+            selection.hidden = true;
+            if (source === previewAnnotationSource()) begin(previewAnnotationRegion(layer.getBoundingClientRect(), start, point(event)));
+        });
+        capture.addEventListener("pointercancel", () => {
+            previewGesture = null;
+            selection.hidden = true;
+        });
+        capture.addEventListener("click", (event) => {
+            if (event.detail === 0 && previewMarking) begin({ x: .5, y: .5, width: 0, height: 0 });
+        });
+        return { layer, toolbar, editor, capture, marks, mode, selection, append, input, remove };
+    }
 
     function buildPlanHistory() {
         const history = make("section", "module-codegen-ui-plan-history");
@@ -2219,7 +2475,10 @@ export default async function mount(root, context) {
             const entry = make("details", "module-codegen-ui-plan-history-entry");
             const label = version.prompt || version.draft || "归档计划";
             const date = typeof context.formatDate === "function" ? context.formatDate(version.createdAt) : version.createdAt;
-            const title = make("summary", "", `${date} · ${label}`);
+            const title = make("summary", "");
+            const chevron = icon("arrow", 14);
+            chevron.setAttribute("aria-hidden", "true");
+            title.append(chevron, make("span", "", `${date} · ${label}`));
             entry.append(title);
             for (const [index, item] of listOf(version.plan).entries()) {
                 const review = listOf(version.reviews).find((note) => note.index === index);
@@ -2275,7 +2534,8 @@ export default async function mount(root, context) {
                     row.append(make("span", "module-codegen-ui-version-chip", "已应用"));
                 } else {
                     const label = currentNumber && version.number < currentNumber ? "回退到此版本" : "切换到此版本";
-                    const select = button(label, "route", "module-codegen-ui-button is-small");
+                    const select = button(label, label === "回退到此版本" ? "undo" : "arrow",
+                        "module-codegen-ui-button is-small");
                     select.setAttribute("aria-label", label + " V" + version.number);
                     select.disabled = state.busy || state.planOperation || state.sessionLoading || state.readingAttachments;
                     select.addEventListener("click", () => void selectModuleCandidateVersion(version));
@@ -2317,18 +2577,6 @@ export default async function mount(root, context) {
                 || session.steps.every((step) => step.status === "ROLLED_BACK");
             rebuildButton.addEventListener("click", rebuildCandidate);
             actions.append(rebuildButton);
-            if (session.buildStatus === "READY"
-                    && session.previewStatus === "READY"
-                    && !session.applyVersionId) {
-                const applyButton = button(
-                    "应用版本",
-                    "shield",
-                    "module-codegen-ui-button is-primary is-small"
-                );
-                applyButton.disabled = state.busy;
-                applyButton.addEventListener("click", applyVersion);
-                actions.append(applyButton);
-            }
             body.append(actions);
 
             const list = make("div", "module-codegen-ui-step-list");
@@ -2435,6 +2683,14 @@ export default async function mount(root, context) {
             if (frame) message.textContent += " · 最后可用的阶段预览";
         }
         status.append(message);
+        if (canApplyModulePreview(state.session, target, current)) {
+            const apply = button("应用模块", "check", "module-codegen-ui-button is-primary is-small module-codegen-ui-preview-apply");
+            apply.disabled = state.busy || state.planOperation;
+            apply.addEventListener("click", () => {
+                if (canApplyModulePreview(state.session, moduleMirrorTarget(), mirror.current)) void applyVersion();
+            });
+            status.append(apply);
+        }
         if (task?.session?.buildStatus === "BUILDING" && task.session.buildMessage?.startsWith("自动修复：")) {
             message.textContent = task.session.buildMessage;
         }
@@ -5236,7 +5492,7 @@ export default async function mount(root, context) {
         closeModuleMirror();
     });
     mirrorLifecycle.observe(document, { childList: true, subtree: true });
-    if (state.generation?.session && (state.mode !== "module" || !state.sourceSessionId
+    if (state.generation?.session && state.generation.mode === state.mode && (!state.sourceSessionId
             || state.generation.session.sessionId === state.sourceSessionId)) {
         applySession(state.generation.session);
     }
@@ -5244,7 +5500,7 @@ export default async function mount(root, context) {
     void refreshPlanBook().then(() => { if (root.isConnected) render(); });
     refreshModelState();
     if (state.mode === "module" && state.modelSource === "module") refreshGlobalAi();
-    if (state.generation && !state.generation.finishedAt) {
+    if (state.generation?.mode === state.mode && !state.generation.finishedAt) {
         if (state.mode === "module" && state.sourceSessionId && !state.session) {
             void restoreSession({ mode: "module", sourceSessionId: state.sourceSessionId });
         }
