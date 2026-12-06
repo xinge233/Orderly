@@ -16,7 +16,7 @@ function listOf(value) {
 const MODULE_MIRROR_CHANNEL = "orderly-module-mirror";
 const MOTION_PREVIEW_CHANNEL = "orderly-motion-preview";
 const GENERATION_RESUME_KEY = "orderly.codegen.generation";
-const ROLLBACK_SESSION_KEY = "orderly.codegen.rollback";
+const CANDIDATE_SELECTION_KEY = "orderly.codegen.candidate-selection";
 const candidateBuilding = new Set(["PENDING", "QUEUED", "BUILDING"]);
 let latestGeneration = null;
 const registeredModels = new Map();
@@ -176,25 +176,25 @@ function saveGenerationResume(task) {
     }
 }
 
-function readRollbackSession() {
+function readCandidateSelection() {
     try {
-        return JSON.parse(globalThis.sessionStorage.getItem(ROLLBACK_SESSION_KEY));
+        return JSON.parse(globalThis.sessionStorage.getItem(CANDIDATE_SELECTION_KEY));
     } catch {
         return null;
     }
 }
 
-function rememberRollbackSession(session, moduleTarget) {
+function rememberCandidateSelection(session) {
     try {
         if (session) {
-            globalThis.sessionStorage.setItem(ROLLBACK_SESSION_KEY, JSON.stringify({
-                sessionId: session.sessionId, moduleTarget
+            globalThis.sessionStorage.setItem(CANDIDATE_SELECTION_KEY, JSON.stringify({
+                sessionId: session.sessionId, moduleTarget: session.moduleId
             }));
         } else {
-            globalThis.sessionStorage.removeItem(ROLLBACK_SESSION_KEY);
+            globalThis.sessionStorage.removeItem(CANDIDATE_SELECTION_KEY);
         }
     } catch {
-        // 页面仍可通过宿主的生成历史读取回滚结果。
+        // 页面仍可通过宿主的生成历史选择候选。
     }
 }
 
@@ -407,6 +407,30 @@ export function normalizeCodegenSessions(input) {
         .filter((session) => session.sessionId)
         .sort((left, right) =>
             sessionTimestamp(right.updatedAt) - sessionTimestamp(left.updatedAt));
+}
+
+export function moduleCandidateVersions(input, moduleId) {
+    if (!moduleId) return [];
+    return normalizeCodegenSessions(input)
+        .filter((session) => session.mode === "module" && session.moduleId === moduleId
+            && (isReadyModuleCandidate(session) || session.status === "APPLIED"))
+        .sort((left, right) => sessionTimestamp(left.createdAt) - sessionTimestamp(right.createdAt)
+            || left.sessionId.localeCompare(right.sessionId))
+        .map((session, index) => ({ ...session, number: index + 1 }))
+        .reverse();
+}
+
+function isReadyModuleCandidate(session) {
+    return session?.mode === "module" && Boolean(session.moduleId && session.sessionId)
+        && session.status === "GENERATED" && session.buildStatus === "READY";
+}
+
+export function nextModuleCandidate(target, task, session) {
+    if (target?.mode !== "module" || task?.mode !== "module" || task.planning || task.error || task.cancelled
+            || target.moduleTarget !== (task.moduleTarget ?? "")
+            || target.sourceSessionId !== (task.sourceSessionId ?? "")
+            || task.sessionId !== session?.sessionId || !isReadyModuleCandidate(session)) return null;
+    return { moduleTarget: session.moduleId, sourceSessionId: session.sessionId };
 }
 
 export function selectCodegenSession(input, {
@@ -684,17 +708,20 @@ export default async function mount(root, context) {
     root.dataset.moduleCatalogSize = String(listOf(context.moduleCatalog).length);
     root.dataset.themeCatalogSize = String(listOf(context.themeCatalog).length);
     latestGeneration ??= resumeGeneration();
-    const rollbackSession = readRollbackSession();
+    const candidateSelection = readCandidateSelection();
+    const running = latestGeneration && !latestGeneration.finishedAt;
+    const rememberedModule = !running && candidateSelection?.moduleTarget
+        ? candidateSelection : null;
     const state = {
         mode: latestGeneration?.mode ?? "module",
-        moduleTarget: latestGeneration?.moduleTarget ?? rollbackSession?.moduleTarget ?? modules[0]?.moduleId ?? "",
-        sourceSessionId: latestGeneration?.sourceSessionId ?? "",
+        moduleTarget: rememberedModule?.moduleTarget ?? latestGeneration?.moduleTarget ?? modules[0]?.moduleId ?? "",
+        sourceSessionId: rememberedModule?.sessionId ?? latestGeneration?.sourceSessionId ?? "",
         motionTarget: latestGeneration?.motionTarget ?? "framework",
         themeId: latestGeneration?.themeId ?? initialThemeId,
         showPlanStatus: planStatusEnabled(),
         generationView: latestGeneration?.mode === "module" && (latestGeneration.planning === false
             || latestGeneration.planTaskId && !latestGeneration.planning) ? "build" : "plan",
-        modulePrompt: latestGeneration?.mode === "module" ? latestGeneration.prompt ?? "" : "",
+        modulePrompt: running && latestGeneration.mode === "module" ? latestGeneration.prompt ?? "" : "",
         motionPrompt: latestGeneration?.mode === "motion" ? latestGeneration.prompt ?? "" : "",
         status: "",
         session: null,
@@ -1033,6 +1060,49 @@ export default async function mount(root, context) {
         }
     }
 
+    function activateModuleCandidate(session) {
+        ++state.sessionRequestId;
+        state.sessionLoading = false;
+        state.moduleTarget = session.moduleId;
+        state.sourceSessionId = session.sessionId;
+        state.moduleTargetExpanded = false;
+        state.interfaceSearch = "";
+        state.interfaceKind = "";
+        state.generationView = "plan";
+        rememberCandidateSelection(session);
+        applySession(session);
+    }
+
+    async function selectModuleCandidateVersion(version) {
+        if (state.busy || state.planOperation || state.sessionLoading || state.readingAttachments) return;
+        const requestId = ++state.sessionRequestId;
+        const moduleId = version.moduleId;
+        state.sessionLoading = true;
+        render();
+        try {
+            // Each successful build owns an independent snapshot. Select it, never rewrite it.
+            const candidate = normalizeCodegenSession(await request(
+                "/api/codegen/sessions/" + encodeURIComponent(version.sessionId)
+            ));
+            if (!root.isConnected || state.mode !== "module" || requestId !== state.sessionRequestId) return;
+            if (!isReadyModuleCandidate(candidate) || candidate.moduleId !== moduleId
+                    || candidate.sessionId !== version.sessionId) {
+                throw new Error("这个候选版本已不可用，请选择其他版本。");
+            }
+            if (state.generation?.mode === "module") latestGeneration = state.generation = null;
+            activateModuleCandidate(candidate);
+            notify("已切换到候选版本 V" + version.number + "，正式模块未更改。");
+        } catch (error) {
+            if (root.isConnected && requestId === state.sessionRequestId) notify(error.message, { error: true });
+        } finally {
+            if (root.isConnected && (requestId === state.sessionRequestId
+                    || state.sourceSessionId === version.sessionId)) {
+                state.sessionLoading = false;
+                render();
+            }
+        }
+    }
+
     async function restoreSession({
         mode = state.mode,
         moduleId = state.moduleTarget,
@@ -1057,6 +1127,11 @@ export default async function mount(root, context) {
                     ?? selectCodegenSession(sessions, { mode, moduleId, allowFallback });
             if (!selected) {
                 state.session = null;
+                if (mode === "module" && sourceSessionId === state.sourceSessionId && sourceSessionId) {
+                    state.sourceSessionId = "";
+                    if (!selectedModule()) state.moduleTarget = "";
+                    rememberCandidateSelection(null);
+                }
                 return;
             }
             const payload = await request(
@@ -1236,7 +1311,18 @@ export default async function mount(root, context) {
                         task.buildEvents ??= [];
                         task.buildEvents.push({ status: task.session.buildStatus, at: task.session.updatedAt });
                     }
-                    if (state.mode === task.mode) applySession(payload);
+                    const moduleTargetUnchanged = task.moduleTarget === state.moduleTarget
+                        && (task.sourceSessionId ?? "") === state.sourceSessionId;
+                    const nextCandidate = nextModuleCandidate(state, task, task.session);
+                    if (nextCandidate) {
+                        if (task.submittedDraft != null && state.modulePrompt === task.submittedDraft) {
+                            state.modulePrompt = "";
+                        }
+                        activateModuleCandidate(task.session);
+                    } else if (state.mode === task.mode && (task.mode !== "module"
+                            || (moduleTargetUnchanged && !state.sourceSessionId))) {
+                        applySession(payload);
+                    }
                     if (task.session.buildStatus === "FAILED") {
                         finishGeneration(task, task.session.buildMessage || "候选构建失败。", true);
                     } else if (task.session.buildStatus === "READY") {
@@ -1300,7 +1386,6 @@ export default async function mount(root, context) {
         }
         state.busy = true;
         if (kind === "module") {
-            rememberRollbackSession(null);
             state.generationView = planning ? "plan" : "build";
         }
         if (attachments.length) state.attachments = [];
@@ -1310,7 +1395,7 @@ export default async function mount(root, context) {
             mode: kind,
             planning: kind === "module" && planning,
             prompt,
-            submittedDraft: kind === "module" && planning ? state.modulePrompt : null,
+            submittedDraft: kind === "module" ? state.modulePrompt : null,
             moduleTarget,
             sourceSessionId,
             motionTarget: state.motionTarget,
@@ -1413,6 +1498,8 @@ export default async function mount(root, context) {
         };
         state.busy = true;
         state.generationView = "build";
+        ++state.sessionRequestId;
+        state.sessionLoading = false;
         latestGeneration = state.generation = task;
         render();
         const path = `/api/codegen/tasks/${task.planTaskId}/build`;
@@ -1558,6 +1645,7 @@ export default async function mount(root, context) {
             if (state.session?.mode === "module") {
                 state.moduleTarget = state.session.moduleId;
                 state.sourceSessionId = "";
+                rememberCandidateSelection(null);
             }
             state.status = "版本已应用；当前程序继续运行旧版本，下次启动使用新版本。";
         } catch (error) {
@@ -1583,7 +1671,6 @@ export default async function mount(root, context) {
                     + `/steps/${encodeURIComponent(step.stepId)}/rollback`,
                 { method: "POST", action: "rollback-codegen-step" }
             ), { previewChanged: true });
-            if (state.session?.mode === "module") rememberRollbackSession(state.session, state.moduleTarget);
             state.status = rollbackProgress(state.session)?.message || "步骤已连带回滚。";
             if (candidateBuilding.has(state.session?.buildStatus)) {
                 pollSession(state.session.sessionId);
@@ -1710,7 +1797,8 @@ export default async function mount(root, context) {
                 state.motionVersionsError = "";
                 render();
                 const task = state.generation;
-                if (task?.mode === mode && !task.finishedAt) {
+                if (task?.mode === mode && !task.finishedAt
+                        && !(mode === "module" && state.sourceSessionId)) {
                     if (task.session) {
                         applySession(task.session);
                         render();
@@ -1720,7 +1808,7 @@ export default async function mount(root, context) {
                         mode,
                         moduleId: mode === "module" ? state.moduleTarget : "",
                         sourceSessionId: mode === "module" ? state.sourceSessionId : "",
-                        preferredSessionId: (mode === "module" ? readRollbackSession()?.sessionId : "") ||
+                        preferredSessionId: (mode === "module" ? readCandidateSelection()?.sessionId : "") ||
                             (task?.mode === mode ? task.sessionId : ""),
                         allowFallback: true
                     });
@@ -1756,7 +1844,7 @@ export default async function mount(root, context) {
             item.addEventListener("click", () => {
                 closeModuleMirror();
                 if (state.generation?.mode === "module") latestGeneration = state.generation = null;
-                rememberRollbackSession(null);
+                rememberCandidateSelection(sourceSessionId ? { sessionId: sourceSessionId, moduleId: id } : null);
                 state.moduleTarget = id;
                 state.sourceSessionId = sourceSessionId;
                 state.interfaceSearch = "";
@@ -1781,7 +1869,7 @@ export default async function mount(root, context) {
         state.moduleSessions.forEach((session) => {
             const { moduleId, sessionId, status, createdAt } = session;
             if (!moduleId) return;
-            if (status === "GENERATED") {
+            if (isReadyModuleCandidate(session)) {
                 const title = modules.find((module) => module.moduleId === moduleId)?.title ?? moduleId;
                 const time = sessionTimestamp(createdAt) ? new Date(createdAt).toLocaleString() : "";
                 const description = [title, time].filter(Boolean).join(" · ");
@@ -2426,13 +2514,44 @@ export default async function mount(root, context) {
         );
         const body = make("div", "module-codegen-ui-revision-body");
         body.append(buildPlanHistory());
+        const versions = moduleCandidateVersions(state.moduleSessions, state.moduleTarget || session?.moduleId);
+        if (versions.length) {
+            const history = make("div", "module-codegen-ui-version-list is-candidate-history");
+            history.append(make("span", "module-codegen-ui-label", "候选版本"));
+            const currentId = state.sourceSessionId || session?.sessionId;
+            const currentNumber = versions.find((entry) => entry.sessionId === currentId)?.number;
+            for (const version of versions) {
+                const row = make("div", "module-codegen-ui-step-row");
+                const copy = make("div", "module-codegen-ui-step-copy");
+                const date = sessionTimestamp(version.createdAt)
+                    ? new Date(version.createdAt).toLocaleString() : version.sessionId.slice(0, 8);
+                copy.append(make("strong", "", "V" + version.number), make("span", "", date));
+                row.append(copy);
+                if (version.sessionId === currentId) {
+                    row.setAttribute("aria-current", "true");
+                    row.append(make("span", "module-codegen-ui-version-chip",
+                        version.status === "APPLIED" ? "已应用 · 当前记录" : "当前版本"));
+                } else if (version.status === "APPLIED") {
+                    row.append(make("span", "module-codegen-ui-version-chip", "已应用"));
+                } else {
+                    const label = currentNumber && version.number < currentNumber ? "回退到此版本" : "切换到此版本";
+                    const select = button(label, "route", "module-codegen-ui-button is-small");
+                    select.setAttribute("aria-label", label + " V" + version.number);
+                    select.disabled = state.busy || state.planOperation || state.sessionLoading || state.readingAttachments;
+                    select.addEventListener("click", () => void selectModuleCandidateVersion(version));
+                    row.append(select);
+                }
+                history.append(row);
+            }
+            body.append(history);
+        }
         if (state.sessionLoading) {
             body.append(make("p", "module-codegen-ui-empty", "正在恢复最近一次生成步骤…"));
         } else if (!session) {
             body.append(
                 make("p", "module-codegen-ui-empty", "尚无候选版本或生成步骤记录。"),
                 make("p", "module-codegen-ui-empty-small",
-                    "生成后每一步文件变更都会单独记录，并支持连带回滚。")
+                    "步骤只用于查看；回退以完整候选版本为单位。")
             );
         } else {
             const summary = make("div", "module-codegen-ui-build-summary");
@@ -2462,7 +2581,8 @@ export default async function mount(root, context) {
 
             const list = make("div", "module-codegen-ui-step-list");
             session.steps.forEach((step) => {
-                const row = make("div", "module-codegen-ui-step-row");
+                const details = make("details", "module-codegen-ui-version-step");
+                const row = make("summary", "module-codegen-ui-step-row");
                 const copy = make("div", "module-codegen-ui-step-copy");
                 copy.append(
                     make("strong", "", step.title),
@@ -2473,23 +2593,16 @@ export default async function mount(root, context) {
                     `module-codegen-ui-step-status is-${step.status.toLowerCase()}`
                 );
                 status.textContent = step.status;
-                const rollback = button(
-                    "回滚",
-                    "undo",
-                    "module-codegen-ui-icon-button"
-                );
-                rollback.title = "回滚此步及后续步骤";
-                rollback.setAttribute("aria-label", `回滚 ${step.title} 及后续步骤`);
-                rollback.disabled = state.busy || step.status === "ROLLED_BACK";
-                rollback.addEventListener("click", () => rollbackStep(step));
-                row.append(copy, status, rollback);
-                list.append(row);
+                row.append(copy, status);
+                const fullPath = make("p", "", step.path);
+                details.append(row, fullPath);
+                list.append(details);
             });
             body.append(list);
 
             if (session.versions.length) {
                 const history = make("div", "module-codegen-ui-version-list");
-                history.append(make("span", "module-codegen-ui-label", "历史版本"));
+                history.append(make("span", "module-codegen-ui-label", "正式版本记录"));
                 session.versions.slice(0, 5).forEach((version) => {
                     history.append(make(
                         "span",
@@ -3065,8 +3178,9 @@ export default async function mount(root, context) {
 
     function moduleGenerationTask() {
         const task = state.generation;
-        return task?.mode === "module" && task.moduleTarget === state.moduleTarget
-            && task.sourceSessionId === state.sourceSessionId ? task : null;
+        if (task?.mode !== "module") return null;
+        return (task.moduleTarget === state.moduleTarget && (task.sourceSessionId ?? "") === state.sourceSessionId)
+            || (task.finishedAt && task.sessionId && task.sessionId === state.sourceSessionId) ? task : null;
     }
 
     function reportStatusIcon(status, label) {
@@ -3082,8 +3196,7 @@ export default async function mount(root, context) {
         const report = make("section", "module-codegen-ui-module-report");
         report.append(make("strong", "", "AI 进度报告"));
         const session = state.session;
-        const current = moduleGenerationTask();
-        const task = current && (!current.sessionId || !session || current.sessionId === session.sessionId) ? current : null;
+        const task = moduleGenerationTask();
         const planRun = task?.planTaskId || task?.taskId;
         const active = activePlanVersion();
         const planVersion = !task?.planning || active?.id === planRun ? active : null;
@@ -3110,7 +3223,7 @@ export default async function mount(root, context) {
         };
 
         const planEvents = task?.planning ? task.events : task?.planEvents;
-        const steps = planVersion?.plan ?? (task?.planning ? task.plan : []);
+        const steps = planVersion?.plan ?? task?.plan ?? [];
         for (const { stage, step, index } of modulePlanReportCards(
             planEvents, steps, !task?.planning || Boolean(task.finishedAt)
         )) {
@@ -3364,7 +3477,8 @@ export default async function mount(root, context) {
             prompt.maxLength = 8000;
             prompt.value = state.modulePrompt;
             prompt.disabled = state.planOperation;
-            prompt.placeholder = version ? "说明希望怎样调整计划" : "描述模块功能、接口、风险确认和界面要求";
+            prompt.placeholder = version ? "说明希望怎样调整计划" : state.sourceSessionId
+                ? "描述希望在当前候选上修改什么" : "描述模块功能、接口、风险确认和界面要求";
             prompt.addEventListener("input", () => {
                 state.modulePrompt = prompt.value;
                 generateButton.lastElementChild.textContent = buttonLabel();
@@ -3527,7 +3641,7 @@ export default async function mount(root, context) {
                     task.message = "";
                     task.finishedAt = null;
                     task.startingBuild = false;
-                    applySession(response);
+                    if (state.mode === task.mode && !state.sourceSessionId) applySession(response);
                     saveGenerationResume(task);
                     pollGeneration(task);
                 } catch (error) {
@@ -5378,19 +5492,25 @@ export default async function mount(root, context) {
         closeModuleMirror();
     });
     mirrorLifecycle.observe(document, { childList: true, subtree: true });
-    if (state.generation?.session) applySession(state.generation.session);
+    if (state.generation?.session && (state.mode !== "module" || !state.sourceSessionId
+            || state.generation.session.sessionId === state.sourceSessionId)) {
+        applySession(state.generation.session);
+    }
     render();
     void refreshPlanBook().then(() => { if (root.isConnected) render(); });
     refreshModelState();
     if (state.mode === "module" && state.modelSource === "module") refreshGlobalAi();
     if (state.generation && !state.generation.finishedAt) {
+        if (state.mode === "module" && state.sourceSessionId && !state.session) {
+            void restoreSession({ mode: "module", sourceSessionId: state.sourceSessionId });
+        }
         pollGeneration(state.generation);
     } else {
         restoreSession({
             mode: state.mode,
             moduleId: state.moduleTarget,
             sourceSessionId: state.mode === "module" ? state.sourceSessionId : "",
-            preferredSessionId: (state.mode === "module" ? rollbackSession?.sessionId : "") ||
+            preferredSessionId: (state.mode === "module" ? candidateSelection?.sessionId : "") ||
                 state.generation?.sessionId,
             allowFallback: true
         });

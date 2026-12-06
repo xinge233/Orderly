@@ -885,7 +885,7 @@ class CodegenServiceTest {
                         "src/main/java/Timer.java", "class Timer {}"
                 ).forEach((path, body) -> steps.addObject().put("path", path).put("content", body));
             } else if ("module_timer".equals(target)) {
-                assertThat(payload.get("prompt")).isEqualTo("请在秒表和倒计时中加入标记功能");
+                assertThat(payload.get("prompt")).isIn("请在秒表和倒计时中加入标记功能", "从旧版本加入记录");
                 assertThat(payload).doesNotContainKey("sourceSessionId");
                 assertThat(files.get(css)).isEqualTo(".original { opacity: 1; }");
                 assertThat(files.get(script)).isEqualTo("export default function mount() {}");
@@ -917,6 +917,17 @@ class CodegenServiceTest {
             assertThat(Files.readString(childSource.resolve(css))).contains(".marks");
             assertThat(Files.readString(parentSource.resolve(css))).contains(".original");
             assertThat(Files.readString(childSource.resolve(script))).isEqualTo(Files.readString(parentSource.resolve(script)));
+            assertThat(context.moduleSource().resolve("module_timer")).doesNotExist();
+
+            assertThatThrownBy(() -> service.rollbackStep(child.sessionId(), child.steps().getFirst().stepId()))
+                    .isInstanceOfSatisfying(ApiException.class, error ->
+                            assertThat(error.code()).isEqualTo("CODEGEN_VERSION_ONLY_ROLLBACK"));
+            var branched = service.generate(moduleRequest("module_timer", parent.sessionId(), "从旧版本加入记录"));
+            assertThat(service.session(parent.sessionId()).status()).isEqualTo("GENERATED");
+            assertThat(service.session(child.sessionId()).status()).isEqualTo("GENERATED");
+            assertThat(service.session(branched.sessionId()).status()).isEqualTo("GENERATED");
+            assertThat(Files.readString(parentSource.resolve(css))).contains(".original").doesNotContain(".marks");
+            assertThat(Files.readString(childSource.resolve(css))).contains(".marks");
             assertThat(context.moduleSource().resolve("module_timer")).doesNotExist();
 
             assertThatThrownBy(() -> service.generate(moduleRequest("module_calendar", parent.sessionId(), "edit")))

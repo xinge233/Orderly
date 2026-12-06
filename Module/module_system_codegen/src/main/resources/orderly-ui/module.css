@@ -1018,6 +1018,23 @@
     padding-top: var(--space-2);
 }
 
+.module-codegen-ui-version-list.is-candidate-history {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+}
+
+.module-codegen-ui-version-step summary {
+    cursor: pointer;
+}
+
+.module-codegen-ui-version-step p {
+    margin: var(--space-1) var(--space-2) var(--space-2);
+    color: var(--color-text-soft);
+    font-size: 0.72rem;
+    overflow-wrap: anywhere;
+}
+
 .module-codegen-ui-version-chip {
     padding: 1px var(--space-2);
     border: 1px solid var(--color-line);

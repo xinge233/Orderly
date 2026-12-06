@@ -1368,6 +1368,10 @@ public class CodegenService {
 
     private SessionView rollbackStepLocked(String sessionId, String stepId) {
         CodegenSession session = requireSession(sessionId);
+        if ("module".equals(session.mode())) {
+            throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_VERSION_ONLY_ROLLBACK",
+                    "模块候选仅支持按版本回退，请在“版本与步骤”中选择候选版本");
+        }
         int targetIndex = -1;
         for (int index = 0; index < session.steps().size(); index++) {
             if (session.steps().get(index).stepId().equals(stepId)) {
