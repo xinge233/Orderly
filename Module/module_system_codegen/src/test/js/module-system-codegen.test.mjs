@@ -951,3 +951,35 @@ test("generation prompt Enter submits except modifiers or IME composition", asyn
     assert.match(code, /compositionstart/);
     assert.match(code, /!event\.repeat && !generateButton\.disabled\) generateButton\.click/);
 });
+
+test("preflight rejects empty standalone chatter but accepts short or numbered actions", () => {
+    for (const value of ["", " １。 ", "1", "嗯！", "测试", "优化一下", "OK"]) {
+        assert.equal(codegenModule.isConcreteModuleRequest(value), false, value);
+    }
+    for (const value of ["加搜索", "删除第 1 条", "新增测试面板"]) {
+        assert.equal(codegenModule.isConcreteModuleRequest(value), true, value);
+    }
+});
+
+test("annotation editor anchors to the selection and flips inward at the right-bottom edge", () => {
+    const outer = { left: 10, top: 20, width: 400, height: 300 };
+    const inner = { left: 30, top: 40, width: 360, height: 260 };
+    assert.deepEqual(codegenModule.previewNotePosition(outer, inner,
+        { x: .25, y: .25, height: .1 }, 180, 80), { left: 120, top: 121 });
+    assert.deepEqual(codegenModule.previewNotePosition(outer, inner,
+        { x: 1, y: 1, height: 0 }, 180, 80), { left: 210, top: 190 });
+});
+
+test("cancel confirmation expires and cannot follow a task into a different build", () => {
+    const task = { taskId: "proposal" };
+    assert.equal(codegenModule.moduleCancelDecision(task, "proposal", 5), "confirm");
+    task.cancelConfirm = { key: "proposal", expires: 4005 };
+    assert.equal(codegenModule.moduleCancelDecision(task, "proposal", 8), "cancel");
+    assert.equal(codegenModule.moduleCancelDecision(task, "proposal", 4005), "confirm");
+    Object.assign(task, { sessionId: "candidate", session: { buildId: "build-2", buildStatus: "BUILDING" } });
+    assert.equal(codegenModule.moduleCancelDecision(task, "proposal", 8), "ignore");
+    assert.equal(codegenModule.moduleCancelDecision(task, "candidate:build-1", 8), "ignore");
+    assert.equal(codegenModule.moduleCancelDecision(task, "candidate:build-2", 8), "confirm");
+    task.finishedAt = 9;
+    assert.equal(codegenModule.moduleCancelDecision(task, "candidate:build-2", 10), "ignore");
+});

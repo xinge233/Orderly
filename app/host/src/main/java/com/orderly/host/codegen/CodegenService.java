@@ -151,9 +151,45 @@ public class CodegenService {
     private final Map<String, Integer> candidateVersionCounters = new LinkedHashMap<>();
     // Access is serialized with generationTasks so review and build admission share one authority.
     private String activePlanId = "";
+    private final Map<String, PendingQuestion> questions = new LinkedHashMap<>();
+
+    private record PendingQuestion(GenerateRequest request, boolean planning, List<PlanItem> plan,
+                                   String planId, String activePlanId, PlanRevision revision, List<Clarification> history,
+                                   UUID answerId) {}
+    private record Clarification(String question, String answer) {}
+    private static final class NeedsClarification extends RuntimeException {
+        NeedsClarification(String question) { super(question); }
+    }
+
+    private void requireConcreteRequest(String value) {
+        String plain = java.text.Normalizer.normalize(trim(value), java.text.Normalizer.Form.NFKC)
+                .replaceAll("[\\p{P}\\s]+$", "").toLowerCase(Locale.ROOT);
+        if (plain.isBlank() || plain.matches("[\\p{Nd}]+") || Set.of("嗯", "哦", "好", "好的", "可以", "ok",
+                "测试", "test", "你好", "hello", "hi", "优化一下", "修改一下", "改一下").contains(plain)) {
+            throw invalidRequest("请说明要改什么，例如「给列表加搜索」。");
+        }
+    }
     private boolean synchronousModuleGeneration;
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private final Map<String, Object> sessionLocks = new ConcurrentHashMap<>();
+    private final Map<String, BuildControl> activeBuilds = new ConcurrentHashMap<>();
+
+    private static final class BuildControl {
+        final UUID id = UUID.randomUUID();
+        Thread worker;
+        volatile boolean cancelled;
+        boolean finalizing;
+        boolean cleanupUnverified;
+
+        void check() {
+            if (cancelled) throw new CancellationException();
+        }
+
+        synchronized void finalizeBuild() {
+            check();
+            finalizing = true;
+        }
+    }
     private final Map<String, PausedRepair> pausedRepairs = new LinkedHashMap<>();
     private final Map<String, Set<UUID>> inlinePreviewOwners = new ConcurrentHashMap<>();
     private final Set<String> standalonePreviews = ConcurrentHashMap.newKeySet();
@@ -239,6 +275,7 @@ public class CodegenService {
         validateRequest(request);
         boolean module = "module".equals(trim(request.mode()));
         if (module) {
+            requireConcreteRequest(request.prompt());
             synchronized (generationTasks) {
                 requirePlanIdle();
                 requireNoRejectedPlan(request);
@@ -246,7 +283,7 @@ public class CodegenService {
             }
         }
         try {
-            return generate(request, stage -> {}, usage -> {}, frame -> {}, UUID.randomUUID().toString(), null, List.of(), null);
+            return generate(request, stage -> {}, usage -> {}, frame -> {}, UUID.randomUUID().toString(), null, List.of(), null, List.of(), null);
         } finally {
             if (module) {
                 synchronized (generationTasks) {
@@ -279,7 +316,7 @@ public class CodegenService {
                 if (!planTaskId.equals(task.planTaskId()) || id.toString().equals(task.view().taskId())) continue;
                 var view = task.view();
                 if (view.status() == GenerationStatus.RUNNING || (view.status() == GenerationStatus.GENERATED
-                        && !"FAILED".equals(session(view.sessionId()).buildStatus()))) {
+                        && !Set.of("FAILED", "CANCELLED").contains(session(view.sessionId()).buildStatus()))) {
                     throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_PLAN_ALREADY_BUILDING", "该计划已有构建任务");
                 }
             }
@@ -424,10 +461,47 @@ public class CodegenService {
 
     private GenerationTaskView startGeneration(UUID id, GenerateRequest request, boolean planning,
                                                List<PlanItem> plan, String planTaskId, PlanRevision revision) {
+        return startGeneration(id, request, planning, plan, planTaskId, revision, List.of());
+    }
+
+    public GenerationTaskView answerQuestion(UUID id, String parentId, JsonNode body) {
+        if (!body.isObject() || body.size() != 1 || !body.path("answer").isTextual()) {
+            throw invalidRequest("回答格式无效");
+        }
+        String answer = checkedPlanText(body.path("answer").textValue(), 8000);
+        if (answer.isBlank()) throw invalidRequest("请填写回答");
+        synchronized (generationTasks) {
+            PendingQuestion pending = questions.get(parentId);
+            if (pending == null || (pending.answerId() == null
+                    ? !activePlanId.equals(pending.activePlanId()) : !pending.answerId().equals(id))) {
+                throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_QUESTION_EXPIRED", "该追问已失效，请重新提交需求");
+            }
+            var history = new ArrayList<>(pending.history());
+            history.add(new Clarification(generationTask(parentId).message(), answer));
+            GenerationTaskView result = startGeneration(id, pending.request(), pending.planning(), pending.plan(),
+                    pending.planId(), pending.revision(), List.copyOf(history));
+            if (questions.containsKey(parentId)) {
+                questions.put(parentId, new PendingQuestion(pending.request(), pending.planning(), pending.plan(),
+                        pending.planId(), pending.activePlanId(), pending.revision(), pending.history(), id));
+            }
+            return result;
+        }
+    }
+
+    private GenerationTaskView startGeneration(UUID id, GenerateRequest request, boolean planning,
+                                               List<PlanItem> plan, String planTaskId, PlanRevision revision,
+                                               List<Clarification> clarifications) {
         validateRequest(request);
+        if ("module".equals(trim(request.mode())) && plan.isEmpty() && clarifications.isEmpty()) {
+            if (revision == null) requireConcreteRequest(request.prompt());
+            else if (revision.reviews().isEmpty() || !revision.instruction().isBlank()) {
+                requireConcreteRequest(revision.instruction());
+            }
+        }
         String taskId = id.toString();
         String requestHash = revision == null ? generationRequestHash(request) + ":" + planning + ":" + planTaskId
                 : revisionRequestHash(planTaskId, revision.instruction());
+        if (!clarifications.isEmpty()) requestHash += ":" + generationRequestHash(clarifications);
         synchronized (generationTasks) {
             GenerationTask existing = generationTasks.get(taskId);
             if (existing != null) {
@@ -454,7 +528,9 @@ public class CodegenService {
             var task = new GenerationTaskView(taskId, request.mode().trim(), GenerationStatus.RUNNING,
                     GenerationStage.PREPARING, started, "", "", List.of(first), null, List.of(), planning, plan);
             String diagnosticId = UUID.randomUUID().toString();
-            var worker = new FutureTask<Void>(() -> runGeneration(taskId, request, diagnosticId, planning, plan, revision), null);
+            String planAtStart = activePlanId;
+            var worker = new FutureTask<Void>(() -> runGeneration(taskId, request, diagnosticId, planning,
+                    plan, revision, clarifications, planAtStart), null);
             generationTasks.put(taskId, new GenerationTask(requestHash, task, worker, diagnosticId, planning ? request : null, planTaskId));
             try {
                 workers.execute(worker);
@@ -465,7 +541,7 @@ public class CodegenService {
             }
             if (generationTasks.size() > MAX_GENERATION_TASKS) {
                 generationTasks.keySet().stream().filter(key -> !key.equals(activePlanId)).findFirst()
-                        .ifPresent(generationTasks::remove);
+                         .ifPresent(key -> { generationTasks.remove(key); questions.remove(key); });
             }
             return task;
         }
@@ -493,10 +569,18 @@ public class CodegenService {
     public GenerationTaskView cancelGeneration(String taskId) {
         synchronized (generationTasks) {
             GenerationTaskView view = generationTask(taskId);
+            if (view.status() == GenerationStatus.NEEDS_CLARIFICATION) {
+                PendingQuestion pending = questions.get(taskId);
+                if (pending != null && pending.answerId() == null) {
+                    questions.remove(taskId);
+                    updateGenerationTask(taskId, GenerationStatus.CANCELLED, null, "", "");
+                }
+                return generationTask(taskId);
+            }
             if (view.status() != GenerationStatus.RUNNING) {
                 return view;
             }
-            if (!view.planning() && view.stage() == GenerationStage.VALIDATING) {
+            if ("motion".equals(view.mode()) && view.stage() == GenerationStage.VALIDATING) {
                 throw new ApiException(HttpStatus.CONFLICT, "CODEGEN_GENERATION_ALREADY_RECEIVED",
                         "完整提案已返回，正在校验候选");
             }
@@ -510,14 +594,28 @@ public class CodegenService {
     }
 
     private void runGeneration(String taskId, GenerateRequest request, String diagnosticId,
-                               boolean planning, List<PlanItem> plan, PlanRevision revision) {
+                               boolean planning, List<PlanItem> plan, PlanRevision revision,
+                               List<Clarification> clarifications, String planAtStart) {
         try {
             SessionView session = generate(request, stage -> advanceGeneration(taskId, stage),
                     usage -> recordModelUsage(taskId, usage),
-                    frame -> recordPreviewFrame(taskId, frame), diagnosticId, planning ? taskId : null, plan, revision);
+                    frame -> recordPreviewFrame(taskId, frame), diagnosticId, planning ? taskId : null, plan, revision, clarifications, taskId);
             updateGenerationTask(taskId, GenerationStatus.GENERATED, null, session.sessionId(), "");
             LOGGER.info("codegen_task diagnosticId={} outcome=candidate_created sessionId={}",
                     diagnosticId, session.sessionId());
+        } catch (NeedsClarification question) {
+            synchronized (generationTasks) {
+                GenerationTask task = generationTasks.get(taskId);
+                if (task == null || task.view().status() != GenerationStatus.RUNNING) return;
+                GenerationTaskView old = task.view();
+                var clean = new GenerationTaskView(old.taskId(), old.mode(), old.status(), old.stage(),
+                        old.startedAt(), "", "", old.events(), old.modelUsage(), List.of(), old.planning(), List.of());
+                generationTasks.put(taskId, new GenerationTask(task.requestHash(), clean, task.worker(),
+                        task.diagnosticId(), task.request(), task.planTaskId()));
+                questions.put(taskId, new PendingQuestion(request, planning, plan, task.planTaskId(), planAtStart,
+                        revision, clarifications, null));
+                updateGenerationTask(taskId, GenerationStatus.NEEDS_CLARIFICATION, null, "", question.getMessage());
+            }
         } catch (PlanReady result) {
             synchronized (generationTasks) {
                 GenerationTask task = generationTasks.get(taskId);
@@ -622,12 +720,14 @@ public class CodegenService {
                                       String sessionId, String message) {
         synchronized (generationTasks) {
             GenerationTask task = generationTasks.get(taskId);
-            if (task == null || task.view().status() != GenerationStatus.RUNNING) {
-                return;
-            }
+            if (task == null) return;
+            boolean dismissingQuestion = task.view().status() == GenerationStatus.NEEDS_CLARIFICATION
+                    && status == GenerationStatus.CANCELLED;
+            if (task.view().status() != GenerationStatus.RUNNING && !dismissingQuestion) return;
             GenerationTaskView previous = task.view();
             var current = stage == null ? previous.stage() : stage;
             var events = new ArrayList<>(previous.events());
+            if (dismissingQuestion) events.removeLast();
             events.add(new ProgressEvent(events.size() + 1, current, status, Instant.now().toString()));
             var view = new GenerationTaskView(taskId, previous.mode(), status,
                     current, previous.startedAt(), sessionId, message, List.copyOf(events), previous.modelUsage(),
@@ -686,7 +786,17 @@ public class CodegenService {
 
     public record ProgressEvent(int sequence, GenerationStage stage, GenerationStatus status, String at) {}
 
-    public enum GenerationStatus { RUNNING, PLANNED, GENERATED, NO_CANDIDATE, FAILED, CANCELLED }
+    private static void checkClarification(JsonNode value) {
+        if (!value.isObject() || !value.has("question")) return;
+        JsonNode question = value.path("question");
+        if (value.size() != 1 || !question.isTextual() || question.textValue().isBlank()
+                || question.textValue().length() > 500 || question.textValue().lines().count() != 1) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "CODEGEN_INVALID_PLAN", "模型追问格式无效");
+        }
+        throw new NeedsClarification(question.textValue().strip());
+    }
+
+    public enum GenerationStatus { RUNNING, PLANNED, GENERATED, NO_CANDIDATE, NEEDS_CLARIFICATION, FAILED, CANCELLED }
 
     public enum GenerationStage { PREPARING, WAITING_FOR_MODEL, MODEL_OUTPUT, VALIDATING }
 
@@ -754,7 +864,8 @@ public class CodegenService {
     private SessionView generate(GenerateRequest request, Consumer<GenerationStage> progress,
                                  Consumer<CodegenProposalRunner.ModelUsage> usage,
                                  Consumer<JsonNode> preview, String diagnosticId, String planningTask,
-                                 List<PlanItem> plan, PlanRevision revision) {
+                                 List<PlanItem> plan, PlanRevision revision,
+                                 List<Clarification> clarifications, String runningTaskId) {
         String mode = request.mode().trim();
         String target = trim(request.targetModuleId());
         String themeId = trim(request.themeId());
@@ -787,7 +898,8 @@ public class CodegenService {
                 reference = resolved.sourceRoot();
             }
             return generateCandidate(request, progress, usage, preview, diagnosticId, resolved,
-                    sessionId, workspace, formalSourceHash, inheritedSteps, snapshotTextFiles(reference), planningTask, plan, revision);
+                    sessionId, workspace, formalSourceHash, inheritedSteps, snapshotTextFiles(reference), planningTask, plan, revision,
+                    clarifications, runningTaskId);
         } catch (RuntimeException failure) {
             if (Files.isDirectory(workspace, LinkOption.NOFOLLOW_LINKS)
                     && !Files.exists(sessionsDirectory.resolve(sessionId + ".json"), LinkOption.NOFOLLOW_LINKS)) {
@@ -806,7 +918,8 @@ public class CodegenService {
                                           Consumer<JsonNode> preview, String diagnosticId, Target resolved,
                                           String sessionId, Path workspace, String formalSourceHash,
                                           List<CodegenStep> inheritedSteps, ReferenceSnapshot snapshot,
-                                          String planningTask, List<PlanItem> plan, PlanRevision revision) {
+                                          String planningTask, List<PlanItem> plan, PlanRevision revision,
+                                          List<Clarification> clarifications, String runningTaskId) {
         String mode = request.mode().trim();
         String themeId = trim(request.themeId());
         Map<String, String> currentFiles = snapshot.files();
@@ -857,6 +970,9 @@ public class CodegenService {
         }
 
         if (!plan.isEmpty()) payload.put("plan", plan);
+        boolean mayAsk = runningTaskId != null && "module".equals(mode) && plan.isEmpty() && clarifications.size() < 5;
+        if (mayAsk) payload.put("allowClarification", true);
+        if (!clarifications.isEmpty()) payload.put("clarifications", clarifications);
         if (planningTask != null) {
             JsonNode contract = readSchema(PREVIEW_FRAME_SCHEMA);
             JsonNode schema = contract.path("$defs").path("planItems");
@@ -867,6 +983,7 @@ public class CodegenService {
             JsonNode result = proposalRunner.propose(payload, () -> progress.accept(GenerationStage.MODEL_OUTPUT),
                     diagnosticId, usage, frame -> recordPlanItem(planningTask, frame.path("planItem"), schema, contract));
             progress.accept(GenerationStage.VALIDATING);
+            if (mayAsk) checkClarification(result);
             JsonNode items = result.path("plan");
             if (!result.isObject() || result.size() != 1 || !matchesProposalSchema(items, schema, contract) || items.isEmpty()) {
                 throw new ApiException(HttpStatus.BAD_GATEWAY, "CODEGEN_INVALID_PLAN", "模型返回的计划不符合格式");
@@ -900,6 +1017,7 @@ public class CodegenService {
         JsonNode proposal = proposalRunner.propose(
                 payload, () -> progress.accept(GenerationStage.MODEL_OUTPUT), diagnosticId, usage, previewSink);
         progress.accept(GenerationStage.VALIDATING);
+        if (mayAsk) checkClarification(proposal);
         String kind = proposal.path("kind").asText("CANDIDATE");
         if (proposal.has("kind")) {
             boolean valid = false;
@@ -1041,33 +1159,42 @@ public class CodegenService {
                 now,
                 null
         );
-        saveSession(session);
-        journal.append(
-                "CODEGEN",
-                "MODULE_CONTROL",
-                sessionId,
-                null,
-                SystemModulePolicy.CODEGEN_MODULE_ID,
-                "generate",
-                "GENERATED",
-                "已生成候选文件步骤：" + steps.size()
-        );
-        if (!pauseMessage.isEmpty()) {
-            rememberRepair(sessionId, repair, pausePoint);
-        } else if (requiresBuild(session)) {
-            buildAsync(sessionId, repair);
-        } else {
-            String finishedAt = Instant.now().toString();
-            saveSession(session.withBuild(
-                    new BuildState(
-                            "READY",
-                            "主题候选无需 JAR 构建",
-                            "",
-                            now,
-                            finishedAt
-                    ),
-                    finishedAt
-            ));
+        synchronized (generationTasks) {
+            if (runningTaskId != null && (!generationTasks.containsKey(runningTaskId)
+                    || generationTasks.get(runningTaskId).view().status() != GenerationStatus.RUNNING)) {
+                throw new CancellationException();
+            }
+            saveSession(session);
+            journal.append(
+                    "CODEGEN",
+                    "MODULE_CONTROL",
+                    sessionId,
+                    null,
+                    SystemModulePolicy.CODEGEN_MODULE_ID,
+                    "generate",
+                    "GENERATED",
+                    "已生成候选文件步骤：" + steps.size()
+            );
+            if (!pauseMessage.isEmpty()) {
+                rememberRepair(sessionId, repair, pausePoint);
+            } else if (requiresBuild(session)) {
+                buildAsync(sessionId, repair);
+            } else {
+                String finishedAt = Instant.now().toString();
+                saveSession(session.withBuild(
+                        new BuildState(
+                                "READY",
+                                "主题候选无需 JAR 构建",
+                                "",
+                                now,
+                                finishedAt
+                        ),
+                        finishedAt
+                ));
+            }
+            if (runningTaskId != null) {
+                updateGenerationTask(runningTaskId, GenerationStatus.GENERATED, null, sessionId, "");
+            }
         }
         return view(requireSession(sessionId));
     }
@@ -1513,7 +1640,7 @@ public class CodegenService {
 
     private static Map<String, Object> repairPayload(Map<String, Object> payload) {
         Map<String, Object> repair = new LinkedHashMap<>(payload);
-        for (String key : List.of("attachments", "interactivePreview", "files", "plan", "omittedReferenceFiles")) {
+        for (String key : List.of("attachments", "interactivePreview", "files", "plan", "omittedReferenceFiles", "allowClarification")) {
             repair.remove(key);
         }
         return repair;
@@ -1620,7 +1747,21 @@ public class CodegenService {
         buildAsync(sessionId, null);
     }
 
+    public boolean cancelBuild(String sessionId, UUID buildId) {
+        BuildControl control = activeBuilds.get(sessionId);
+        if (control == null || !control.id.equals(buildId)) return false;
+        synchronized (control) {
+            if (control.finalizing || activeBuilds.get(sessionId) != control) return false;
+            if (!control.cancelled) {
+                control.cancelled = true;
+                if (control.worker != null) control.worker.interrupt();
+            }
+            return true;
+        }
+    }
+
     private void buildAsync(String sessionId, BuildRepair repair) {
+        BuildControl control = new BuildControl();
         synchronized (lockFor(sessionId)) {
             CodegenSession session = requireSession(sessionId);
             if (!"STOPPED".equals(session.preview().status())) {
@@ -1633,15 +1774,47 @@ public class CodegenService {
                     new BuildState("QUEUED", "等待构建", "", "", ""),
                     session.updatedAt()
             ));
+            activeBuilds.put(sessionId, control);
         }
-        workers.submit(() -> {
-            synchronized (lockFor(sessionId)) {
-                runBuild(sessionId, repair);
-            }
-        });
+        try {
+            workers.submit(() -> {
+                synchronized (lockFor(sessionId)) {
+                    if (activeBuilds.get(sessionId) != control) return;
+                    synchronized (control) { control.worker = Thread.currentThread(); }
+                    try {
+                        control.check();
+                        runBuild(sessionId, repair, control);
+                    } catch (CancellationException ignored) {
+                        // Persist cancellation only after the build worker has stopped.
+                    } finally {
+                        synchronized (control) {
+                            control.worker = null;
+                            Thread.interrupted();
+                            try {
+                                if (control.cancelled) {
+                                    CodegenSession session = requireSession(sessionId);
+                                    String now = Instant.now().toString();
+                                    synchronized (pausedRepairs) { pausedRepairs.remove(sessionId); }
+                                    saveSession(session.withBuild(new BuildState(control.cleanupUnverified ? "FAILED" : "CANCELLED",
+                                            control.cleanupUnverified ? "未能确认 Maven 进程退出" : "已取消构建",
+                                            "", session.build().startedAt(), now), now));
+                                }
+                            } finally {
+                                activeBuilds.remove(sessionId, control);
+                            }
+                        }
+                    }
+                }
+            });
+        } catch (RejectedExecutionException exception) {
+            activeBuilds.remove(sessionId, control);
+            String now = Instant.now().toString();
+            saveSession(requireSession(sessionId).withBuild(
+                    new BuildState("FAILED", "构建器当前无法接收任务", "", "", now), now));
+        }
     }
 
-    private void runBuild(String sessionId, BuildRepair repair) {
+    private void runBuild(String sessionId, BuildRepair repair, BuildControl control) {
         CodegenSession session = requireSession(sessionId);
         String startedAt = Instant.now().toString();
         saveSession(session.withBuild(
@@ -1653,6 +1826,7 @@ public class CodegenService {
             if (!requiresBuild(session)) {
                 validateMotionVariables(session.steps(), workspace, true,
                         sharedMotionVariables(session.themeId(), true));
+                control.finalizeBuild();
                 saveSession(session.withBuild(
                         new BuildState(
                                 "READY",
@@ -1668,7 +1842,7 @@ public class CodegenService {
             if (repair != null && session.interfaces().isEmpty()) {
                 var steps = new ArrayList<>(session.steps());
                 try {
-                    JsonNode contract = repairCandidateContract(repair.goal(), ignored -> {}, ignored -> {},
+                    JsonNode contract = repairCandidateContract(repair.goal(), ignored -> control.check(), ignored -> {},
                             workspace, session.moduleId(), steps, repair.payload(), repair.budget());
                     normalizeGeneratedModule(workspace, session.moduleId(), steps,
                             textValue(contract.path("queries").path(0).path("id")));
@@ -1689,6 +1863,7 @@ public class CodegenService {
             }
             Path jar;
             while (true) {
+                control.check();
                 Path buildRoot = buildsDirectory
                         .resolve(sessionId)
                         .resolve("compile-" + UUID.randomUUID())
@@ -1697,9 +1872,11 @@ public class CodegenService {
                 copyDirectory(workspace, buildRoot, true);
                 patchParentRelativePath(buildRoot.resolve("pom.xml"));
                 try {
-                    jar = runMavenPackage(buildRoot, session.moduleId());
+                    control.check();
+                    jar = runMavenPackage(buildRoot, session.moduleId(), control);
                     break;
                 } catch (CandidateCompileFailure error) {
+                    control.check();
                     if (repair == null) throw error;
                     CandidateDiagnostic diagnostic = error.diagnostic;
                     var steps = new ArrayList<>(requireSession(sessionId).steps());
@@ -1715,7 +1892,7 @@ public class CodegenService {
                             + repair.budget().nextLabel(diagnostic),
                             "", startedAt, ""), Instant.now().toString()));
                     try {
-                        boolean changed = repairFile(repair.goal(), ignored -> {}, ignored -> {}, workspace,
+                        boolean changed = repairFile(repair.goal(), ignored -> control.check(), ignored -> {}, workspace,
                                 session.moduleId(), steps, repair.payload(), repair.budget(), diagnostic,
                                 stepIndex, error.compilerKind);
                         if (changed) {
@@ -1729,6 +1906,7 @@ public class CodegenService {
                     }
                 }
             }
+            control.finalizeBuild();
             Path artifactDirectory = artifactsDirectory.resolve(sessionId);
             Files.createDirectories(artifactDirectory);
             Path artifact = artifactDirectory.resolve(session.moduleId() + ".jar");
@@ -1755,6 +1933,7 @@ public class CodegenService {
                     "候选模块构建成功"
             );
         } catch (RuntimeException exception) {
+            control.finalizeBuild();
             String message = safeMessage(exception);
             CodegenSession failed = requireSession(sessionId).withBuild(
                     new BuildState(
@@ -1778,6 +1957,7 @@ public class CodegenService {
                     message
             );
         } catch (IOException exception) {
+            control.finalizeBuild();
             String message = "写入候选构建产物失败";
             CodegenSession failed = requireSession(sessionId).withBuild(
                     new BuildState(
@@ -1793,7 +1973,24 @@ public class CodegenService {
         }
     }
 
-    private Path runMavenPackage(Path buildRoot, String moduleId) {
+    private static boolean stopMavenProcess(Process process) {
+        try {
+            List<ProcessHandle> descendants = process.descendants().toList();
+            descendants.reversed().forEach(ProcessHandle::destroyForcibly);
+            process.destroyForcibly();
+            CompletableFuture<?>[] exits = Stream.concat(descendants.stream(), Stream.of(process.toHandle()))
+                    .filter(ProcessHandle::isAlive).map(ProcessHandle::onExit).toArray(CompletableFuture[]::new);
+            CompletableFuture.allOf(exits).get(5, TimeUnit.SECONDS);
+            return true;
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException | RuntimeException exception) {
+            return false;
+        }
+    }
+
+    private Path runMavenPackage(Path buildRoot, String moduleId, BuildControl control) {
         Path pom = buildRoot.resolve("pom.xml");
         if (!Files.isRegularFile(pom, LinkOption.NOFOLLOW_LINKS)) {
             throw new IllegalStateException("候选模块缺少 pom.xml");
@@ -1816,6 +2013,10 @@ public class CodegenService {
         Process process;
         try {
             process = builder.start();
+        } catch (IOException exception) {
+            throw new IllegalStateException("无法启动 Maven 候选构建", exception);
+        }
+        try {
             CompletableFuture<byte[]> outputFuture = CompletableFuture.supplyAsync(() -> {
                 try {
                     return process.getInputStream().readNBytes(1_000_000);
@@ -1824,7 +2025,7 @@ public class CodegenService {
                 }
             });
             if (!process.waitFor(180, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
+                control.cleanupUnverified = !stopMavenProcess(process);
                 throw new IllegalStateException("候选模块构建超时");
             }
             byte[] output = outputFuture.join();
@@ -1834,9 +2035,8 @@ public class CodegenService {
                 if (compilation != null) throw compilation;
                 throw new IllegalStateException("Maven 候选构建失败，请检查依赖或本地构建环境；未触发自动修复。");
             }
-        } catch (IOException exception) {
-            throw new IllegalStateException("无法启动 Maven 候选构建", exception);
         } catch (InterruptedException exception) {
+            control.cleanupUnverified = !stopMavenProcess(process);
             Thread.currentThread().interrupt();
             throw new IllegalStateException("候选模块构建已中断");
         }
@@ -3632,6 +3832,7 @@ public class CodegenService {
                 .filter(version -> version.targetKey().equals(versionTargetKey(session)))
                 .sorted(Comparator.comparing(CodegenVersion::createdAt).reversed())
                 .toList();
+        BuildControl build = activeBuilds.get(session.sessionId());
         return new SessionView(
                 session.sessionId(),
                 session.mode(),
@@ -3651,7 +3852,9 @@ public class CodegenService {
                 session.createdAt(),
                 session.updatedAt(),
                 session.candidateNumber(),
-                repairState(session)
+                repairState(session),
+                build == null ? "" : build.id.toString(),
+                build != null && build.cancelled && Set.of("QUEUED", "BUILDING").contains(session.build().status())
         );
     }
 
@@ -3816,7 +4019,7 @@ public class CodegenService {
                 .contains("win");
     }
 
-    private ApiException invalidRequest(String message) {
+    private static ApiException invalidRequest(String message) {
         return new ApiException(HttpStatus.BAD_REQUEST, "CODEGEN_INVALID_REQUEST", message);
     }
 
@@ -4293,7 +4496,9 @@ public class CodegenService {
             String createdAt,
             String updatedAt,
             Integer candidateNumber,
-            String repairState
+            String repairState,
+            String buildId,
+            boolean buildCancelling
     ) {
         public SessionView {
             steps = List.copyOf(steps == null ? List.of() : steps);

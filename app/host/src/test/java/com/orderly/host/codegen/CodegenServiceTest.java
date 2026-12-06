@@ -472,6 +472,64 @@ class CodegenServiceTest {
         }
     }
 
+    @Test
+    void rejectsUnrelatedCodegenInputBeforeCallingTheModel() throws Exception {
+        var context = contextWithTheme();
+        var runner = mock(CodegenProposalRunner.class);
+        var service = service(context, runner, mock(CodegenPreviewService.class));
+        try {
+            for (String prompt : List.of("1", "１。", "嗯", "测试", "优化一下")) {
+                var req = moduleRequest("", null, prompt);
+                assertThatThrownBy(() -> service.startPlan(UUID.randomUUID(), req))
+                        .isInstanceOf(ApiException.class).hasMessageContaining("请说明要改什么");
+                assertThatThrownBy(() -> service.startGeneration(UUID.randomUUID(), req))
+                        .isInstanceOf(ApiException.class).hasMessageContaining("请说明要改什么");
+            }
+            verify(runner, never()).propose(any(), any(), any(), any(), any());
+            assertThat(service.planHistory().versions()).isEmpty();
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void clarificationDoesNotSavePlanOrCandidateUntilAnswer() throws Exception {
+        var context = contextWithTheme();
+        var runner = mock(CodegenProposalRunner.class);
+        when(runner.propose(any(), any(), any(), any(), any())).thenAnswer(call -> {
+            Map<String, Object> payload = call.getArgument(0);
+            assertThat(payload).containsEntry("prompt", "加搜索");
+            if (!payload.containsKey("clarifications")) {
+                return context.mapper().createObjectNode().put("question", "按什么字段搜索？");
+            }
+            var history = context.mapper().valueToTree(payload.get("clarifications"));
+            assertThat(history.path(0).path("question").asText()).isEqualTo("按什么字段搜索？");
+            assertThat(history.path(0).path("answer").asText()).isEqualTo("名称");
+            return context.mapper().valueToTree(Map.of("plan",
+                    List.of(new CodegenService.PlanItem("搜索", "按名称筛选"))));
+        });
+        var service = service(context, runner, mock(CodegenPreviewService.class));
+        UUID first = UUID.randomUUID();
+        UUID answer = UUID.randomUUID();
+        try {
+            service.startPlan(first, moduleRequest("", null, "加搜索"));
+            var question = awaitGeneration(service, first);
+            assertThat(question.status()).isEqualTo(CodegenService.GenerationStatus.NEEDS_CLARIFICATION);
+            assertThat(question.message()).isEqualTo("按什么字段搜索？");
+            assertThat(question.plan()).isEmpty();
+            assertThat(question.sessionId()).isEmpty();
+            assertThat(service.planHistory().versions()).isEmpty();
+            assertThat(service.sessions()).isEmpty();
+            var body = context.mapper().createObjectNode().put("answer", "名称");
+            service.answerQuestion(answer, first.toString(), body);
+            assertThat(awaitGeneration(service, answer).status()).isEqualTo(CodegenService.GenerationStatus.PLANNED);
+            assertThat(service.planHistory().activePlanId()).isEqualTo(answer.toString());
+            assertThat(service.planHistory().versions()).hasSize(1);
+        } finally {
+            service.shutdown();
+        }
+    }
+
     private CodegenService.GenerationTaskView awaitGeneration(CodegenService service, UUID id)
             throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
@@ -1411,10 +1469,10 @@ class CodegenServiceTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"0, 1, false, false", "3, 4, false, false", "3, 2, true, false", "3, 2, false, true",
-            "-1, 2, false, false"})
+    @CsvSource({"0, 1, false, false, false", "3, 4, false, false, false", "3, 2, true, false, false",
+            "3, 2, false, true, false", "-1, 2, false, false, false", "3, 4, false, false, true"})
     void repairsOrLimitsTheSameContractError(int limit, int expectedCalls, boolean corrected,
-                                            boolean interrupted) throws Exception {
+                                            boolean interrupted, boolean cancelRetry) throws Exception {
         TestContext context = contextWithTheme();
         String id = "module_candidate";
         String relative = "src/main/resources/orderly-modules/" + id + ".json";
@@ -1440,10 +1498,21 @@ class CodegenServiceTest {
         Files.writeString(source.resolve("src/main/resources/orderly-ui/module.js"),
                 "export default async function mount(root, context) {}");
         var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var repairing = new CountDownLatch(1);
+        var interruptedRepair = new CountDownLatch(1);
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
         when(runner.propose(any(), any(), any(), any(), any())).thenAnswer(invocation -> {
             int call = calls.incrementAndGet();
             Map<String, Object> payload = invocation.getArgument(0);
+            if (cancelRetry && call > expectedCalls) {
+                repairing.countDown();
+                try {
+                    new CountDownLatch(1).await(8, TimeUnit.SECONDS);
+                } catch (InterruptedException error) {
+                    interruptedRepair.countDown();
+                    Thread.currentThread().interrupt();
+                }
+            }
             if (call > 1) {
                 assertThat((Map<?, ?>) payload.get("files")).hasSize(1);
                 assertThat(payload.get("repairTarget").toString()).contains(relative, "JSON_SYNTAX");
@@ -1509,7 +1578,18 @@ class CodegenServiceTest {
                 assertThat(location.path()).isEqualTo(relative);
                 assertThat(location.line()).isEqualTo(lineNumber);
                 assertThat(location.lines()).anyMatch(line -> line.line() == lineNumber && line.content().contains("BROKEN"));
-                service.retryRepair(view.sessionId());
+                var retry = service.retryRepair(view.sessionId());
+                if (cancelRetry) {
+                    assertThat(repairing.await(5, TimeUnit.SECONDS)).isTrue();
+                    assertThat(service.cancelBuild(view.sessionId(), UUID.randomUUID())).isFalse();
+                    UUID buildId = UUID.fromString(retry.buildId());
+                    assertThat(service.cancelBuild(view.sessionId(), buildId)).isTrue();
+                    assertThat(interruptedRepair.await(5, TimeUnit.SECONDS)).isTrue();
+                    assertThat(awaitBuildStatus(service, view.sessionId(), "CANCELLED").repairState()).isEqualTo("NONE");
+                    assertThat(service.cancelBuild(view.sessionId(), buildId)).isFalse();
+                    assertThat(Files.readString(source.resolve(relative))).isEqualTo("{}");
+                    return;
+                }
                 for (int round = 0; round < 150 && !"FAILED".equals(service.session(view.sessionId()).buildStatus()); round++) {
                     Thread.sleep(20);
                 }

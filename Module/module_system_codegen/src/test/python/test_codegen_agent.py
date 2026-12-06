@@ -439,3 +439,23 @@ def test_model_response_failure_carries_only_known_error_types(kind, suffix):
     with pytest.raises(agent.ModelRequestFailure) as exc:
         agent._read_completion(FakeStream(), preview=None)
     assert str(exc.value) == "response_body" + suffix
+
+
+@pytest.mark.parametrize("planning", [False, True])
+def test_module_clarification_uses_only_explicit_answer_and_returns_no_files(monkeypatch, planning):
+    agent = load_agent()
+    seen = {}
+
+    def complete(**request):
+        seen.update(request)
+        return '{"question":"Which field should be searched?"}'
+
+    monkeypatch.setattr(agent, "_complete", complete)
+    clarifications = [{"question": "Which list?", "answer": "Downloads"}]
+    payload = {"mode": "module", "prompt": "add search", "allowClarification": True,
+               "clarifications": clarifications}
+    if planning:
+        payload["planSchema"] = {"type": "array"}
+    assert agent.build_proposal(payload) == {"question": "Which field should be searched?"}
+    assert json.loads(seen["user_content"])["clarifications"] == clarifications
+    assert "不得同时返回计划、候选提案或代码" in seen["system_prompt"]

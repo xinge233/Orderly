@@ -184,6 +184,17 @@ public class CodegenController {
         return taskId;
     }
 
+    @PostMapping("/tasks/{parentId}/answer")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public CodegenService.GenerationTaskView answerQuestion(
+            @PathVariable String parentId,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action,
+            @RequestHeader(name = "X-Orderly-Task-Id", defaultValue = "") String suppliedTaskId,
+            @RequestBody JsonNode body) {
+        requireAction(action, "generate-codegen");
+        return service.answerQuestion(parseTaskId(suppliedTaskId), parentId, body);
+    }
+
     @GetMapping("/tasks/{taskId}")
     public CodegenService.GenerationTaskView generationTask(@PathVariable String taskId) {
         return service.generationTask(taskId);
@@ -210,6 +221,15 @@ public class CodegenController {
     ) {
         requireAction(action, "retry-codegen-repair");
         return service.retryRepair(sessionId);
+    }
+
+    @PostMapping("/sessions/{sessionId}/cancel-build")
+    public java.util.Map<String, Boolean> cancelBuild(
+            @PathVariable String sessionId,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action,
+            @RequestHeader(name = "X-Orderly-Task-Id", defaultValue = "") String buildId) {
+        requireAction(action, "stop-codegen");
+        return java.util.Map.of("accepted", service.cancelBuild(sessionId, parseTaskId(buildId)));
     }
 
     @PostMapping("/sessions/{sessionId}/rebuild")

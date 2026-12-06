@@ -3105,8 +3105,9 @@ button.module-codegen-ui-plan-number,
     inset-block-start: var(--space-2);
     inset-inline-end: var(--space-2);
     display: inline-flex;
-    background: color-mix(in srgb, var(--color-surface) 72%, transparent);
-    backdrop-filter: blur(6px);
+    border: 1px solid var(--color-focus);
+    background: var(--color-surface);
+    box-shadow: var(--shadow-card);
 }
 
 .module-codegen-ui-preview-viewport:modal > .module-codegen-ui-preview-exit:hover {
@@ -3249,6 +3250,7 @@ button.module-codegen-ui-plan-number,
 
 .module-codegen-ui-preview-note-toolbar {
     inset-block-start: var(--space-2);
+    border-color: var(--color-focus);
     display: flex;
     align-items: center;
     gap: var(--space-1);
@@ -3262,10 +3264,27 @@ button.module-codegen-ui-plan-number,
 }
 
 .module-codegen-ui-preview-note-editor {
-    inset-block-end: var(--space-2);
-    width: min(22rem, calc(100% - var(--space-4)));
-    max-height: calc(100% - 4rem);
+    z-index: 7;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: var(--space-2);
+    box-sizing: border-box;
+    width: min(25rem, calc(100% - 20px));
+    max-height: calc(100% - 20px);
     overflow-y: auto;
+    border-color: var(--color-focus);
+}
+
+.module-codegen-ui-preview-note-editor .module-codegen-ui-inline-actions {
+    display: grid;
+    gap: var(--space-1);
+}
+
+.module-codegen-ui-preview-note-dismiss {
+    position: absolute;
+    inset: 0;
+    z-index: 6;
 }
 
 .module-codegen-ui-preview-note-editor textarea {
@@ -3277,6 +3296,7 @@ button.module-codegen-ui-plan-number,
 .module-codegen-ui-preview-annotations[hidden],
 .module-codegen-ui-preview-note-toolbar[hidden],
 .module-codegen-ui-preview-note-editor[hidden],
+.module-codegen-ui-preview-note-dismiss[hidden],
 .module-codegen-ui-preview-note-capture[hidden],
 .module-codegen-ui-preview-note-selection[hidden],
 .module-codegen-ui-preview-note-editor button[hidden] {
@@ -3497,3 +3517,15 @@ button.module-codegen-ui-plan-number,
     overflow-wrap: anywhere;
     user-select: text;
 }
+
+.module-codegen-ui-clarification {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+}
+.module-codegen-ui-clarification p { margin: 0; overflow-wrap: anywhere; }
