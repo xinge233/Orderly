@@ -110,6 +110,27 @@ export function moduleStageCards(events, planning) {
     return cards;
 }
 
+// Plan items stream before the final validation result. Publishing that result
+// only once the plan is final keeps late plan items ahead of it, without inserting rows.
+export function modulePlanReportCards(events, steps, finished) {
+    const stages = moduleStageCards(events, true);
+    return [
+        ...stages.filter(({ stage }) => stage !== "VALIDATING").map((stage) => ({ stage })),
+        ...listOf(steps).map((step, index) => ({ step, index })),
+        ...(finished ? stages.filter(({ stage }) => stage === "VALIDATING").map((stage) => ({ stage })) : [])
+    ];
+}
+
+export function modulePromptBadge(configured, task, session) {
+    if ((task && !task.finishedAt) || candidateBuilding.has(session?.buildStatus)) {
+        return { label: "正在生成", ready: false };
+    }
+    return {
+        label: configured ? session?.buildStatus ?? "等待生成" : "待接入",
+        ready: configured && session?.buildStatus === "READY"
+    };
+}
+
 export function moduleBuildCard(task, session) {
     const states = { BUILDING: "active", READY: "passed", FAILED: "failed" };
     const status = states[session?.buildStatus];
@@ -3063,21 +3084,16 @@ export default async function mount(root, context) {
         const session = state.session;
         const current = moduleGenerationTask();
         const task = current && (!current.sessionId || !session || current.sessionId === session.sessionId) ? current : null;
+        const planRun = task?.planTaskId || task?.taskId;
         const active = activePlanVersion();
-        report.dataset.progressRun = active?.id || task?.planTaskId || task?.taskId || session?.sessionId || "";
+        const planVersion = !task?.planning || active?.id === planRun ? active : null;
+        report.dataset.progressRun = (task?.planning ? planRun : planVersion?.id)
+            || planRun || session?.sessionId || "";
         report.dataset.progressTask = task?.taskId || "";
         const list = make("ol", "module-codegen-ui-report-cards");
         const candidate = task ? task.session : session;
         const contractPaused = candidate?.buildStatus === "FAILED"
             && candidate.buildMessage?.startsWith("候选模块契约未通过校验：");
-        const appendStages = (events, planning, run) => {
-            const cards = moduleStageCards(events, planning);
-            for (const card of cards) {
-                const status = !planning && contractPaused && card === cards.at(-1)
-                    && card.stage === "VALIDATING" ? "failed" : card.status;
-                appendStage(`${run}:${card.key}`, card.label, card.at, status);
-            }
-        };
         const appendStage = (key, label, at, status) => {
             const row = make("li", "module-codegen-ui-report-card");
             row.dataset.progressEvent = key;
@@ -3093,14 +3109,22 @@ export default async function mount(root, context) {
             list.append(row);
         };
 
-        const planRun = task?.planTaskId || task?.taskId;
-        if (task?.planEvents) appendStages(task.planEvents, true, planRun);
-        if (task?.planning) appendStages(task.events, true, planRun);
-        const draftPlan = !active && task?.planning && !task.finishedAt ? task.plan : [];
-        for (const [index, item] of listOf(active?.plan ?? draftPlan).entries()) {
-            list.append(buildPlanStepCard(item, index, active, planRun));
+        const planEvents = task?.planning ? task.events : task?.planEvents;
+        const steps = planVersion?.plan ?? (task?.planning ? task.plan : []);
+        for (const { stage, step, index } of modulePlanReportCards(
+            planEvents, steps, !task?.planning || Boolean(task.finishedAt)
+        )) {
+            if (stage) appendStage(`${planRun}:${stage.key}`, stage.label, stage.at, stage.status);
+            else list.append(buildPlanStepCard(step, index, planVersion, planRun));
         }
-        if (task && !task.planning) appendStages(task.events, false, task.taskId);
+        if (task && !task.planning) {
+            const cards = moduleStageCards(task.events, false);
+            for (const card of cards) {
+                const status = contractPaused && card === cards.at(-1) && card.stage === "VALIDATING"
+                    ? "failed" : card.status;
+                appendStage(`${task.taskId}:${card.key}`, card.label, card.at, status);
+            }
+        }
         const rollback = rollbackProgress(candidate);
         const build = contractPaused ? null : moduleBuildCard(task, candidate);
         if (rollback) {
@@ -3124,7 +3148,7 @@ export default async function mount(root, context) {
         const readOnly = state.busy || state.planOperation;
         const row = make("li", `module-codegen-ui-report-card is-plan${rejected ? " is-rejected" : ""}`);
         row.dataset.progressEvent = `plan:${key}`;
-        row.dataset.reportRevision = JSON.stringify([item.title, item.detail, comment, rejected, readOnly, state.showPlanStatus]);
+        row.dataset.reportRevision = JSON.stringify([item.title, item.detail, version?.id, comment, rejected, readOnly, state.showPlanStatus]);
         const details = make("details", "module-codegen-ui-report-plan");
         const title = make("summary", "");
         const expand = make("span", "module-codegen-ui-report-chevron");
@@ -3257,14 +3281,8 @@ export default async function mount(root, context) {
             make("h2", "", "生成需求"),
             make("span", "", moduleTargetLabel())
         );
-        head.append(
-            title,
-            make(
-                "span",
-                `module-codegen-ui-badge${configured && state.session?.buildStatus === "READY" ? " is-ready" : ""}`,
-                configured ? state.session?.buildStatus ?? "等待生成" : "待接入"
-            )
-        );
+        const badge = modulePromptBadge(configured, moduleGenerationTask(), state.session);
+        head.append(title, make("span", `module-codegen-ui-badge${badge.ready ? " is-ready" : ""}`, badge.label));
 
         const body = make("div", "module-codegen-ui-module-prompt-body");
         const options = buildModuleModelOptions();
@@ -3460,9 +3478,13 @@ export default async function mount(root, context) {
             side.append(buildRevisionPanel());
         } else {
             const timeline = make("div", "module-codegen-ui-module-timeline");
+            const task = moduleGenerationTask();
+            const session = task ? task.session : state.session;
+            const elapsed = make("span", "module-codegen-ui-report-elapsed", generationElapsed(task, session));
+            if (task && !task.finishedAt && !rollbackProgress(session)) elapsed.dataset.generationElapsed = "";
+            views.append(elapsed);
             timeline.append(buildModuleProgressReport());
-            timeline.append(buildModuleProgressControls(moduleGenerationTask()));
-            side.append(timeline);
+            side.append(timeline, buildModuleProgressControls(task));
         }
         return side;
     }
@@ -3471,12 +3493,6 @@ export default async function mount(root, context) {
         const controls = make("div", "module-codegen-ui-report-controls");
         const session = task ? task.session : state.session;
         const progress = generationProgress(task, session);
-        const elapsedText = generationElapsed(task, session);
-        if (elapsedText) {
-            const elapsed = make("span", "", elapsedText);
-            if (task && !task.finishedAt && !rollbackProgress(session)) elapsed.dataset.generationElapsed = "";
-            controls.append(elapsed);
-        }
         if (task && !task.finishedAt && !task.sessionId && (task.planning || task.stage !== "VALIDATING")) {
             const stop = make("button", "module-codegen-ui-button is-small", task.stopping ? "正在停止…" : "停止生成");
             stop.type = "button";
@@ -3572,7 +3588,6 @@ export default async function mount(root, context) {
             });
             controls.append(jump);
         }
-        controls.hidden = !controls.children.length;
         return controls;
     }
 
@@ -3662,10 +3677,12 @@ export default async function mount(root, context) {
         for (const row of [...list.children]) {
             if (!sameRun || !keys.has(row.dataset.progressEvent)) row.remove();
         }
-        for (const [index, fresh] of [...sourceList.children].entries()) {
+        // The server reports snapshots, but existing cards stay in their landing
+        // order. Only a new run can rebuild the list; new cards always join the tail.
+        for (const fresh of [...sourceList.children]) {
             const reused = retained.get(fresh.dataset.progressEvent);
             const row = reused || fresh;
-            if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
+            if (!reused) list.append(row);
             if (reused && reused.dataset.reportRevision !== fresh.dataset.reportRevision) {
                 reused.classList.toggle("is-rejected", fresh.classList.contains("is-rejected"));
                 reused.dataset.reportRevision = fresh.dataset.reportRevision;
@@ -3686,8 +3703,11 @@ export default async function mount(root, context) {
         report.dataset.progressTask = source.dataset.progressTask;
         list.hidden = sourceList.hidden;
         report.lastElementChild.hidden = !list.hidden;
-        const progress = timeline.lastElementChild;
-        const nextProgress = nextTimeline.lastElementChild;
+        const elapsed = old.querySelector(".module-codegen-ui-report-elapsed");
+        const nextElapsed = next.querySelector(".module-codegen-ui-report-elapsed");
+        if (!elapsed.isEqualNode(nextElapsed)) elapsed.replaceWith(nextElapsed);
+        const progress = old.lastElementChild;
+        const nextProgress = next.lastElementChild;
         if (!sameRun || !progress.isEqualNode(nextProgress)) {
             const focusIndex = [...progress.querySelectorAll("button")].indexOf(document.activeElement);
             const scrollTop = timeline.scrollTop;

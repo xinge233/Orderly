@@ -110,6 +110,32 @@ test("module progress cards keep their identity and reflect host results", () =>
     assert.deepEqual(moduleBuildCard(buildTask, { buildStatus: "READY" }), { at: "start", status: "passed" });
 });
 
+test("plan report appends validation after streamed and final plan items", () => {
+    const { modulePlanReportCards } = codegenModule;
+    const events = [
+        { sequence: 1, stage: "MODEL_OUTPUT", status: "RUNNING" },
+        { sequence: 2, stage: "VALIDATING", status: "RUNNING" }
+    ];
+    const steps = [{ title: "first" }, { title: "late final step" }];
+    const order = (rows) => rows.map(({ stage, step }) => stage?.stage ?? step.title);
+    assert.deepEqual(order(modulePlanReportCards(events, steps.slice(0, 1), false)), ["MODEL_OUTPUT", "first"]);
+    assert.deepEqual(order(modulePlanReportCards(events, steps, true)),
+        ["MODEL_OUTPUT", "first", "late final step", "VALIDATING"]);
+    const invalid = modulePlanReportCards([...events, { status: "FAILED" }], [], true);
+    assert.equal(invalid.at(-1).stage.status, "failed");
+});
+
+test("module prompt badge uses active generation rather than the previous session", () => {
+    const { modulePromptBadge } = codegenModule;
+    const ready = { buildStatus: "READY" };
+    const generating = { label: "正在生成", ready: false };
+    assert.deepEqual(modulePromptBadge(true, { submitting: true }, ready), generating);
+    assert.deepEqual(modulePromptBadge(true, { planning: true }, null), generating);
+    assert.deepEqual(modulePromptBadge(true, null, { buildStatus: "BUILDING" }), generating);
+    assert.deepEqual(modulePromptBadge(true, { finishedAt: 42 }, ready), { label: "READY", ready: true });
+    assert.equal(modulePromptBadge(true, null, null).label, "等待生成");
+});
+
 test("generation progress follows the actual host stage and candidate build result", () => {
     const task = { stage: "WAITING_FOR_MODEL", reconnecting: true };
     const waiting = codegenModule.generationProgress(task, null);
