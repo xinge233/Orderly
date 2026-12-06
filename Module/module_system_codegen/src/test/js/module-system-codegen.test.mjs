@@ -29,6 +29,54 @@ test("module output rate distinguishes live estimates from final provider usage"
     }), "平均输出速率 · 40 token/s");
 });
 
+const moduleVersion = (id, date, details = {}) => ({
+    sessionId: id, moduleId: "module_timer", mode: "module", buildStatus: "READY", status: "GENERATED",
+    createdAt: "2026-12-06T00:00:0" + date + "Z", ...details
+});
+
+test("candidate history numbers ready and applied module versions by creation", () => {
+    const v1 = moduleVersion("old", 1, { updatedAt: "2026-12-07T00:00:00Z" });
+    const v2 = moduleVersion("middle", 2);
+    const v3 = moduleVersion("new", 3);
+    const list = [v3, v1, v2, moduleVersion("failed", 4, { buildStatus: "FAILED" }),
+        moduleVersion("motion", 4, { mode: "motion" }), moduleVersion("applied", 4, { status: "APPLIED" }),
+        moduleVersion("unrelated", 4, { moduleId: "module_todo" })];
+    const versions = codegenModule.moduleCandidateVersions(list, "module_timer");
+    assert.deepEqual(versions.map(({ number, sessionId }) => [number, sessionId]),
+        [[4, "applied"], [3, "new"], [2, "middle"], [1, "old"]]);
+    assert.equal(versions.at(-1).sessionId, "old");
+    assert.equal(versions[1].sessionId, "new");
+    assert.equal(versions[0].status, "APPLIED");
+});
+
+test("a successful build switches only the unchanged target to its own ready candidate", () => {
+    const { nextModuleCandidate } = codegenModule;
+    const target = { mode: "module", moduleTarget: "module_timer", sourceSessionId: "old" };
+    const task = { ...target, sessionId: "new" };
+    const ready = moduleVersion("new", 3);
+    assert.deepEqual(nextModuleCandidate(target, task, ready),
+        { moduleTarget: "module_timer", sourceSessionId: "new" });
+    const creating = { mode: "module", moduleTarget: "", sourceSessionId: "" };
+    assert.deepEqual(nextModuleCandidate(creating, { ...creating, sessionId: "new" }, ready),
+        { moduleTarget: "module_timer", sourceSessionId: "new" });
+    assert.equal(nextModuleCandidate({ ...target, sourceSessionId: "other" }, task, ready), null);
+    assert.equal(nextModuleCandidate({ ...target, mode: "motion" }, task, ready), null);
+    assert.equal(nextModuleCandidate(target, { ...task, planning: true }, ready), null);
+    assert.equal(nextModuleCandidate(target, { ...task, cancelled: true }, ready), null);
+    assert.equal(nextModuleCandidate(target, task, { ...ready, buildStatus: "FAILED" }), null);
+    assert.equal(nextModuleCandidate(target, task, { ...ready, buildStatus: "BUILDING" }), null);
+    assert.equal(nextModuleCandidate(target, task, { ...ready, sessionId: "old" }), null);
+});
+
+test("the module version panel selects full candidates and has no step rollback", async () => {
+    const source = await readFile(moduleUrl, "utf8");
+    const modulePanel = source.slice(source.indexOf("body.append(buildPlanHistory());"),
+        source.indexOf("function buildModulePreviewPanel"));
+    assert.match(modulePanel, /moduleCandidateVersions/);
+    assert.match(modulePanel, /selectModuleCandidateVersion\(version\)/);
+    assert.doesNotMatch(modulePanel, /rollbackStep/);
+});
+
 test("the build command requires an eligible accepted plan", () => {
     const { isStartBuildCommand, canStartPlannedBuild } = codegenModule;
     assert.equal(isStartBuildCommand(" 开始构建！ "), true);
