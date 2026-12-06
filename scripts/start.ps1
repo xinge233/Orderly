@@ -213,11 +213,8 @@ function Get-PythonInterpreter {
         $python = & $aiEnvScript -Wheelhouse $pythonWheelhouse
     }
     elseif ($Offline) {
-        # -Offline 只证明 Maven 严格离线，明确复用现有环境，不触发 pip。
-        $python = Join-Path $repoRoot "ai\.venv\Scripts\python.exe"
-        if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
-            throw "严格离线启动需要现有 ai/.venv；未运行 ensure-env.ps1，也不会联网安装 Python 依赖。"
-        }
+        # 没有离线安装包时只检查并复用环境，不触发 pip。
+        $python = & $aiEnvScript -CheckOnly
     }
     else {
         if (-not (Test-Path -LiteralPath $aiEnvScript -PathType Leaf)) {

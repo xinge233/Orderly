@@ -14,6 +14,7 @@ target/
 
 # Python AI runtime and test caches
 ai/.venv/
+ai/.venv.backup-*/
 **/__pycache__/
 .pytest_cache/
 **/.pytest_cache/
