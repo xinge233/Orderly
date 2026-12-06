@@ -2782,7 +2782,33 @@ export default async function mount(root, context) {
         return panel;
     }
 
-    function buildModulePreviewPanel() {
+    function buildModuleClarification(awaiting) {
+        if (!awaiting) return null;
+        const question = make("div", "module-codegen-ui-clarification");
+        question.dataset.task = awaiting.taskId;
+        const message = make("p", "", awaiting.question);
+        message.id = "module-codegen-clarification-question";
+        message.tabIndex = 0;
+        question.append(message);
+        const cancel = button("取消", null, "module-codegen-ui-button is-small");
+        cancel.addEventListener("click", () => {
+            if (state.generation !== awaiting || state.busy) return;
+            awaiting.dismissedQuestion = true;
+            forgetGenerationResume(awaiting);
+            void request(`/api/codegen/tasks/${encodeURIComponent(awaiting.taskId)}/cancel`, {
+                method: "POST", action: "stop-codegen", signal: AbortSignal.timeout(8000)
+            }).catch(() => { /* The discarded question cannot be answered from the composer. */ });
+            if (awaiting.originalAttachments?.length && !state.attachments.length) {
+                state.attachments = awaiting.originalAttachments;
+            }
+            render();
+            root.querySelector(".module-codegen-ui-module-entry")?.focus();
+        });
+        question.append(cancel);
+        return question;
+    }
+
+    function buildModulePreviewPanel(awaiting) {
         const panel = make("section", "module-codegen-ui-preview-panel");
         const head = make("header", "module-codegen-ui-panel-head");
         head.append(make("strong", "", "预览"));
@@ -2871,6 +2897,8 @@ export default async function mount(root, context) {
         viewport.append(draft, expand, frames, exit);
         body.append(viewport);
         panel.append(head, body, status);
+        const clarification = buildModuleClarification(awaiting);
+        if (clarification) panel.append(clarification);
         return panel;
     }
 
@@ -3595,7 +3623,7 @@ export default async function mount(root, context) {
         focusClearPlanControl();
     }
 
-    function buildModulePromptPanel() {
+    function buildModulePromptPanel(awaiting) {
         const configured = state.modelSettings?.configured === true;
         const panel = make("section", "module-codegen-ui-module-prompt-panel");
         const head = make("header", "module-codegen-ui-composer-head");
@@ -3605,7 +3633,6 @@ export default async function mount(root, context) {
             make("span", "", moduleTargetLabel())
         );
         const activeTask = moduleGenerationTask();
-        const awaiting = activeTask?.question && !activeTask.dismissedQuestion ? activeTask : null;
         const running = activeTask && !activeTask.finishedAt ? activeTask : null;
         const cancelKey = moduleCancelIdentity(running);
         const cancelling = running?.stopping || running?.cancelAccepted || running?.session?.buildCancelling;
@@ -3664,7 +3691,10 @@ export default async function mount(root, context) {
             prompt.maxLength = MODULE_PROMPT_LIMIT;
             prompt.value = awaiting ? awaiting.answer : state.modulePrompt;
             prompt.disabled = state.planOperation;
-            if (awaiting) prompt.setAttribute("aria-label", "回答追问");
+            if (awaiting) {
+                prompt.setAttribute("aria-label", "回答追问");
+                prompt.setAttribute("aria-describedby", "module-codegen-clarification-question");
+            }
             prompt.placeholder = awaiting ? "输入回答" : version ? "说明希望怎样调整计划" : state.sourceSessionId
                 ? "描述希望在当前候选上修改什么" : "描述模块功能、接口、风险确认和界面要求";
             prompt.addEventListener("input", () => {
@@ -3749,26 +3779,6 @@ export default async function mount(root, context) {
         });
         composer.append(attachment, picker, prompt, generateButton);
         body.append(options);
-        if (awaiting) {
-            const question = make("div", "module-codegen-ui-clarification");
-            question.append(make("p", "", awaiting.question));
-            const cancel = button("取消", null, "module-codegen-ui-button is-small");
-            cancel.addEventListener("click", () => {
-                if (state.generation !== awaiting || state.busy) return;
-                awaiting.dismissedQuestion = true;
-                forgetGenerationResume(awaiting);
-                void request(`/api/codegen/tasks/${encodeURIComponent(awaiting.taskId)}/cancel`, {
-                    method: "POST", action: "stop-codegen", signal: AbortSignal.timeout(8000)
-                }).catch(() => { /* The discarded question cannot be answered from the composer. */ });
-                if (awaiting.originalAttachments?.length && !state.attachments.length) {
-                    state.attachments = awaiting.originalAttachments;
-                }
-                render();
-                root.querySelector(".module-codegen-ui-module-entry")?.focus();
-            });
-            question.append(cancel);
-            body.append(question);
-        }
         body.append(composer);
         if (state.planReadError && !state.busy) {
             const retry = make("button", "module-codegen-ui-button is-small", "重试读取计划");
@@ -4095,7 +4105,9 @@ export default async function mount(root, context) {
         const left = make("section", "module-codegen-ui-module-left");
         left.append(make("h2", "module-codegen-ui-module-heading", "模块信息"),
             buildModuleTargetPanel(), buildInterfacePanel());
-        workspace.append(left, buildModulePreviewPanel(), buildModulePromptPanel(), buildModuleSidePanel());
+        const task = moduleGenerationTask();
+        const awaiting = task?.question && !task.dismissedQuestion ? task : null;
+        workspace.append(left, buildModulePreviewPanel(awaiting), buildModulePromptPanel(awaiting), buildModuleSidePanel());
         return workspace;
     }
 
@@ -5707,7 +5719,7 @@ export default async function mount(root, context) {
             for (const [index, next] of [...nextWorkspace.children].entries()) {
                 const old = previousWorkspace.children[index];
                 if (next.classList.contains("module-codegen-ui-preview-panel")) {
-                    const [head, body, status] = next.children;
+                    const [head, body, status, clarification] = next.children;
                     const viewport = old.querySelector(".module-codegen-ui-preview-viewport");
                     old.children[0].replaceWith(head);
                     const nextViewport = body.firstElementChild;
@@ -5715,6 +5727,13 @@ export default async function mount(root, context) {
                     viewport.querySelector(".module-codegen-ui-preview-expand").disabled =
                         nextViewport.querySelector(".module-codegen-ui-preview-expand").disabled;
                     old.children[2].replaceWith(status);
+                    const oldClarification = old.children[3];
+                    if (!clarification) oldClarification?.remove();
+                    else if (!oldClarification) old.append(clarification);
+                    else if (oldClarification.querySelector("p").textContent !== clarification.querySelector("p").textContent
+                            || oldClarification.dataset.task !== clarification.dataset.task) {
+                        oldClarification.replaceWith(clarification);
+                    }
                 } else if (next.classList.contains("module-codegen-ui-module-side")) {
                     refreshModuleSidePanel(old, next);
                 } else {

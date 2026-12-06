@@ -983,3 +983,15 @@ test("cancel confirmation expires and cannot follow a task into a different buil
     task.finishedAt = 9;
     assert.equal(codegenModule.moduleCancelDecision(task, "candidate:build-2", 10), "ignore");
 });
+
+test("clarification overlays the preview panel without replacing its iframe or entering the composer", async () => {
+    const source = await readFile(moduleUrl, "utf8");
+    const css = await readFile(styleUrl, "utf8");
+    const preview = source.slice(source.indexOf("function buildModulePreviewPanel"), source.indexOf("function buildModulePromptPanel"));
+    const composer = source.slice(source.indexOf("function buildModulePromptPanel"), source.indexOf("function buildModuleWorkspace"));
+    assert.match(preview, /panel\.append\(clarification\)/);
+    assert.doesNotMatch(composer, /append\((?:clarification|question)\)/);
+    assert.match(composer, /aria-describedby", "module-codegen-clarification-question"/);
+    assert.match(source, /if \(!clarification\) oldClarification\?\.remove\(\)/);
+    assert.match(css, /\.module-codegen-ui-preview-panel > \.module-codegen-ui-clarification \{\s*position: absolute;[\s\S]*?inset-block-end:/);
+});
