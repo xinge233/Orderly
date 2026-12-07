@@ -641,7 +641,12 @@ test("AI composer prefers left and stays vertically centered until clamped", () 
     });
     const center = layoutAt(480, 520);
     assert.equal(center.horizontal, "left");
-    assert.equal(center.composerBox.right, 538);
+    assert.equal(center.composerBox.right, 602);
+    assert.ok(480 - center.composerBox.left > center.composerBox.right - 538);
+    assert.equal(center.compactComposerAction, false);
+    const edge = layoutAt(1370, 520);
+    assert.equal(edge.composerBox.right, 1428);
+    assert.equal(edge.compactComposerAction, true);
     assert.equal((center.composerBox.top + center.composerBox.bottom) / 2, 549);
     assert.equal(layoutAt(12, 520).horizontal, "right");
     assert.equal(layoutAt(1200, 12).composerBox.top, 12);
@@ -649,6 +654,21 @@ test("AI composer prefers left and stays vertically centered until clamped", () 
     const tall = layoutAt(1200, 640, 400);
     assert.equal((tall.composerBox.top + tall.composerBox.bottom) / 2, 669);
     assert.ok(tall.planBox.bottom <= tall.composerBox.top - 12);
+});
+
+test("AI composer keeps the launcher center inside the input track at both viewport edges", () => {
+    for (const viewportWidth of [320, 620, 1440, 1707]) {
+        for (const dockLeft of [12, Math.floor(viewportWidth / 2) - 29, viewportWidth - 70]) {
+            const layout = resolveAiSurfaceLayout({
+                dockLeft, dockTop: 420, viewportWidth, viewportHeight: 900
+            });
+            const { left, right } = layout.composerBox;
+            const center = dockLeft + 29;
+            const actionAndSpacing = layout.compactComposerAction ? 28 : 88;
+            assert.ok(center > left + 12, "launcher center is beyond the input's start inset");
+            assert.ok(center < right - actionAndSpacing, "launcher center is before the submit button");
+        }
+    }
 });
 
 test("AI composer aligns its editable row rather than the auxiliary rows", () => {
@@ -665,8 +685,13 @@ test("AI composer aligns its editable row rather than the auxiliary rows", () =>
 test("AI composer leaves the ball-side column editable and does not focus on file drop", async () => {
     const component = await read("../src/ai-dialog.js");
     const css = await read("../styles/app.css");
-    assert.match(css, /grid-template-areas: "input actions"/);
-    assert.match(css, /\[data-surface-x="left"\] \.ai-composer__form\s*\{[^}]*"actions input"/);
+    const html = await read("../index.html");
+    const form = between(html, '<form class="ai-composer__form"', "</form>");
+    assert.match(css, /grid-template-areas: "input send"/);
+    assert.match(css, /\[data-composer-action="compact"\] \.ai-composer__form\s*\{[^}]*24px/);
+    assert.match(form, /id="ai-send-button"/);
+    assert.doesNotMatch(form, /id="ai-chat-attach"|id="ai-composer-close"/);
+    assert.match(component, /const deltaX = before\.shell\.left - end\.shell\.left/);
     assert.match(component, /function openComposer\(\{ focusInput = true \}/);
     assert.match(component, /switchConversationMode\("chat", \{ focusInput \}\)/);
     assert.match(component, /openComposer: \(\) => openComposer\(\{ focusInput: false \}\)/);

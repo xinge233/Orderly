@@ -51,6 +51,10 @@ const AI_PANEL_RESIZE_FINE_STEP_PX = 4;
 const AI_PANEL_MOBILE_QUERY = "(max-width: 620px)";
 const AI_POSITION_STORAGE_KEY = "orderly.ai.dock.position.v1";
 const AI_VIEWPORT_MARGIN_PX = 12;
+const AI_COMPOSER_RIGHT_OUTSET_PX = 64;
+const AI_COMPOSER_MIN_SPAN_PX = 340;
+// 72px button, 8px end inset + 8px gap, plus space inside the editable field.
+const AI_COMPOSER_FULL_ACTION_CLEARANCE_PX = 92;
 const AI_INVOCATION_TYPES = new Set(["STEP", "QUERY"]);
 const AI_INVOCATION_PHASES = Object.freeze({
     STEP: Object.freeze({
@@ -160,6 +164,7 @@ export function invocationEventModuleId(event, startedAt = 0) {
  *     horizontal: "left" | "right",
  *     vertical: "above" | "below",
  *     availableWidth: number,
+ *     compactComposerAction: boolean,
  *     composerOpen: boolean,
  *     composerWidth: number,
  *     composerHeight: number,
@@ -198,24 +203,25 @@ export function resolveAiSurfaceLayout({
         1,
         Math.min(safeWidth, horizontal === "right" ? spaceOnRight : spaceOnLeft)
     );
-    const resolvedComposerWidth = Math.min(composerWidth, availableWidth);
+    // The composer and the plan panel are anchored independently: the plan
+    // retains its usual side, while the composer extends just beyond the ball.
+    const composerRight = Math.min(viewportWidth - margin, Math.max(
+        dockRight + AI_COMPOSER_RIGHT_OUTSET_PX,
+        margin + Math.min(composerWidth, AI_COMPOSER_MIN_SPAN_PX, safeWidth)
+    ));
+    const resolvedComposerWidth = Math.min(composerWidth, Math.max(1, composerRight - margin));
+    const compactComposerAction = composerRight - (dockLeft + dockWidth / 2)
+        < AI_COMPOSER_FULL_ACTION_CLEARANCE_PX;
     const resolvedPlanWidth = Math.min(planWidth, availableWidth);
     const centeredTop = dockBottom - dockHeight / 2 - composerAnchorOffset;
     const composerTop = Math.max(margin, Math.min(centeredTop, viewportHeight - margin - composerHeight));
     const composerBottom = composerTop + composerHeight;
-    const composerBox = horizontal === "right"
-        ? {
-            left: dockLeft,
-            right: dockLeft + resolvedComposerWidth,
-            top: composerTop,
-            bottom: composerBottom
-        }
-        : {
-            left: dockRight - resolvedComposerWidth,
-            right: dockRight,
-            top: composerTop,
-            bottom: composerBottom
-        };
+    const composerBox = {
+        left: composerRight - resolvedComposerWidth,
+        right: composerRight,
+        top: composerTop,
+        bottom: composerBottom
+    };
     const spaceAbove = Math.max(0, composerBox.top - margin - gap);
     const spaceBelow = Math.max(
         0,
@@ -239,6 +245,7 @@ export function resolveAiSurfaceLayout({
         horizontal,
         vertical,
         availableWidth,
+        compactComposerAction,
         composerOpen,
         composerWidth: resolvedComposerWidth,
         composerHeight,
@@ -842,6 +849,7 @@ export function mountAiDialog({
         };
         const preferred = resolveAiSurfaceLayout(geometry);
         dock.dataset.surfaceX = preferred.horizontal;
+        dock.dataset.composerAction = preferred.compactComposerAction ? "compact" : "full";
         // Leave auxiliary rows toward the roomier vertical side, and align the
         // editable row rather than the entire panel with the launcher center.
         dock.dataset.composerRow = rect.top + rect.height / 2 < viewportHeight / 2 ? "first" : "last";
@@ -877,12 +885,13 @@ export function mountAiDialog({
                 layout.horizontal === "right" ? "left" : "right"
             } ${layout.vertical === "above" ? "bottom" : "top"}`;
         };
-        nodes.launcher.style.left = horizontalAxis.left;
-        nodes.launcher.style.right = horizontalAxis.right;
+        const composerLeftOffset = layout.composerBox.left - rect.left;
+        nodes.launcher.style.left = dialog.composerOpen ? composerLeftOffset + "px" : "0px";
+        nodes.launcher.style.right = "auto";
         nodes.launcher.style.top = `${dialog.composerOpen ? composerTopOffset : 0}px`;
         nodes.launcher.style.bottom = "auto";
-        nodes.composer.style.left = horizontalAxis.left;
-        nodes.composer.style.right = horizontalAxis.right;
+        nodes.composer.style.left = composerLeftOffset + "px";
+        nodes.composer.style.right = "auto";
         nodes.composer.style.top = `${composerTopOffset}px`;
         nodes.composer.style.bottom = "auto";
         nodes.composer.style.transformOrigin = `${layout.horizontal === "right" ? "left" : "right"} center`;
@@ -1115,6 +1124,7 @@ export function mountAiDialog({
             "aria-label",
             configured && chatting ? "发送 AI 消息" : taskButtonDescription
         );
+        nodes.composerSend.title = nodes.composerSend.getAttribute("aria-label");
 
         nodes.launcher.dataset.status = running
             ? "running"
@@ -2107,9 +2117,9 @@ export function mountAiDialog({
         const fullDistance = Math.max(1, nodes.composer.offsetWidth - dock.offsetWidth);
         const remaining = Math.min(1, Math.abs(end.shell.width - before.shell.width) / fullDistance);
         const duration = interrupted ? fullDuration * Math.max(0.42, remaining) : fullDuration;
-        const right = dock.dataset.surfaceX === "left";
         const translate = (x, y) => "translate3d(" + x + "px, " + y + "px, 0)";
-        const deltaX = right ? before.shell.right - end.shell.right : before.shell.left - end.shell.left;
+        // Both edges interpolate from the launcher rectangle to the final bar.
+        const deltaX = before.shell.left - end.shell.left;
         const deltaY = before.shell.top - end.shell.top;
         const origin = translate(deltaX, deltaY);
         const center = (rect) => ({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
@@ -2127,13 +2137,14 @@ export function mountAiDialog({
         const stretchOffset = 0.64;
         const pressed = {
             ...from, width: before.shell.width * 0.97 + "px", height: before.shell.height * 0.97 + "px",
-            transform: translate(deltaX + (right ? -1 : 1) * before.shell.width * 0.015,
+            transform: translate(deltaX + before.shell.width * 0.015,
                 deltaY + before.shell.height * 0.015),
             offset: pressOffset, easing
         };
         const stretched = {
             ...to, width: before.shell.width + (end.shell.width - before.shell.width) * 0.96 + "px",
-            height: from.height, transform: origin, offset: stretchOffset, easing: "ease-out"
+            height: from.height, transform: translate(deltaX * 0.04, deltaY),
+            offset: stretchOffset, easing: "ease-out"
         };
         const shellFrames = press
             ? [{ ...from, offset: 0, easing: "ease-out" }, pressed, stretched, to]
