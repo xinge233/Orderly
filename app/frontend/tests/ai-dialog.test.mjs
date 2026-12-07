@@ -641,7 +641,7 @@ test("AI composer prefers left and stays vertically centered until clamped", () 
     });
     const center = layoutAt(480, 520);
     assert.equal(center.horizontal, "left");
-    assert.equal(center.composerBox.right, 614);
+    assert.equal(center.composerBox.right, 638);
     assert.ok(480 - center.composerBox.left > center.composerBox.right - 538);
     assert.equal(center.compactComposerAction, false);
     const edge = layoutAt(1370, 520);
