@@ -308,23 +308,26 @@ export function resolveAiPanelResizeWidth({
 }
 
 /**
- * 只有完全收起且没有形变/吸附动画时才允许移动 dock。
+ * 只有界面完全收起、没有在途请求且不在动画中时才允许拖动。
+ * 点外收起保留对话模式和草稿，不能只检查 mode 是否为 collapsed。
  *
  * 副作用：无。
  *
- * @param {{mode?: string, composerOpen?: boolean, panelOpen?: boolean, morphing?: boolean, snapAnimating?: boolean}} state dock 状态
+ * @param {{mode?: string, composerOpen?: boolean, panelOpen?: boolean, busy?: boolean, morphing?: boolean, snapAnimating?: boolean}} state dock 状态
  * @returns {boolean} 是否允许拖动
  */
 export function canDragAiDock({
     mode = "collapsed",
     composerOpen = false,
     panelOpen = false,
+    busy = false,
     morphing = false,
     snapAnimating = false
 } = {}) {
-    return mode === "collapsed"
+    return ["collapsed", "unconfigured", "composing", "chatting"].includes(mode)
         && composerOpen !== true
         && panelOpen !== true
+        && busy !== true
         && morphing !== true
         && snapAnimating !== true;
 }
@@ -3487,9 +3490,10 @@ export function mountAiDialog({
     // 中显式移除，避免重复挂载产生多份拖拽、关闭面板和 resize 行为。
     nodes.launcher.addEventListener("click", onLauncherClick);
     nodes.launcher.addEventListener("pointerdown", onLauncherPointerDown);
-    nodes.launcher.addEventListener("pointermove", onLauncherPointerMove);
-    nodes.launcher.addEventListener("pointerup", finishLauncherDrag);
-    nodes.launcher.addEventListener("pointercancel", finishLauncherDrag);
+    // The active pointer ID scopes these handlers even when capture is unavailable.
+    document.addEventListener("pointermove", onLauncherPointerMove, true);
+    document.addEventListener("pointerup", finishLauncherDrag, true);
+    document.addEventListener("pointercancel", finishLauncherDrag, true);
     nodes.launcher.addEventListener("keydown", onLauncherKeyDown);
     nodes.launcher.addEventListener("pointerenter", showProgressPopover);
     nodes.launcher.addEventListener("pointerleave", hideProgressPopover);
@@ -3663,6 +3667,9 @@ export function mountAiDialog({
             window.removeEventListener("pagehide", stop);
             window.removeEventListener("resize", onWindowResize);
             document.removeEventListener("pointerdown", onDocumentPointerDown);
+            document.removeEventListener("pointermove", onLauncherPointerMove, true);
+            document.removeEventListener("pointerup", finishLauncherDrag, true);
+            document.removeEventListener("pointercancel", finishLauncherDrag, true);
         }
     };
 }

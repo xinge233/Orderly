@@ -419,6 +419,8 @@ test("AI dock supports persistent dragging, snapping and viewport clamping", asy
     assert.match(component, /AI_DRAG_THRESHOLD_PX = 6/);
     assert.match(component, /AI_SNAP_DISTANCE_PX = 76/);
     assert.match(component, /setPointerCapture/);
+    assert.match(component, /document\.addEventListener\("pointermove", onLauncherPointerMove, true\)/);
+    assert.match(component, /document\.removeEventListener\("pointerup", finishLauncherDrag, true\)/);
     assert.match(component, /\.dataset\.visible/);
     assert.match(component, /canDragAiDock/);
     assert.match(component, /animateSnapToDefault/);
@@ -475,7 +477,15 @@ test("AI panels share bounded pointer and keyboard resizing", async () => {
 test("only a fully collapsed dock accepts pointer or keyboard movement", () => {
     assert.equal(canDragAiDock({}), true);
     assert.equal(canDragAiDock({ composerOpen: true }), false);
-    assert.equal(canDragAiDock({ mode: "composing" }), false);
+    for (const mode of ["unconfigured", "composing", "chatting"]) {
+        assert.equal(canDragAiDock({ mode, composerOpen: false, panelOpen: false }), true);
+        assert.equal(canDragAiDock({ mode, composerOpen: true }), false);
+        assert.equal(canDragAiDock({ mode, morphing: true }), false);
+        assert.equal(canDragAiDock({ mode, busy: true }), false);
+    }
+    for (const mode of ["planning", "running", "completed", "question", "query", "error", "failed"]) {
+        assert.equal(canDragAiDock({ mode }), false);
+    }
     assert.equal(canDragAiDock({ panelOpen: true }), false);
     assert.equal(canDragAiDock({ morphing: true }), false);
     assert.equal(canDragAiDock({ snapAnimating: true }), false);
