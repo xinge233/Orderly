@@ -51,6 +51,12 @@ const AI_PANEL_RESIZE_FINE_STEP_PX = 4;
 const AI_PANEL_MOBILE_QUERY = "(max-width: 620px)";
 const AI_POSITION_STORAGE_KEY = "orderly.ai.dock.position.v1";
 const AI_VIEWPORT_MARGIN_PX = 12;
+const AI_COMPOSER_POINTER_BIAS_PX = 12;
+// The full submit track and gaps reserve 88px at the end, versus a 12px input start inset.
+const AI_COMPOSER_INPUT_CENTER_SHIFT_PX = (88 - 12) / 2;
+const AI_COMPOSER_MIN_SPAN_PX = 340;
+// 72px button, 8px end inset + 8px gap, plus space inside the editable field.
+const AI_COMPOSER_FULL_ACTION_CLEARANCE_PX = 92;
 const AI_INVOCATION_TYPES = new Set(["STEP", "QUERY"]);
 const AI_INVOCATION_PHASES = Object.freeze({
     STEP: Object.freeze({
@@ -152,6 +158,7 @@ export function invocationEventModuleId(event, startedAt = 0) {
  * @param {number} [input.gap=12] 面板间距
  * @param {number} [input.composerWidth=720] 首选输入区宽度
  * @param {number} [input.composerHeight=68] 输入区高度
+ * @param {number} [input.pointerOffsetX=0] 点击点相对小球中心的横向偏移
  * @param {number} [input.composerAnchorOffset] 输入行中心距输入区顶部的距离
  * @param {number} [input.planWidth=460] 首选面板宽度
  * @param {number} [input.planContentHeight=420] 计划内容自然高度
@@ -160,6 +167,7 @@ export function invocationEventModuleId(event, startedAt = 0) {
  *     horizontal: "left" | "right",
  *     vertical: "above" | "below",
  *     availableWidth: number,
+ *     compactComposerAction: boolean,
  *     composerOpen: boolean,
  *     composerWidth: number,
  *     composerHeight: number,
@@ -180,6 +188,7 @@ export function resolveAiSurfaceLayout({
     gap = 12,
     composerWidth = 720,
     composerHeight = 68,
+    pointerOffsetX = 0,
     composerAnchorOffset = composerHeight / 2,
     planWidth = AI_PANEL_WIDTH_LIMITS.default,
     planContentHeight = 420,
@@ -198,24 +207,31 @@ export function resolveAiSurfaceLayout({
         1,
         Math.min(safeWidth, horizontal === "right" ? spaceOnRight : spaceOnLeft)
     );
-    const resolvedComposerWidth = Math.min(composerWidth, availableWidth);
+    // Keep the pointer just to the right of the editable track's center.
+    // Reduce the width near edges before falling back to a clamped position.
+    const anchorX = dockLeft + dockWidth / 2
+        + Math.max(-dockWidth / 2, Math.min(dockWidth / 2, pointerOffsetX));
+    const preferredWidth = Math.min(composerWidth, safeWidth);
+    const minimumWidth = Math.min(preferredWidth, AI_COMPOSER_MIN_SPAN_PX);
+    const preferredCenter = anchorX + AI_COMPOSER_INPUT_CENTER_SHIFT_PX - AI_COMPOSER_POINTER_BIAS_PX;
+    const centeredWidth = 2 * Math.min(preferredCenter - margin, viewportWidth - margin - preferredCenter);
+    const resolvedComposerWidth = Math.max(minimumWidth, Math.min(preferredWidth, centeredWidth));
+    const composerLeft = Math.max(margin, Math.min(
+        preferredCenter - resolvedComposerWidth / 2,
+        viewportWidth - margin - resolvedComposerWidth
+    ));
+    const composerRight = composerLeft + resolvedComposerWidth;
+    const compactComposerAction = composerRight - anchorX < AI_COMPOSER_FULL_ACTION_CLEARANCE_PX;
     const resolvedPlanWidth = Math.min(planWidth, availableWidth);
     const centeredTop = dockBottom - dockHeight / 2 - composerAnchorOffset;
     const composerTop = Math.max(margin, Math.min(centeredTop, viewportHeight - margin - composerHeight));
     const composerBottom = composerTop + composerHeight;
-    const composerBox = horizontal === "right"
-        ? {
-            left: dockLeft,
-            right: dockLeft + resolvedComposerWidth,
-            top: composerTop,
-            bottom: composerBottom
-        }
-        : {
-            left: dockRight - resolvedComposerWidth,
-            right: dockRight,
-            top: composerTop,
-            bottom: composerBottom
-        };
+    const composerBox = {
+        left: composerLeft,
+        right: composerRight,
+        top: composerTop,
+        bottom: composerBottom
+    };
     const spaceAbove = Math.max(0, composerBox.top - margin - gap);
     const spaceBelow = Math.max(
         0,
@@ -239,6 +255,7 @@ export function resolveAiSurfaceLayout({
         horizontal,
         vertical,
         availableWidth,
+        compactComposerAction,
         composerOpen,
         composerWidth: resolvedComposerWidth,
         composerHeight,
@@ -301,23 +318,26 @@ export function resolveAiPanelResizeWidth({
 }
 
 /**
- * 只有完全收起且没有形变/吸附动画时才允许移动 dock。
+ * 只有界面完全收起、没有在途请求且不在动画中时才允许拖动。
+ * 点外收起保留对话模式和草稿，不能只检查 mode 是否为 collapsed。
  *
  * 副作用：无。
  *
- * @param {{mode?: string, composerOpen?: boolean, panelOpen?: boolean, morphing?: boolean, snapAnimating?: boolean}} state dock 状态
+ * @param {{mode?: string, composerOpen?: boolean, panelOpen?: boolean, busy?: boolean, morphing?: boolean, snapAnimating?: boolean}} state dock 状态
  * @returns {boolean} 是否允许拖动
  */
 export function canDragAiDock({
     mode = "collapsed",
     composerOpen = false,
     panelOpen = false,
+    busy = false,
     morphing = false,
     snapAnimating = false
 } = {}) {
-    return mode === "collapsed"
+    return ["collapsed", "unconfigured", "composing", "chatting"].includes(mode)
         && composerOpen !== true
         && panelOpen !== true
+        && busy !== true
         && morphing !== true
         && snapAnimating !== true;
 }
@@ -548,9 +568,9 @@ export function mountAiDialog({
         chatMode: dock.querySelector("#ai-mode-chat"),
         newChat: dock.querySelector("#ai-chat-new"),
         composerForm: dock.querySelector("#ai-composer-form"),
+        composerToolbar: dock.querySelector("#ai-composer-toolbar"),
         inlineKey: dock.querySelector("#ai-inline-api-key"),
         composerInput: dock.querySelector("#ai-composer-input"),
-        composerClose: dock.querySelector("#ai-composer-close"),
         composerSend: dock.querySelector("#ai-send-button"),
         sendIcon: dock.querySelector("#ai-send-icon"),
         plan: dock.querySelector("#ai-plan-panel"),
@@ -630,6 +650,7 @@ export function mountAiDialog({
         aiIcon: "spark",
         aiIconAssets: {},
         suppressClickUntil: 0,
+        composerPointerOffsetX: 0,
         position: null
     };
 
@@ -836,12 +857,14 @@ export function mountAiDialog({
             gap,
             composerWidth: baseComposerWidth,
             composerHeight,
+            pointerOffsetX: dialog.composerPointerOffsetX,
             planWidth: basePlanWidth,
             planContentHeight: nodes.plan.scrollHeight || 420,
             composerOpen: dialog.composerOpen
         };
         const preferred = resolveAiSurfaceLayout(geometry);
         dock.dataset.surfaceX = preferred.horizontal;
+        dock.dataset.composerAction = preferred.compactComposerAction ? "compact" : "full";
         // Leave auxiliary rows toward the roomier vertical side, and align the
         // editable row rather than the entire panel with the launcher center.
         dock.dataset.composerRow = rect.top + rect.height / 2 < viewportHeight / 2 ? "first" : "last";
@@ -877,12 +900,13 @@ export function mountAiDialog({
                 layout.horizontal === "right" ? "left" : "right"
             } ${layout.vertical === "above" ? "bottom" : "top"}`;
         };
-        nodes.launcher.style.left = horizontalAxis.left;
-        nodes.launcher.style.right = horizontalAxis.right;
+        const composerLeftOffset = layout.composerBox.left - rect.left;
+        nodes.launcher.style.left = dialog.composerOpen ? composerLeftOffset + "px" : "0px";
+        nodes.launcher.style.right = "auto";
         nodes.launcher.style.top = `${dialog.composerOpen ? composerTopOffset : 0}px`;
         nodes.launcher.style.bottom = "auto";
-        nodes.composer.style.left = horizontalAxis.left;
-        nodes.composer.style.right = horizontalAxis.right;
+        nodes.composer.style.left = composerLeftOffset + "px";
+        nodes.composer.style.right = "auto";
         nodes.composer.style.top = `${composerTopOffset}px`;
         nodes.composer.style.bottom = "auto";
         nodes.composer.style.transformOrigin = `${layout.horizontal === "right" ? "left" : "right"} center`;
@@ -1067,6 +1091,8 @@ export function mountAiDialog({
         dock.dataset.demo = configured ? "false" : "true";
         dock.dataset.aiConfigured = String(configured);
         dock.dataset.chatEnabled = String(dialog.chatEnabled);
+        // The mode row is optional; closing the composer never requires a second row.
+        nodes.composerToolbar.hidden = !dialog.chatEnabled;
         const chatting = dialog.conversationMode === "chat";
         if (nodes.modeToolbar) {
             nodes.modeToolbar.hidden = !dialog.chatEnabled;
@@ -1115,6 +1141,7 @@ export function mountAiDialog({
             "aria-label",
             configured && chatting ? "发送 AI 消息" : taskButtonDescription
         );
+        nodes.composerSend.title = nodes.composerSend.getAttribute("aria-label");
 
         nodes.launcher.dataset.status = running
             ? "running"
@@ -2107,9 +2134,9 @@ export function mountAiDialog({
         const fullDistance = Math.max(1, nodes.composer.offsetWidth - dock.offsetWidth);
         const remaining = Math.min(1, Math.abs(end.shell.width - before.shell.width) / fullDistance);
         const duration = interrupted ? fullDuration * Math.max(0.42, remaining) : fullDuration;
-        const right = dock.dataset.surfaceX === "left";
         const translate = (x, y) => "translate3d(" + x + "px, " + y + "px, 0)";
-        const deltaX = right ? before.shell.right - end.shell.right : before.shell.left - end.shell.left;
+        // Both edges interpolate from the launcher rectangle to the final bar.
+        const deltaX = before.shell.left - end.shell.left;
         const deltaY = before.shell.top - end.shell.top;
         const origin = translate(deltaX, deltaY);
         const center = (rect) => ({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
@@ -2127,13 +2154,14 @@ export function mountAiDialog({
         const stretchOffset = 0.64;
         const pressed = {
             ...from, width: before.shell.width * 0.97 + "px", height: before.shell.height * 0.97 + "px",
-            transform: translate(deltaX + (right ? -1 : 1) * before.shell.width * 0.015,
+            transform: translate(deltaX + before.shell.width * 0.015,
                 deltaY + before.shell.height * 0.015),
             offset: pressOffset, easing
         };
         const stretched = {
             ...to, width: before.shell.width + (end.shell.width - before.shell.width) * 0.96 + "px",
-            height: from.height, transform: origin, offset: stretchOffset, easing: "ease-out"
+            height: from.height, transform: translate(deltaX * 0.04, deltaY),
+            offset: stretchOffset, easing: "ease-out"
         };
         const shellFrames = press
             ? [{ ...from, offset: 0, easing: "ease-out" }, pressed, stretched, to]
@@ -2564,8 +2592,9 @@ export function mountAiDialog({
         }
     }
 
-    function openComposer({ focusInput = true } = {}) {
+    function openComposer({ focusInput = true, pointerOffsetX = 0 } = {}) {
         if (!dialog.enabled) return;
+        dialog.composerPointerOffsetX = pointerOffsetX;
         void showMemoryGreeting();
         if (dialog.conversationMode === "chat") {
             switchConversationMode("chat", { focusInput });
@@ -3143,16 +3172,18 @@ export function mountAiDialog({
         });
     }
 
-    function onLauncherClick() {
+    function onLauncherClick(event) {
         if (Date.now() < dialog.suppressClickUntil
             || dialog.dragging
             || (dialog.morphing && dialog.composerOpen)
             || dialog.snapAnimating) {
             return;
         }
+        const launcher = dock.getBoundingClientRect();
+        const pointerOffsetX = event.detail > 0 ? event.clientX - launcher.left - launcher.width / 2 : 0;
         if (dialog.mode === "completed") {
             collapseAndReset({ focusLauncher: false });
-            openComposer();
+            openComposer({ pointerOffsetX });
             return;
         }
         if (["running", "planning", "failed", "question", "error", "query"].includes(dialog.mode)) {
@@ -3166,7 +3197,7 @@ export function mountAiDialog({
             target.focus({ preventScroll: true });
             return;
         }
-        openComposer();
+        openComposer({ pointerOffsetX });
     }
 
     function onPlanCloseClick() {
@@ -3428,13 +3459,17 @@ export function mountAiDialog({
         storePanelWidth(AI_PANEL_WIDTH_LIMITS.default);
     }
 
-    // 点击 Dock 外部只收起计划面板，保留已打开的输入区；这样用户可以在不中断
-    // composing 状态的情况下查看主界面，符合输入区与计划面板可共存的设计。
+    // 点 Dock 外只收起界面，不清草稿、不取消请求，也不抢走页面焦点。
     function onDocumentPointerDown(event) {
-        if (!dialog.panelOpen || dock.contains(event.target)) {
+        if (event.button !== 0 || dock.contains(event.target)) {
             return;
         }
-        collapsePlanOnly();
+        if (dialog.composerOpen) {
+            dialog.popoverOpen = false;
+            setState({ composerOpen: false, panelOpen: false });
+        } else {
+            collapsePlanOnly();
+        }
     }
 
     // 自由位置在视口变化后重新夹紧并持久化；默认锚点由 CSS 和布局函数重算。
@@ -3470,9 +3505,10 @@ export function mountAiDialog({
     // 中显式移除，避免重复挂载产生多份拖拽、关闭面板和 resize 行为。
     nodes.launcher.addEventListener("click", onLauncherClick);
     nodes.launcher.addEventListener("pointerdown", onLauncherPointerDown);
-    nodes.launcher.addEventListener("pointermove", onLauncherPointerMove);
-    nodes.launcher.addEventListener("pointerup", finishLauncherDrag);
-    nodes.launcher.addEventListener("pointercancel", finishLauncherDrag);
+    // The active pointer ID scopes these handlers even when capture is unavailable.
+    document.addEventListener("pointermove", onLauncherPointerMove, true);
+    document.addEventListener("pointerup", finishLauncherDrag, true);
+    document.addEventListener("pointercancel", finishLauncherDrag, true);
     nodes.launcher.addEventListener("keydown", onLauncherKeyDown);
     nodes.launcher.addEventListener("pointerenter", showProgressPopover);
     nodes.launcher.addEventListener("pointerleave", hideProgressPopover);
@@ -3492,7 +3528,6 @@ export function mountAiDialog({
         dialog.popoverTimer = null;
     });
     nodes.progress.addEventListener("focusout", hideProgressPopover);
-    nodes.composerClose.addEventListener("click", collapseAndReset);
     nodes.composerForm.addEventListener("submit", onComposerSubmit);
     nodes.composerInput.addEventListener("keydown", onComposerKeyDown);
     nodes.planClose.addEventListener("click", onPlanCloseClick);
@@ -3647,6 +3682,9 @@ export function mountAiDialog({
             window.removeEventListener("pagehide", stop);
             window.removeEventListener("resize", onWindowResize);
             document.removeEventListener("pointerdown", onDocumentPointerDown);
+            document.removeEventListener("pointermove", onLauncherPointerMove, true);
+            document.removeEventListener("pointerup", finishLauncherDrag, true);
+            document.removeEventListener("pointercancel", finishLauncherDrag, true);
         }
     };
 }

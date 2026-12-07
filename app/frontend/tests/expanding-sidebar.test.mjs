@@ -574,7 +574,10 @@ test("AI composer stays anchored to the draggable dock instead of the sidebar", 
         desktopRule,
         /right:\s*0;/
     );
-    assert.match(desktopRule, /width:\s*min\(var\(--ai-composer-current-width\)/);
+    // The layout solver clamps the dock-relative width. Clamping it again
+    // with 100vw would shift the input away from the cursor on narrow screens.
+    assert.match(desktopRule, /width:\s*var\(--ai-composer-current-width\);/);
+    assert.doesNotMatch(desktopRule, /100vw/);
     assert.doesNotMatch(desktopRule, /left:\s*calc/);
     assert.doesNotMatch(compactRule, /\.ai-composer\s*\{[\s\S]*?left:/);
 });
