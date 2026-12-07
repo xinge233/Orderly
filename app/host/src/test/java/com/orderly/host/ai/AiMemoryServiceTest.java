@@ -71,7 +71,7 @@ class AiMemoryServiceTest {
         reopened.used(used, "execution-f");
         reopened.maintain();
         reopened.accept("资料分类", "会议=会议");
-        assertThat(Files.readString(directory.resolve("preferences.md"))).contains("- 资料分类：会议=会议");
+        assertThat(Files.readString(directory.resolve("memory/preferences.md"))).contains("- 资料分类：会议=会议");
         assertThat(memory().view().preferences()).containsEntry("资料分类", "会议=会议");
         assertThat(reopened.view().shortTerm()).isEmpty();
     }
@@ -218,6 +218,71 @@ class AiMemoryServiceTest {
         assertThat(mapper.readTree(files.get("memory.json")).has("shortTerm")).isFalse();
         assertThat(files).containsKeys("short-term-preferences.md", "memory-candidates.md");
         assertThat(store.load().shortTerm).isEqualTo(recovered.shortTerm);
+    }
+
+    @Test
+    void startupCreatesOnlyFourEmptyMarkdownFilesAndClearingKeepsThemEmpty() throws Exception {
+        var memory = memory();
+        memory.start();
+        try {
+            Path files = directory.resolve("memory");
+            try (var entries = Files.list(files)) {
+                assertThat(entries.map(p -> p.getFileName().toString()).toList())
+                        .containsExactlyInAnyOrderElementsOf(AiMemoryMarkdownStore.MARKDOWN_FILES);
+            }
+            for (String name : AiMemoryMarkdownStore.MARKDOWN_FILES) {
+                assertThat(Files.size(files.resolve(name))).isZero();
+            }
+            memory.putPermanent("同名文件", "禁止覆盖", null);
+            Path permanent = files.resolve("permanent-preferences.md");
+            assertThat(Files.readString(permanent)).contains("禁止覆盖");
+            memory.putPermanent("同名文件", null, null);
+            assertThat(Files.size(permanent)).isZero();
+            assertThat(Files.size(files.resolve("short-term-preferences.md"))).isZero();
+            assertThat(Files.size(files.resolve("memory-candidates.md"))).isZero();
+        } finally {
+            memory.stop();
+        }
+    }
+
+    @Test
+    void validatesAndMigratesOldStateAndPreferencesWithoutChangingSource() throws Exception {
+        var legacy = new AiMemoryService.State();
+        var expires = clock.instant().plus(Duration.ofDays(3));
+        legacy.shortTerm.put("日程范围", new AiMemoryService.ShortRule("8", expires, new LinkedHashMap<>()));
+        legacy.candidates.put("资料分类", new AiMemoryService.Candidate("会议=会议",
+                new LinkedHashMap<>(Map.of("conversation", clock.instant()))));
+        var oldState = directory.resolve("memory.json");
+        byte[] original = mapper.writeValueAsBytes(legacy);
+        Files.write(oldState, original);
+        var oldLong = directory.resolve("preferences.md");
+        Files.writeString(oldLong, "# AI 长期偏好\n- 同名文件：禁止覆盖\n");
+
+        var memory = memory();
+        memory.start();
+        try {
+            Path files = directory.resolve("memory");
+            assertThat(Files.readAllBytes(oldState)).isEqualTo(original);
+            assertThat(Files.readString(files.resolve("preferences.md"))).isEqualTo(Files.readString(oldLong));
+            assertThat(Files.readString(files.resolve("short-term-preferences.md"))).contains("日程范围");
+            assertThat(Files.readString(files.resolve("memory-candidates.md"))).contains("会议=会议");
+            assertThat(Files.size(files.resolve("permanent-preferences.md"))).isZero();
+            memory.putPermanent("同名文件", "禁止覆盖", null);
+            assertThat(memory().view().permanent()).containsEntry("同名文件", "禁止覆盖");
+            assertThat(Files.exists(directory.resolve("permanent-preferences.md"))).isFalse();
+        } finally {
+            memory.stop();
+        }
+    }
+
+    @Test
+    void malformedOldMemoryIsNotReplacedWithEmptyFiles() throws Exception {
+        var oldFile = directory.resolve("memory.json");
+        String corrupt = "{ broken";
+        Files.writeString(oldFile, corrupt);
+        assertThatThrownBy(() -> memory().view()).hasMessageContaining("本地 AI 记忆无法读取或保存");
+        assertThat(Files.exists(directory.resolve("memory"))).isFalse();
+        assertThat(Files.readString(oldFile)).isEqualTo(corrupt);
     }
 
     private AiMemoryService memory() {

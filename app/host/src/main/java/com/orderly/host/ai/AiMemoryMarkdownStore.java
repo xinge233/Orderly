@@ -21,11 +21,13 @@ final class AiMemoryMarkdownStore {
     static final String JOURNAL = "memory.pending";
     static final int FILE_LIMIT = 2 * 1024 * 1024;
 
-    private static final String STATE = "memory.json";
+    static final String STATE = "memory.json";
     private static final String SHORT = "short-term-preferences.md";
     private static final String CANDIDATES = "memory-candidates.md";
     private static final String PREFERENCES = "preferences.md";
     private static final String PERMANENT = "permanent-preferences.md";
+    static final List<String> MARKDOWN_FILES = List.of(SHORT, CANDIDATES, PREFERENCES, PERMANENT);
+    static final List<String> LAYOUT_FILES = List.of(STATE, SHORT, CANDIDATES, PREFERENCES, PERMANENT, JOURNAL);
     private static final List<String> JOURNAL_FILES = List.of(STATE, SHORT, CANDIDATES, PREFERENCES, PERMANENT);
     private static final int JOURNAL_VERSION = 1;
     private static final int JOURNAL_HEADER_SIZE = Integer.BYTES * (1 + JOURNAL_FILES.size());
@@ -69,7 +71,8 @@ final class AiMemoryMarkdownStore {
         if (state.has(SHORT_USES)) {
             return assemble(state, shortBytes, candidateBytes);
         }
-        if (shortBytes != null || candidateBytes != null) {
+        if ((shortBytes != null && shortBytes.length != 0)
+                || (candidateBytes != null && candidateBytes.length != 0)) {
             throw new IOException("Missing split AI memory metadata");
         }
         var legacy = json.treeToValue(state, AiMemoryService.State.class);
@@ -171,11 +174,14 @@ final class AiMemoryMarkdownStore {
     }
 
     private byte[] markdown(String header, ObjectNode contents) throws IOException {
+        if (contents.isEmpty()) return IDLE;
         return (header + writer.writeValueAsString(contents) + "\n" + FENCE).getBytes(StandardCharsets.UTF_8);
     }
 
     private ObjectNode parseMarkdown(String name, String header, byte[] bytes) throws IOException {
-        String contents = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(requireContents(name, bytes)))
+        byte[] verified = requireContents(name, bytes);
+        if (verified.length == 0) return json.createObjectNode();
+        String contents = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(verified))
                 .toString().replace("\r\n", "\n");
         if (!contents.startsWith(header) || !contents.endsWith(FENCE)) {
             throw new IOException("Invalid AI memory Markdown in " + name);

@@ -64,7 +64,9 @@ public class AiMemoryService {
     private static final List<String> KEYS = List.of("日程范围", "总笔记目录", "资料分类", "同名文件");
 
     private final AiMemoryMarkdownStore storage;
+    private final Path storageRoot;
     private final Path directory;
+    private final ObjectMapper json;
     private final Clock clock;
     private ScheduledExecutorService cleaner;
     private final LinkedHashMap<String, Pending> pending = new LinkedHashMap<>();
@@ -76,18 +78,24 @@ public class AiMemoryService {
     }
 
     AiMemoryService(ObjectMapper json, Path directory, Clock clock) {
-        this.directory = directory;
+        this.storageRoot = directory;
+        this.directory = storageRoot.resolve("memory");
         this.clock = clock;
-        this.storage = new AiMemoryMarkdownStore(json, new AiMemoryMarkdownStore.IO() {
+        this.json = json;
+        this.storage = storeAt(this.directory);
+    }
+
+    private AiMemoryMarkdownStore storeAt(Path location) {
+        return new AiMemoryMarkdownStore(json, new AiMemoryMarkdownStore.IO() {
             @Override
             public byte[] read(String name) throws IOException {
-                Path path = memoryPath(name);
+                Path path = checkedFile(location, name);
                 return Files.exists(path, LinkOption.NOFOLLOW_LINKS) ? AiMemoryService.this.read(path) : null;
             }
 
             @Override
             public void write(String name, byte[] bytes) throws IOException {
-                AiMemoryService.this.write(memoryPath(name), bytes);
+                AiMemoryService.this.write(checkedFile(location, name), bytes);
             }
         });
     }
@@ -677,7 +685,8 @@ public class AiMemoryService {
 
     synchronized void maintain() {
         State state = load();
-        if (!Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) return;
+        // 首次启动只建空 Markdown；尚无状态时维护任务不创建元数据。
+        if (!Files.exists(memoryPath(AiMemoryMarkdownStore.STATE), LinkOption.NOFOLLOW_LINKS)) return;
         expire(state);
         pruneSessionMemory();
         if (state.upgrade) {
@@ -755,6 +764,7 @@ public class AiMemoryService {
 
     private State load() {
         try {
+            initializeStorage();
             return storage.load();
         } catch (IOException failure) {
             throw unavailable();
@@ -779,29 +789,33 @@ public class AiMemoryService {
 
     private LinkedHashMap<String, String> readPreferences(String filename) {
         Path path = memoryPath(filename);
-        var preferences = new LinkedHashMap<String, String>();
-        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return preferences;
+        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return new LinkedHashMap<>();
         try {
-            for (String line : new String(read(path), java.nio.charset.StandardCharsets.UTF_8).lines().toList()) {
-                if (!line.startsWith("- ")) continue;
-                String text = line.substring(2);
-                int delimiter = text.indexOf('：');
-                if (delimiter < 0) delimiter = text.indexOf(':');
-                if (delimiter < 0) throw invalid("记忆 Markdown 条目格式不受支持");
-                String key = text.substring(0, delimiter).strip();
-                String value = validatedValue(key, text.substring(delimiter + 1));
-                if (preferences.keySet().stream().anyMatch(existing -> canonicalKey(existing, preferences.get(existing))
-                        .equals(canonicalKey(key, value)))) {
-                    throw invalid("记忆 Markdown 含有重复规则");
-                }
-                preferences.put(key, value);
-            }
-            int limit = PERMANENT_FILE.equals(filename) ? PERMANENT_LIMIT : MAX_PREFERENCE_RULES;
-            if (preferences.size() > limit) throw invalid("记忆 Markdown 超出条数上限");
-            return preferences;
+            return parsePreferences(filename, read(path));
         } catch (IOException failure) {
             throw unavailable();
         }
+    }
+
+    private LinkedHashMap<String, String> parsePreferences(String filename, byte[] bytes) {
+        var preferences = new LinkedHashMap<String, String>();
+        for (String line : new String(bytes, java.nio.charset.StandardCharsets.UTF_8).lines().toList()) {
+            if (!line.startsWith("- ")) continue;
+            String text = line.substring(2);
+            int delimiter = text.indexOf('：');
+            if (delimiter < 0) delimiter = text.indexOf(':');
+            if (delimiter < 0) throw invalid("记忆 Markdown 条目格式不受支持");
+            String key = text.substring(0, delimiter).strip();
+            String value = validatedValue(key, text.substring(delimiter + 1));
+            if (preferences.keySet().stream().anyMatch(existing -> canonicalKey(existing, preferences.get(existing))
+                    .equals(canonicalKey(key, value)))) {
+                throw invalid("记忆 Markdown 含有重复规则");
+            }
+            preferences.put(key, value);
+        }
+        int limit = PERMANENT_FILE.equals(filename) ? PERMANENT_LIMIT : MAX_PREFERENCE_RULES;
+        if (preferences.size() > limit) throw invalid("记忆 Markdown 超出条数上限");
+        return preferences;
     }
 
     private void savePreferenceChanges(State state, Map<String, String> longRules, Map<String, String> permanent) {
@@ -810,22 +824,70 @@ public class AiMemoryService {
     }
 
     private byte[] preferenceBytes(String title, Map<String, String> preferences) {
+        if (preferences.isEmpty()) return new byte[0];
         var markdown = new StringBuilder("# ").append(title).append('\n');
         preferences.forEach((key, value) -> markdown.append("- ").append(key).append("：")
                 .append(value).append('\n'));
         return markdown.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
     }
 
-    private Path memoryPath(String file) {
-        Path path = directory.resolve(file);
-        try {
-            if (Files.exists(directory, LinkOption.NOFOLLOW_LINKS)
-                    && !directory.toRealPath().equals(directory.getParent().toRealPath().resolve(directory.getFileName()))) {
-                throw unavailable();
+    /** 先验证独立副本（含可能未完成的旧事务），再原子发布整目录，旧位置保留不动。 */
+    private void initializeStorage() throws IOException {
+        checkDirectory(storageRoot);
+        if (Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) {
+            checkDirectory(directory);
+            return;
+        }
+        var snapshot = new LinkedHashMap<String, byte[]>();
+        for (String name : AiMemoryMarkdownStore.LAYOUT_FILES) {
+            Path old = checkedFile(storageRoot, name);
+            if (Files.exists(old, LinkOption.NOFOLLOW_LINKS)) snapshot.put(name, read(old));
+        }
+        // 旧日志只在内存副本中重放，避免因损坏而修改原文件或发布占位文件。
+        var stagedStore = new AiMemoryMarkdownStore(json, new AiMemoryMarkdownStore.IO() {
+            @Override public byte[] read(String name) { return snapshot.get(name); }
+            @Override public void write(String name, byte[] bytes) { snapshot.put(name, bytes); }
+        });
+        var migrated = stagedStore.load();
+        if (snapshot.containsKey(AiMemoryMarkdownStore.STATE)) stagedStore.save(migrated);
+        for (String name : List.of("preferences.md", PERMANENT_FILE)) {
+            if (parsePreferences(name, snapshot.getOrDefault(name, new byte[0])).isEmpty()) {
+                snapshot.put(name, new byte[0]);
             }
+        }
+        for (String name : AiMemoryMarkdownStore.MARKDOWN_FILES) snapshot.putIfAbsent(name, new byte[0]);
+
+        Files.createDirectories(storageRoot);
+        checkDirectory(storageRoot);
+        Path staged = Files.createTempDirectory(storageRoot, ".memory-migration-");
+        for (var entry : snapshot.entrySet()) {
+            write(checkedFile(staged, entry.getKey()), entry.getValue());
+        }
+        // 发布中断时保留独立暂存目录；它不作为有效记忆，下次从原文件重试。
+        if (Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) throw unavailable();
+        Files.move(staged, directory, StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    private Path memoryPath(String file) {
+        return checkedFile(directory, file);
+    }
+
+    private void checkDirectory(Path location) throws IOException {
+        if (Files.exists(location, LinkOption.NOFOLLOW_LINKS)
+                && (!Files.isDirectory(location, LinkOption.NOFOLLOW_LINKS)
+                || !location.toRealPath().equals(location.getParent().toRealPath().resolve(location.getFileName())))) {
+            throw unavailable();
+        }
+    }
+
+    private Path checkedFile(Path location, String file) {
+        Path path = location.resolve(file);
+        try {
+            checkDirectory(storageRoot);
+            checkDirectory(location);
             if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)
                     && (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
-                    || !path.toRealPath().equals(directory.toRealPath().resolve(path.getFileName())))) {
+                    || !path.toRealPath().equals(location.toRealPath().resolve(path.getFileName())))) {
                 throw unavailable();
             }
             return path;
@@ -850,8 +912,9 @@ public class AiMemoryService {
 
     private void write(Path path, byte[] bytes) throws IOException {
         if (bytes.length > fileLimit(path)) throw unavailable();
-        Files.createDirectories(directory);
-        Path temp = memoryPath(path.getFileName() + ".tmp");
+        Path location = path.getParent();
+        Files.createDirectories(location);
+        Path temp = checkedFile(location, path.getFileName() + ".tmp");
         // 发布失败时保留旧目标。下次写入复用同一个临时文件。
         Files.write(temp, bytes, LinkOption.NOFOLLOW_LINKS,
                 java.nio.file.StandardOpenOption.CREATE,
