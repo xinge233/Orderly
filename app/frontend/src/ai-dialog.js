@@ -51,7 +51,7 @@ const AI_PANEL_RESIZE_FINE_STEP_PX = 4;
 const AI_PANEL_MOBILE_QUERY = "(max-width: 620px)";
 const AI_POSITION_STORAGE_KEY = "orderly.ai.dock.position.v1";
 const AI_VIEWPORT_MARGIN_PX = 12;
-const AI_COMPOSER_RIGHT_OUTSET_PX = 64;
+const AI_COMPOSER_RIGHT_OUTSET_PX = 76;
 const AI_COMPOSER_MIN_SPAN_PX = 340;
 // 72px button, 8px end inset + 8px gap, plus space inside the editable field.
 const AI_COMPOSER_FULL_ACTION_CLEARANCE_PX = 92;
