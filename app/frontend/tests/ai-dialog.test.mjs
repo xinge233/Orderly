@@ -644,15 +644,15 @@ test("AI surfaces stay inside four viewport corners without overlapping", () => 
     }
 });
 
-test("AI composer prefers left and stays vertically centered until clamped", () => {
+test("AI plan keeps its side independently of the centered composer", () => {
     const layoutAt = (dockLeft, dockTop, composerHeight = 122) => resolveAiSurfaceLayout({
         dockLeft, dockTop, composerHeight, viewportWidth: 1440, viewportHeight: 900,
         dockWidth: 58, dockHeight: 58, margin: 12
     });
     const center = layoutAt(480, 520);
     assert.equal(center.horizontal, "left");
-    assert.equal(center.composerBox.right, 638);
-    assert.ok(480 - center.composerBox.left > center.composerBox.right - 538);
+    assert.equal(center.composerBox.right, 895);
+    assert.equal(center.composerBox.left, 175);
     assert.equal(center.compactComposerAction, false);
     const edge = layoutAt(1370, 520);
     assert.equal(edge.composerBox.right, 1428);
@@ -664,6 +664,21 @@ test("AI composer prefers left and stays vertically centered until clamped", () 
     const tall = layoutAt(1200, 640, 400);
     assert.equal((tall.composerBox.top + tall.composerBox.bottom) / 2, 669);
     assert.ok(tall.planBox.bottom <= tall.composerBox.top - 12);
+});
+
+test("AI composer follows the actual horizontal click and prefers a slightly right-biased cursor", () => {
+    for (const pointerOffsetX of [-18, 0, 18]) {
+        const dockLeft = 678;
+        const dockCenter = dockLeft + 29;
+        const layout = resolveAiSurfaceLayout({
+            dockLeft, dockTop: 585, viewportWidth: 1066, viewportHeight: 1012, pointerOffsetX
+        });
+        const { left, right } = layout.composerBox;
+        const inputCenter = (left + 12 + right - 88) / 2;
+        assert.equal(dockCenter + pointerOffsetX - inputCenter, 12);
+        assert.equal(right, 1054);
+        assert.equal(layout.compactComposerAction, false);
+    }
 });
 
 test("AI composer keeps the launcher center inside the input track at both viewport edges", () => {
@@ -706,7 +721,7 @@ test("AI composer leaves the ball-side column editable and does not focus on fil
     assert.match(css, /\.ai-composer__toolbar:not\(\[hidden\]\)\s*\{\s*display: flex/);
     assert.match(component, /nodes\.composerToolbar\.hidden = !dialog\.chatEnabled/);
     assert.match(component, /const deltaX = before\.shell\.left - end\.shell\.left/);
-    assert.match(component, /function openComposer\(\{ focusInput = true \}/);
+    assert.match(component, /function openComposer\(\{ focusInput = true, pointerOffsetX = 0 \}/);
     assert.match(component, /switchConversationMode\("chat", \{ focusInput \}\)/);
     assert.match(component, /openComposer: \(\) => openComposer\(\{ focusInput: false \}\)/);
 });
@@ -725,7 +740,7 @@ test("AI outside clicks close the composer and panel without resetting the draft
     assert.match(outside, /collapsePlanOnly\(\)/);
     assert.doesNotMatch(outside, /collapseAndReset|clearPlan|preventDefault|focus:/);
     assert.match(outside, /dock\.contains\(event\.target\)/);
-    assert.match(component, /if \(dialog\.mode === "completed"\) \{[\s\S]*?collapseAndReset\(\{ focusLauncher: false \}\);[\s\S]*?openComposer\(\);/);
+    assert.match(component, /if \(dialog\.mode === "completed"\) \{[\s\S]*?collapseAndReset\(\{ focusLauncher: false \}\);[\s\S]*?openComposer\(\{ pointerOffsetX \}\);/);
 });
 
 test("AI dialog motion follows every directory theme without system motion queries", async () => {
