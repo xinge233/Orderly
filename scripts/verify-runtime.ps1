@@ -197,6 +197,12 @@ try {
         "Module/module_system_codegen/ai/prompts/生成器通用提示词.md",
         "Module/module_system_codegen/ai/prompts/模块生成提示词.md",
         "Module/module_system_codegen/ai/prompts/动效生成提示词.md",
+        "Module/module_system_codegen/ai/prompts/模块计划提示词.md",
+        "Module/module_system_codegen/ai/prompts/计划修订提示词.md",
+        "Module/module_system_codegen/ai/prompts/按计划构建提示词.md",
+        "Module/module_system_codegen/ai/prompts/追问历史提示词.md",
+        "Module/module_system_codegen/ai/prompts/需求追问提示词.md",
+        "Module/module_system_codegen/ai/prompts/候选定点修复提示词.md",
         "themes"
     )) {
         if (-not (Test-Path -LiteralPath (Join-Path $verificationRoot $required))) {

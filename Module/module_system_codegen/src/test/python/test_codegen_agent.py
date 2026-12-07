@@ -459,3 +459,76 @@ def test_module_clarification_uses_only_explicit_answer_and_returns_no_files(mon
     assert agent.build_proposal(payload) == {"question": "Which field should be searched?"}
     assert json.loads(seen["user_content"])["clarifications"] == clarifications
     assert "不得同时返回计划、候选提案或代码" in seen["system_prompt"]
+
+
+def test_plan_revision_and_clarification_templates_compose_in_order(monkeypatch):
+    agent = load_agent()
+    captured = []
+    step = {"title": "搜索", "detail": "为目录列表增加搜索"}
+    clarifications = [{"question": "搜索哪里？", "answer": "当前目录"}]
+
+    def complete(**request):
+        captured.append(request)
+        return json.dumps({"plan": [step]})
+
+    monkeypatch.setattr(agent, "_complete", complete)
+    payload = {"mode": "module", "prompt": "加搜索", "planSchema": {"type": "array"}}
+    assert agent.build_proposal(payload) == {"plan": [step]}
+    assert captured[0]["system_prompt"] == agent._prompt("模块计划提示词.md")
+
+    payload.update({
+        "planRevision": {"plan": [step], "reviews": [], "instruction": "仅调整搜索范围"},
+        "clarifications": clarifications,
+        "allowClarification": True,
+    })
+    assert agent.build_proposal(payload) == {"plan": [step]}
+    assert captured[1]["system_prompt"] == "\n".join(
+        agent._prompt(name) for name in (
+            "模块计划提示词.md", "计划修订提示词.md", "追问历史提示词.md", "需求追问提示词.md"
+        )
+    )
+    assert json.loads(captured[1]["user_content"])["clarifications"] == clarifications
+
+
+def test_build_fragments_keep_confirmed_plan_and_repair_target(monkeypatch):
+    agent = load_agent()
+    captured = []
+    step = {"title": "搜索", "detail": "为目录列表增加搜索"}
+    target = {"path": "pom.xml", "location": "1:1", "advice": "Fix manifest"}
+    proposal = {"kind": "NO_CANDIDATE", "reason": "TARGET_UNCLEAR"}
+
+    def complete(**request):
+        captured.append(request)
+        return json.dumps(proposal)
+
+    monkeypatch.setattr(agent, "_complete", complete)
+    payload = {
+        "mode": "module", "prompt": "按计划调整搜索", "plan": [step],
+        "repairTarget": target, "files": {"pom.xml": "<project/>"},
+    }
+    assert agent.build_proposal(payload) == proposal
+    assert captured[0]["system_prompt"] == (
+        agent._prompt("生成器通用提示词.md") + "\n\n" + agent._prompt("模块生成提示词.md")
+        + "\n" + agent._prompt("按计划构建提示词.md")
+        + "\n" + agent._prompt("候选定点修复提示词.md")
+    )
+    context = json.loads(captured[0]["user_content"])
+    assert context["approvedPlan"] == [step]
+    assert context["repairTarget"] == target
+    payload["files"]["extra.md"] = "out of scope"
+    with pytest.raises(ValueError, match="唯一候选文件"):
+        agent.build_proposal(payload)
+    assert len(captured) == 1
+
+
+def test_missing_clarification_template_stops_before_model_call(monkeypatch, tmp_path):
+    agent = load_agent()
+    for name in ("生成器通用提示词.md", "模块生成提示词.md", "模块计划提示词.md"):
+        (tmp_path / name).write_bytes((PROMPTS / name).read_bytes())
+    monkeypatch.setattr(agent, "PROMPTS_ROOT", tmp_path)
+    monkeypatch.setattr(agent, "_complete", lambda **_: pytest.fail("unexpected model call"))
+    with pytest.raises(ValueError, match="需求追问提示词"):
+        agent.build_proposal({
+            "mode": "module", "prompt": "加搜索",
+            "planSchema": {"type": "array"}, "allowClarification": True,
+        })
