@@ -690,14 +690,18 @@ test("AI composer leaves the ball-side column editable and does not focus on fil
     assert.match(css, /grid-template-areas: "input send"/);
     assert.match(css, /\[data-composer-action="compact"\] \.ai-composer__form\s*\{[^}]*24px/);
     assert.match(form, /id="ai-send-button"/);
-    assert.doesNotMatch(form, /id="ai-chat-attach"|id="ai-composer-close"/);
+    assert.doesNotMatch(html, /id="ai-composer-close"/);
+    assert.doesNotMatch(form, /id="ai-chat-attach"/);
+    assert.match(html, /id="ai-composer-toolbar" hidden/);
+    assert.match(css, /\.ai-composer__toolbar:not\(\[hidden\]\)\s*\{\s*display: flex/);
+    assert.match(component, /nodes\.composerToolbar\.hidden = !dialog\.chatEnabled/);
     assert.match(component, /const deltaX = before\.shell\.left - end\.shell\.left/);
     assert.match(component, /function openComposer\(\{ focusInput = true \}/);
     assert.match(component, /switchConversationMode\("chat", \{ focusInput \}\)/);
     assert.match(component, /openComposer: \(\) => openComposer\(\{ focusInput: false \}\)/);
 });
 
-test("AI composer and plan panel coexist while outside clicks only close the plan", async () => {
+test("AI outside clicks close the composer and panel without resetting the draft", async () => {
     const component = await read("../src/ai-dialog.js");
     const surfaces = between(component, "function updateSurfaces", "function riskLabel");
     const outside = between(component, "function onDocumentPointerDown", "function onWindowResize");
@@ -707,7 +711,9 @@ test("AI composer and plan panel coexist while outside clicks only close the pla
     assert.match(surfaces, /nodes\.composerInput\.disabled = busy \|\| memoryPending \|\| !configured;/);
     assert.match(surfaces, /nodes\.inlineKey\.disabled = busy \|\| configured;/);
     assert.match(surfaces, /nodes\.composerSend\.disabled = busy \|\| memoryPending \|\| attachments\.pending\(\);/);
+    assert.match(outside, /setState\(\{ composerOpen: false, panelOpen: false \}\)/);
     assert.match(outside, /collapsePlanOnly\(\)/);
+    assert.doesNotMatch(outside, /collapseAndReset|clearPlan|preventDefault|focus:/);
     assert.match(outside, /dock\.contains\(event\.target\)/);
     assert.match(component, /if \(dialog\.mode === "completed"\) \{[\s\S]*?collapseAndReset\(\{ focusLauncher: false \}\);[\s\S]*?openComposer\(\);/);
 });

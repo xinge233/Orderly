@@ -122,7 +122,7 @@
         <section class="ai-composer" id="ai-composer" data-orderly-file-drop-zone aria-label="AI 输入框" aria-hidden="true">
             <div class="settings-note ai-composer__memory" id="ai-memory-greeting" aria-live="polite" hidden></div>
             <section class="settings-note ai-composer__memory" id="ai-memory-confirmation" aria-label="记忆确认" hidden></section>
-            <div class="ai-composer__toolbar">
+            <div class="ai-composer__toolbar" id="ai-composer-toolbar" hidden>
                 <div class="ai-conversation-modes" id="ai-conversation-modes" role="group" aria-label="AI 对话模式" hidden>
                     <button class="text-button" id="ai-mode-task" type="button" aria-pressed="true">任务</button>
                     <button class="text-button" id="ai-mode-chat" type="button" aria-pressed="false">聊天</button>
@@ -136,9 +136,6 @@
                         <span class="ai-demo-badge__full">输入 API Key 接入</span>
                         <span class="ai-demo-badge__compact">接入 AI</span>
                     </span>
-                    <button class="ai-icon-button" id="ai-composer-close" type="button" aria-label="收起 AI 输入框">
-                        <span data-icon="close" aria-hidden="true"></span>
-                    </button>
                 </div>
             </div>
             <div class="ai-chat-attachments" id="ai-chat-attachments" hidden>

@@ -555,9 +555,9 @@ export function mountAiDialog({
         chatMode: dock.querySelector("#ai-mode-chat"),
         newChat: dock.querySelector("#ai-chat-new"),
         composerForm: dock.querySelector("#ai-composer-form"),
+        composerToolbar: dock.querySelector("#ai-composer-toolbar"),
         inlineKey: dock.querySelector("#ai-inline-api-key"),
         composerInput: dock.querySelector("#ai-composer-input"),
-        composerClose: dock.querySelector("#ai-composer-close"),
         composerSend: dock.querySelector("#ai-send-button"),
         sendIcon: dock.querySelector("#ai-send-icon"),
         plan: dock.querySelector("#ai-plan-panel"),
@@ -1076,6 +1076,8 @@ export function mountAiDialog({
         dock.dataset.demo = configured ? "false" : "true";
         dock.dataset.aiConfigured = String(configured);
         dock.dataset.chatEnabled = String(dialog.chatEnabled);
+        // The mode row is optional; closing the composer never requires a second row.
+        nodes.composerToolbar.hidden = !dialog.chatEnabled;
         const chatting = dialog.conversationMode === "chat";
         if (nodes.modeToolbar) {
             nodes.modeToolbar.hidden = !dialog.chatEnabled;
@@ -3439,13 +3441,17 @@ export function mountAiDialog({
         storePanelWidth(AI_PANEL_WIDTH_LIMITS.default);
     }
 
-    // 点击 Dock 外部只收起计划面板，保留已打开的输入区；这样用户可以在不中断
-    // composing 状态的情况下查看主界面，符合输入区与计划面板可共存的设计。
+    // 点 Dock 外只收起界面，不清草稿、不取消请求，也不抢走页面焦点。
     function onDocumentPointerDown(event) {
-        if (!dialog.panelOpen || dock.contains(event.target)) {
+        if (event.button !== 0 || dock.contains(event.target)) {
             return;
         }
-        collapsePlanOnly();
+        if (dialog.composerOpen) {
+            dialog.popoverOpen = false;
+            setState({ composerOpen: false, panelOpen: false });
+        } else {
+            collapsePlanOnly();
+        }
     }
 
     // 自由位置在视口变化后重新夹紧并持久化；默认锚点由 CSS 和布局函数重算。
@@ -3503,7 +3509,6 @@ export function mountAiDialog({
         dialog.popoverTimer = null;
     });
     nodes.progress.addEventListener("focusout", hideProgressPopover);
-    nodes.composerClose.addEventListener("click", collapseAndReset);
     nodes.composerForm.addEventListener("submit", onComposerSubmit);
     nodes.composerInput.addEventListener("keydown", onComposerKeyDown);
     nodes.planClose.addEventListener("click", onPlanCloseClick);

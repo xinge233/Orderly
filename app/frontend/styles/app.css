@@ -2406,7 +2406,7 @@ body.is-navigation-dragging * {
     height: var(--ai-chat-toolbar-height);
 }
 
-.ai-composer__toolbar {
+.ai-composer__toolbar:not([hidden]) {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
