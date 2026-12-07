@@ -352,6 +352,9 @@ function New-AcceptanceModule {
         throw "临时模块目录已存在：$source"
     }
 
+    [xml]$rootProjectPom = Get-Content -Raw -LiteralPath (Join-Path $repoRoot "pom.xml")
+    $projectVersion = [string]$rootProjectPom.project.version
+    if ([string]::IsNullOrWhiteSpace($projectVersion)) { throw "缺少项目版本。" }
     $pom = @"
 <?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0"
@@ -361,7 +364,7 @@ function New-AcceptanceModule {
     <parent>
         <groupId>com.orderly</groupId>
         <artifactId>orderly-parent</artifactId>
-        <version>0.1.0</version>
+        <version>$projectVersion</version>
         <relativePath>../../pom.xml</relativePath>
     </parent>
     <artifactId>$moduleId</artifactId>

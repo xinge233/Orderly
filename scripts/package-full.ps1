@@ -27,6 +27,9 @@ param(
     [string]$MavenHome,
     [string]$WebView2RuntimeDirectory,
     [string]$WixHome,
+    [string]$PythonRuntimeHome,
+    [string]$PythonWheelhouse,
+    [switch]$Offline,
     [switch]$SkipTests,
     [switch]$SkipInstaller,
     [switch]$AllowDirtySnapshot
@@ -332,19 +335,27 @@ $buildArguments = @{
 if ($SkipTests) {
     $buildArguments.SkipTests = $true
 }
+if ($Offline) {
+    $buildArguments.Offline = $true
+}
 & (Join-Path $PSScriptRoot "build.ps1") @buildArguments
 if ($LASTEXITCODE -ne 0) {
     throw "完整版 Java/模块构建失败，退出码：$LASTEXITCODE"
 }
 
-& (Join-Path $PSScriptRoot "build-ai-executable.ps1") -OutputDirectory $aiBinaryRoot
-if ($LASTEXITCODE -ne 0) {
-    throw "AI 可执行文件构建失败，退出码：$LASTEXITCODE"
-}
+$useBundledPython = -not [string]::IsNullOrWhiteSpace($PythonRuntimeHome)
 $aiDist = Join-Path $aiBinaryRoot "dist\orderly-ai"
-$aiExecutable = Join-Path $aiDist "orderly-ai.exe"
-if (-not (Test-Path -LiteralPath $aiExecutable -PathType Leaf)) {
-    throw "AI 可执行文件不存在：$aiExecutable"
+if (-not $useBundledPython) {
+    if ($Offline) {
+        throw "离线封包需指定 -PythonRuntimeHome 和 -PythonWheelhouse。"
+    }
+    & (Join-Path $PSScriptRoot "build-ai-executable.ps1") -OutputDirectory $aiBinaryRoot
+    if ($LASTEXITCODE -ne 0) {
+        throw "AI 可执行文件构建失败，退出码：$LASTEXITCODE"
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $aiDist "orderly-ai.exe") -PathType Leaf)) {
+        throw "AI 可执行文件不存在：$aiDist"
+    }
 }
 
 $desktopHostBuildRoot = [string](& (Join-Path $PSScriptRoot "build-webview2-host.ps1"))
@@ -427,7 +438,49 @@ $appTarget = Join-Path $appRoot "target"
 [System.IO.Directory]::CreateDirectory($appTarget) | Out-Null
 Copy-Item -LiteralPath $buildManifestPath -Destination (Join-Path $appTarget "build-manifest.json") -Force
 Copy-Tree (Join-Path $targetRoot "orderly-modules") (Join-Path $appRoot "target\orderly-modules")
-Copy-Tree $aiDist (Join-Path $appRoot "ai")
+$aiMode = "frozen"
+$aiRelative = "ai/orderly-ai.exe"
+if ($useBundledPython) {
+    $pythonSource = (Resolve-Path -LiteralPath $PythonRuntimeHome).Path
+    if ([string]::IsNullOrWhiteSpace($PythonWheelhouse)) { throw "缺少离线 wheelhouse。" }
+    $wheelRoot = (Resolve-Path -LiteralPath $PythonWheelhouse).Path
+    $pythonTarget = Join-Path $appRoot "toolchains\python"
+    [System.IO.Directory]::CreateDirectory($pythonTarget) | Out-Null
+    foreach ($name in @("python.exe", "python3.dll", "python314.dll", "vcruntime140.dll", "vcruntime140_1.dll", "LICENSE.txt")) {
+        Copy-Item -LiteralPath (Join-Path $pythonSource $name) -Destination $pythonTarget
+    }
+    Copy-Tree (Join-Path $pythonSource "DLLs") (Join-Path $pythonTarget "DLLs")
+    $library = Join-Path $pythonTarget "Lib"
+    [System.IO.Directory]::CreateDirectory($library) | Out-Null
+    foreach ($entry in Get-ChildItem -LiteralPath (Join-Path $pythonSource "Lib") -Force) {
+        if ($entry.Name -in @("site-packages", "__pycache__")) { continue }
+        $dest = Join-Path $library $entry.Name
+        if ($entry.PSIsContainer) { Copy-Tree $entry.FullName $dest }
+        else { Copy-Item -LiteralPath $entry.FullName -Destination $dest }
+    }
+    $buildPython = Join-Path $repoRoot "ai\.venv\Scripts\python.exe"
+    $vendor = Join-Path $appRoot "ai\vendor"
+    $pipArgs = @("-m", "pip", "--isolated", "--disable-pip-version-check", "install",
+        "--no-index", "--find-links", $wheelRoot, "--only-binary=:all:", "--no-compile",
+        "--target", $vendor, "fastapi>=0.115,<1", "httpx>=0.28,<1", "pydantic>=2.10,<3",
+        "uvicorn>=0.34,<1", "jsonschema[format]>=4.23,<5")
+    & $buildPython @pipArgs | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "打包离线 Python 依赖失败。" }
+    foreach ($path in @("bin", "Scripts")) {
+        $generated = Join-Path $vendor $path
+        if (Test-Path -LiteralPath $generated -PathType Container) {
+            foreach ($entry in Get-ChildItem -LiteralPath $generated -File) {
+                Remove-Item -LiteralPath $entry.FullName
+            }
+        }
+    }
+    $aiMode = "python-runtime"
+    $aiRelative = "toolchains/python/python.exe"
+}
+else {
+    Copy-Tree $aiDist (Join-Path $appRoot "ai")
+}
+$aiAppExecutable = Join-Path $appRoot $aiRelative
 Copy-Tree $desktopHostBuildRoot (Join-Path $appRoot "app\desktop\runtime")
 if ($webView2RuntimeMode -eq "fixed") {
     Copy-Tree $webView2RuntimeSource (Join-Path $appRoot "webview2-runtime")
@@ -467,9 +520,10 @@ $runtimeManifest = [ordered]@{
         path = $(if ($webView2RuntimeMode -eq "fixed") { "webview2-runtime" } else { $null })
     }
     aiExecutable = [ordered]@{
-        path = "ai/orderly-ai.exe"
-        size = [long](Get-Item -LiteralPath (Join-Path $appRoot "ai\orderly-ai.exe")).Length
-        sha256 = Get-OrderlySha256 (Join-Path $appRoot "ai\orderly-ai.exe")
+        mode = $aiMode
+        path = $aiRelative
+        size = [long](Get-Item -LiteralPath $aiAppExecutable).Length
+        sha256 = Get-OrderlySha256 $aiAppExecutable
     }
     modules = @($buildManifest.modules | ForEach-Object {
         $relative = "target/orderly-modules/$($_.sourceName).jar"
@@ -487,7 +541,7 @@ Write-JsonFile (Join-Path $appRoot "full-runtime-manifest.json") $runtimeManifes
 $readme = @"
 # 归序 Orderly 完整版
 
-双击 Orderly.exe 启动 WebView2 桌面窗口。安装目录包含 Java 运行时、完整 JDK、Maven、本地仓库、AI 可执行文件和 WebView2 宿主。
+双击 Orderly.exe 启动 WebView2 桌面窗口。安装目录包含 Java 运行时、完整 JDK、Maven、本地仓库、AI 运行环境和 WebView2 宿主。
 用户不需要安装 JDK、Python 或 Maven。
 
 工作区、执行记录和回收站写入：

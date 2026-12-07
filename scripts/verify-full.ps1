@@ -182,7 +182,6 @@ foreach ($required in @(
     "runtime\bin\server\jvm.dll",
     "toolchains\jdk\bin\javac.exe",
     "toolchains\maven\bin\mvn.cmd",
-    "ai\orderly-ai.exe",
     "app\desktop\runtime\OrderlyWebView2Host.exe",
     "app\desktop\runtime\Microsoft.Web.WebView2.Core.dll",
     "app\desktop\runtime\Microsoft.Web.WebView2.WinForms.dll",
@@ -379,6 +378,7 @@ try {
                 "pwsh.exe",
                 "cmd.exe",
                 "orderly-ai.exe",
+                "python.exe",
                 "OrderlyWebView2Host.exe",
                 "msedgewebview2.exe"
             ) -contains $_.Name

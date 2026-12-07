@@ -123,13 +123,17 @@ public final class PackagedLauncher {
         requireDirectory(javaHome, "内置 JDK");
         requireDirectory(mavenHome, "内置 Maven");
         requireDirectory(mavenRepository, "内置 Maven 仓库");
-        requireFile(aiExecutable, "AI 可执行文件");
+        Path bundledPython = appHome.resolve("toolchains").resolve("python").resolve("python.exe");
+        boolean useBundledPython = Files.isRegularFile(bundledPython);
+        if (!useBundledPython) {
+            requireFile(aiExecutable, "AI 可执行文件");
+        }
 
         ProcessBuilder builder = new ProcessBuilder(buildStartArguments(
                 powerShell,
                 startScript,
                 appHome,
-                aiExecutable,
+                useBundledPython ? null : aiExecutable,
                 mavenRepository,
                 port
         ));
@@ -138,6 +142,16 @@ public final class PackagedLauncher {
         environment.put("JAVA_HOME", javaHome.toString());
         environment.put("ORDERLY_DATA_DIR", dataRoot.toString());
         environment.put("ORDERLY_HTTP_PORT", Integer.toString(port));
+        if (useBundledPython) {
+            environment.put("ORDERLY_BUNDLED_PYTHON", "1");
+            environment.remove("ORDERLY_AI_EXECUTABLE");
+            environment.remove("PYTHONHOME");
+            environment.put("PYTHONNOUSERSITE", "1");
+            environment.put("PYTHONDONTWRITEBYTECODE", "1");
+            environment.put("PYTHONPATH", appHome.resolve("ai").resolve("vendor")
+                    + ";" + appHome.resolve("ai").resolve("src"));
+            environment.put("ORDERLY_PYTHON_EXECUTABLE", bundledPython.toString());
+        }
         putPath(
                 environment,
                 javaHome.resolve("bin"),
@@ -217,8 +231,10 @@ public final class PackagedLauncher {
         arguments.add("-SkipBuild");
         arguments.add("-BackgroundModules");
         arguments.add("-Offline");
-        arguments.add("-AiExecutable");
-        arguments.add(aiExecutable.toString());
+        if (aiExecutable != null) {
+            arguments.add("-AiExecutable");
+            arguments.add(aiExecutable.toString());
+        }
         arguments.add("-MavenRepository");
         arguments.add(mavenRepository.toString());
         arguments.add("-Port");

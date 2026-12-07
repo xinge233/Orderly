@@ -54,6 +54,17 @@ class PackagedLauncherTest {
     }
 
     @Test
+    void bundledPythonDoesNotUseFrozenExecutableArgument() {
+        Path appHome = Path.of("D:", "Orderly", "installed");
+        List<String> arguments = PackagedLauncher.buildStartArguments(
+                Path.of("powershell.exe"), appHome.resolve("scripts/start.ps1"),
+                appHome, null, appHome.resolve("maven-repository"), 18080
+        );
+        assertThat(arguments).doesNotContain("-AiExecutable")
+                .containsSubsequence("-SkipBuild", "-BackgroundModules", "-Offline");
+    }
+
+    @Test
     void reusesExistingPathKeyWithoutCreatingDuplicate() {
         Map<String, String> environment = new LinkedHashMap<>();
         environment.put("Path", "C:\\Windows\\System32");

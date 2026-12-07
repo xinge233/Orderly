@@ -203,6 +203,13 @@ function Wait-JavaHost {
 function Get-PythonInterpreter {
     param([switch]$UseWheelhouse)
 
+    if ($env:ORDERLY_BUNDLED_PYTHON -eq "1") {
+        $python = Join-Path $repoRoot "toolchains\python\python.exe"
+        if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
+            throw "安装包中的 Python 运行时缺失。"
+        }
+        return $python
+    }
     if ($UseWheelhouse) {
         if (-not (Test-Path -LiteralPath $aiEnvScript -PathType Leaf)) {
             throw "未找到 Python AI 环境脚本：$aiEnvScript"

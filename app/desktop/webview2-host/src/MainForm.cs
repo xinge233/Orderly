@@ -70,6 +70,32 @@ namespace Orderly.Desktop
                 healthTimer.Start();
                 reminderTimer.Start();
             }
+            catch (WebView2RuntimeNotFoundException exception)
+            {
+                DiagnosticLog.Write(options.DataRoot, "WebView2 Runtime not installed: " + exception.Message);
+                DialogResult install = MessageBox.Show(
+                    this,
+                    "未检测到 Microsoft Edge WebView2 Runtime。是否打开微软官方下载页？安装后请重新启动归序。",
+                    "归序 Orderly",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning
+                );
+                if (install == DialogResult.Yes)
+                {
+                    try
+                    {
+                        Process.Start(new ProcessStartInfo(
+                            "https://developer.microsoft.com/zh-cn/microsoft-edge/webview2/"
+                        ) { UseShellExecute = true });
+                    }
+                    catch (Win32Exception browserError)
+                    {
+                        DiagnosticLog.Write(options.DataRoot, "Unable to open WebView2 download: " + browserError.Message);
+                    }
+                }
+                allowClose = true;
+                Close();
+            }
             catch (Exception exception)
             {
                 DiagnosticLog.Write(options.DataRoot, "WebView2 initialization failed: " + exception);
