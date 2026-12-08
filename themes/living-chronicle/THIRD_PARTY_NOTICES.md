@@ -1,8 +1,8 @@
 # 星盘素材许可
 
-星盘、刻度和边饰来自 Masses’ Travels Codex Theme 1.0.1 的 MIT 授权原创图形。归序将图层导出为 WebP，并替换了其中的原作专名。
+Travels’ Travels Codex Theme 1.0.1 的 MIT 授权原创图形。归序将图层导出为 WebP，并替换了其中的原作专名。
 
-常态星盘的底图、印刷细节、刻度、铭文和光环分别从 FriksD 同一版本的原始矢量图导出，底盘着色与网点由主题 CSS 绘制。悬停图纸及视差所用的 Funkierry 源码另见下方「Funkierry 源码移植」。
+此前 FriksD 星盘的底图、印刷细节、刻度、铭文和光环分别从 FriksD 同一版本的原始矢量图导出，底盘着色与网点由主题 CSS 绘制。悬停图纸及视差所用的 Funkierry 源码另见下方「Funkierry 源码移植」。
 
 [原项目](https://github.com/FriksD/masses-travels-codex-theme)
 
@@ -34,7 +34,7 @@ SOFTWARE.
 
 ## Funkierry 源码移植
 
-悬停的构造线、尺寸标注、扫描和鼠标视差自 [Funkierry / the-masses-travels](https://github.com/Funkierry/the-masses-travels) 移植，经作者同意并保留出处。当前仅挂载原版构造线，不挂载上游底盘。生成器与适配见 app/frontend/vendor/funkierry/README.md。未引入游戏素材、音频或 Three.js。
+首页星盘直接使用 [Funkierry / the-masses-travels](https://github.com/Funkierry/the-masses-travels) 的完整图版生成、配色、入场、旋转、视差和悬停扫描，归序适配了容器、入口与动效开关。授权与源码见 app/frontend/vendor/funkierry/README.md。未引入游戏素材、音频或 Three.js。
 
 
-桌面星盘的三片拆合、黄金矩形与螺线、扫描、缓转、羽兽、印章及准星继承自上述 MIT 项目 [原版星盘](https://github.com/FriksD/masses-travels-codex-theme/blob/main/runtime/assets/sanctum-light.svg)（资源 Git blob 29371f7615a69422761ea8e5242630c3b3e5c663）。归序调整了命名、图层透明度和暂停方式；没有引入 Codex 启动器、注入器或第三方游戏素材。
+此前 FriksD 星盘的三片拆合、黄金矩形与螺线、扫描、缓转、羽兽、印章及准星继承自上述 MIT 项目 [原版星盘](https://github.com/FriksD/masses-travels-codex-theme/blob/main/runtime/assets/sanctum-light.svg)（资源 Git blob 29371f7615a69422761ea8e5242630c3b3e5c663）。归序调整了命名、图层透明度和暂停方式；没有引入 Codex 启动器、注入器或第三方游戏素材。

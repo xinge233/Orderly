@@ -1,100 +1,46 @@
-/* Funkierry's construction sheet and scanline paint; Orderly's moving strip. See THIRD_PARTY_NOTICES.md. */
-@property --chronicle-scan-y {
-    syntax: "<percentage>";
-    inherits: true;
-    initial-value: 24%;
-}
-@property --chronicle-scan-ink {
-    syntax: "<number>";
-    inherits: true;
-    initial-value: 0;
-}
-@property --chronicle-scan-time {
-    syntax: "<number>";
-    inherits: true;
-    initial-value: 0;
-}
+/* Funkierry, the-masses-travels. The original home graphic rules, scoped to the Orderly dial. */
 @layer orderly.theme {
-    html[data-theme="living-chronicle"] :is(.chronicle-reference, .chronicle-reference-hit, .chronicle-blueprint-paper) { display: none; }
-
-    @media (min-width: 1100px) and (min-height: 720px) {
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:hover .chronicle-depth-card { --d: .98; }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:hover .chronicle-depth-bird { --d: 1.2; }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:hover .chronicle-depth-halo { --d: .5; }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] :is(.chronicle-depth-card, .chronicle-depth-bird, .chronicle-depth-halo) {
-            translate: calc(var(--mx, 0)*var(--d, 0)*-34px) calc(var(--my, 0)*var(--d, 0)*-22px);
-            transition: translate .7s cubic-bezier(.19,1,.22,1);
-        }
-    }
-
-    @media (min-width: 1100px) and (min-height: 720px) and (hover: hover) and (pointer: fine) {
-        /* One clock drives the scanline, annotation tail and the mask painted on the original disc. */
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan {
-            animation: chronicle-funkierry-scanline 2.12s linear 1 both,
-                       chronicle-funkierry-scan-clock 2.12s linear 1 both;
-        }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference {
-            display: block; position: absolute; inset: 0; z-index: 2; pointer-events: none;
-            --pl-accent: #3a5bc2;
-            opacity: 0; visibility: hidden;
-            transition: opacity .32s, visibility 0s linear .32s;
-        }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan .chronicle-reference {
-            opacity: 1; visibility: visible; transition-delay: 0s;
-        }
-        html[data-theme="living-chronicle"] .chronicle-dial {
-            --chronicle-blueprint-paper: #b4c5de;
-            --chronicle-blueprint-ink: #1d2c6a;
-        }
-        html[data-theme="living-chronicle"] .chronicle-reference .pl-construct {
-            position: absolute; inset: 0; width: 100%; height: 100%;
-        }
-        html[data-theme="living-chronicle"] .chronicle-construction-lines {
-            /* The 11.8% trailing band equals one quarter of the 47.2%-wide disc. */
-            clip-path: inset(max(0%, calc(var(--chronicle-scan-y) - 11.8%)) 0 calc(100% - var(--chronicle-scan-y)) 0) view-box;
-        }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-blueprint-paper {
-            display: inline; opacity: 0; transition: opacity .32s;
-        }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan .chronicle-blueprint-paper { opacity: 1; }
-        html[data-theme="living-chronicle"] .chronicle-blueprint-strip {
-            transform-box: view-box;
-            transform: translateY(var(--chronicle-scan-y));
-        }
-        html[data-theme="living-chronicle"] .chronicle-reference .plate-scanline {
-            position: absolute; left: 12%; right: 6%; top: var(--chronicle-scan-y); height: 2px;
-            background: #3a5bc2;
-            opacity: var(--chronicle-scan-ink); pointer-events: none;
-        }
-
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference-hit {
-            display: block; position: absolute; inset: 0; width: 100%; height: 100%; z-index: 4;
-            pointer-events: none;
-        }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-blueprint-hit { fill: transparent; pointer-events: fill; }
-    }
-
-    /* Label baselines at 350, 492 and 862 in the aligned viewBox; invert the
-       upstream scan easing to obtain their arrival times on the same clock. */
-    html[data-theme="living-chronicle"] .chronicle-construction-labels text[y="320"] { --label-hit: 26.808; }
-    html[data-theme="living-chronicle"] .chronicle-construction-labels text[y="462"] { --label-hit: 35.576; }
-    html[data-theme="living-chronicle"] .chronicle-construction-labels text[y="832"] { --label-hit: 55.041; }
-    html[data-theme="living-chronicle"] .chronicle-construction-labels text {
-        --label-age: calc(var(--chronicle-scan-time) - var(--label-hit, 101));
-        opacity: clamp(0, min(calc(var(--label-age) / 1.5), calc((14 - var(--label-age)) / 7)), 1);
-    }
-
-    @keyframes chronicle-funkierry-scanline {
-        0% {
-            --chronicle-scan-y: 24%;
-            animation-timing-function: cubic-bezier(.6,0,.3,1);
-        }
-        88%, 100% { --chronicle-scan-y: 98.5%; }
-    }
-    @keyframes chronicle-funkierry-scan-clock {
-        0% { --chronicle-scan-time: 0; --chronicle-scan-ink: 0; }
-        100% { --chronicle-scan-time: 100; }
-        9%, 75% { --chronicle-scan-ink: .9; }
-        88%, 100% { --chronicle-scan-ink: 0; }
-    }
+    html[data-theme="living-chronicle"] .chronicle-dial > .home-plate{position:absolute;inset:0;z-index:2;pointer-events:none;container-type:size;--mx:0;--my:0;--pl-ink:#22282b;--pl-paper:#eff1ef;--pl-cobalt:#3a5bc2;--pl-muted:#6c7679;--pl-accent:#3a5bc2;--cobalt:var(--pl-cobalt)}
+    html[data-theme="living-chronicle"] .chronicle-dial > .home-plate{--mx:var(--chronicle-mx,0);--my:var(--chronicle-my,0)}
+    html[data-theme="living-chronicle"] .chronicle-dial:has(> .home-plate)::before, html[data-theme="living-chronicle"] .chronicle-dial:has(> .home-plate)::after { visibility:hidden; }
+    html[data-theme="living-chronicle"] .chronicle-dial > h1[data-scan]{pointer-events:auto;}
+    html[data-theme="living-chronicle"] .chronicle-dial > .home-plate .plate{position:absolute;inset:0;margin:auto;width:min(100cqw,100cqh);height:min(100cqw,100cqh)}
+    html[data-theme="living-chronicle"] .chronicle-dial > .home-plate .pl-sheet{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+    html[data-theme="living-chronicle"] .chronicle-dial > .home-plate .pl-sheet[style*="--blur"]{filter:blur(var(--blur))}
+    html[data-theme="living-chronicle"] .chronicle-dial > .home-plate .pl-construct{opacity:0}
+    html[data-theme="living-chronicle"] .chronicle-dial > .home-plate .hp-ray{fill:var(--pl-ink)}
+    html[data-theme="living-chronicle"] .chronicle-dial > .home-plate .plate-scanline{position:absolute;left:12%;right:6%;top:10%;height:2px;background:linear-gradient(90deg,transparent,var(--cobalt) 30%,#fff 50%,var(--cobalt) 70%,transparent);opacity:0;pointer-events:none}
+    html[data-theme="living-chronicle"] .chronicle-dial > .home-plate .pl-sweep{position:absolute;top:3%;bottom:3%;left:0;width:2px;background:linear-gradient(transparent,var(--pl-cobalt) 22%,#fff 50%,var(--pl-cobalt) 78%,transparent);box-shadow:0 0 18px 5px #3a5bc23a;opacity:0;pointer-events:none}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] > .home-plate{transform:translate(calc(var(--mx)*-13px),calc(var(--my)*-8px));transition:transform .8s ease-out}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] > .home-plate{animation:chronicle-funkierry-art-enter 1.5s cubic-bezier(.19,1,.22,1) both}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] > .home-plate .pl-sheet{transform:translate(calc(var(--mx)*var(--d)*-34px),calc(var(--my)*var(--d)*-22px));transition:transform .7s cubic-bezier(.19,1,.22,1);will-change:transform}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] > .home-plate .pl-sheet.spin{animation:pl-spin 120s linear infinite}html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] > .home-plate .pl-sheet.spin.rev{animation:pl-spin 190s linear infinite reverse}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] > .home-plate .pl-sheet.flick{animation:pl-flick 5.2s steps(1) infinite}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] > .home-plate .pl-twinkle{transform-box:fill-box;transform-origin:center;animation:pl-tw 3.6s ease-in-out infinite}html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] > .home-plate .pl-twinkle:nth-child(2n){animation-delay:-1.3s}html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] > .home-plate .pl-twinkle:nth-child(3n){animation-delay:-2.4s}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] > .home-plate .pl-construct{opacity:0;transition:opacity .35s}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan > .home-plate .pl-construct{opacity:1}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] > .home-plate .pl-sweep{animation:pl-sweep 9s cubic-bezier(.6,0,.3,1) infinite 2.4s}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] > .home-plate .pl-sheet{animation:pl-in 1s cubic-bezier(.19,1,.22,1) both calc(var(--d)*.16s)}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] > .home-plate .pl-sheet[style*="--blur"]{animation:pl-focus 1.3s cubic-bezier(.19,1,.22,1) both calc(var(--d)*.16s)}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] > .home-plate .pl-sheet.spin{animation:pl-in 1s cubic-bezier(.19,1,.22,1) both calc(var(--d)*.16s),pl-spin 120s linear infinite}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] > .home-plate .pl-sheet.spin.rev{animation:pl-in 1s cubic-bezier(.19,1,.22,1) both calc(var(--d)*.16s),pl-spin 190s linear infinite reverse}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] > .home-plate .pl-sheet.flick{animation:pl-in 1s cubic-bezier(.19,1,.22,1) both calc(var(--d)*.16s),pl-flick 5.2s steps(1) infinite}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] > .home-plate .draw{stroke-dasharray:1;animation:pl-draw 1.6s cubic-bezier(.6,0,.2,1) both .15s}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] > .home-plate .pl-block{animation:pl-block .7s steps(1) both;animation-delay:calc(.25s + var(--k)*.045s)}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] > .home-plate .hplate .hp-disc{transition:fill-opacity .6s}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan > .home-plate .hplate .hp-disc{fill-opacity:.12}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan > .home-plate .hplate .hp-ray{fill:var(--pl-cobalt)}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] > .home-plate .hp-bird{animation:hp-bird 7s ease-in-out infinite;animation-delay:calc(var(--i)*-.8s)}
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan > .home-plate .plate-scanline{animation:chronicle-funkierry-native-scan 1.8s cubic-bezier(.6,0,.3,1) infinite}
+    @keyframes pl-spin{to{rotate:360deg}}
+    @keyframes pl-flick{0%,100%{opacity:1}61%{opacity:.25}62%{opacity:1}63%{opacity:.55;translate:6px 0}64%{opacity:1;translate:0 0}88%{opacity:0}89%{opacity:1}}
+    @keyframes pl-tw{0%,100%{scale:1;opacity:1}50%{scale:.55;opacity:.55}}
+    @keyframes pl-sweep{0%{translate:0 0;opacity:0}5%{opacity:.85}24%{translate:min(100cqw,100cqh) 0;opacity:0}100%{translate:min(100cqw,100cqh) 0;opacity:0}}
+    @keyframes pl-in{from{opacity:0;translate:calc(var(--d)*70px) calc(var(--d)*-12px)}}
+    @keyframes pl-focus{from{opacity:0;filter:blur(16px)}}
+    @keyframes pl-draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+    @keyframes pl-block{0%{opacity:0}30%{opacity:1;translate:12px 0}55%{opacity:.2}75%{opacity:1;translate:-6px 0}100%{opacity:1}}
+    @keyframes hp-bird{50%{translate:10px -6px}}
+    @keyframes chronicle-funkierry-native-scan{0%{top:8%;opacity:0}15%{opacity:.9}85%{opacity:.9}100%{top:88%;opacity:0}}
+    @keyframes chronicle-funkierry-art-enter{from{opacity:0;translate:75px 0;filter:blur(5px)}to{opacity:1;translate:0 0;filter:blur(0)}}
 }

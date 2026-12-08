@@ -1,60 +1,26 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { funkierryBlueprint, funkierryRim, funkierrySeal } from "../src/chronicle-funkierry-plate.js";
+import { funkierryHomePlate } from "../src/chronicle-funkierry-plate.js";
 
 const app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
 const css = readFileSync(new URL("../../../themes/living-chronicle/funkierry-plate.css", import.meta.url), "utf8");
 
-test("the chronicle mounts exactly one FriksD disc and one transparent construction overlay", () => {
-    assert.equal(app.split("${chronicleStarChart}").length - 1, 1);
-    assert.equal(app.split("${funkierryBlueprint}").length - 1, 1);
-    assert.match(funkierryBlueprint, /^<svg class="pl-construct" viewBox="0 0 1000 1000"/);
-    assert.match(funkierryBlueprint, /translate\(-20 30\)/);
-    assert.match(funkierryBlueprint, /<path\b.*<text\b/s);
-    assert.doesNotMatch(funkierryBlueprint, /hp-disc|pl-sheet|<circle|<image|<use|<pattern|<defs/);
-    assert.doesNotMatch(css, /data-assemble|chronicle-friks-split|background:\s*var\(--pl-paper\)/);
+test("the chronicle mounts only the complete original Funkierry plate", () => {
+    assert.equal(app.split("${funkierryHomePlate}").length - 1, 1);
+    assert.doesNotMatch(app, /chronicleStarChart|chronicle-reference|funkierryBlueprint|chronicle-dial__half/);
+    assert.equal(funkierryHomePlate.match(/class="hp-disc"/g).length, 1);
+    assert.equal(funkierryHomePlate.match(/class="pl-sheet/g).length, 14);
+    assert.match(funkierryHomePlate, /pl-construct/);
+    assert.doesNotMatch(funkierryHomePlate, /<script|<foreignObject|url\((?!#)|\bon[a-z]+\s*=/i);
 });
 
-test("one scan clock moves both reveal masks without changing the original disc animation", () => {
-    const chart = readFileSync(new URL("../src/chronicle-star-chart.js", import.meta.url), "utf8");
-    assert.match(css, /\.chronicle-reference\s*\{[^}]*pointer-events:\s*none/);
-    assert.match(css, /\.home-scan\s*\{\s*animation: chronicle-funkierry-scanline 2\.12s linear 1 both/);
-    assert.match(css, /clip-path: inset\(max\(0%, calc\(var\(--chronicle-scan-y\) - 11\.8%\)/);
-    assert.match(css, /transform: translateY\(var\(--chronicle-scan-y\)\)/);
-    assert.match(css, /top: var\(--chronicle-scan-y\)/);
-    assert.match(css, /88%, 100% \{ --chronicle-scan-y: 98\.5%; \}/);
-    assert.match(css, /\[data-motion="gentle"\]/);
-    assert.match(chart, /<mask id="chronicle-blueprint-mask" maskUnits="userSpaceOnUse"[^>]+><rect class="chronicle-blueprint-strip"[^>]+height="118"/);
-    assert.match(chart, /<g class="chronicle-blueprint-paper" mask="url\(#chronicle-blueprint-mask\)"><g clip-path="url\(#chronicle-blueprint-circle\)"/);
-    const grid = id => chart.match(new RegExp('id="' + id + '" width="(\\d+)" height="(\\d+)"[^>]*><circle cx="([\\d.]+)" cy="([\\d.]+)" r="([\\d.]+)"([^>]*)'))?.slice(1);
-    const originalGrid = grid("chronicle-friks-halftone");
-    const draftGrid = grid("chronicle-blueprint-grid");
-    assert.ok(originalGrid && draftGrid);
-    assert.deepEqual(draftGrid.slice(0, 5), originalGrid.slice(0, 5));
-    assert.match(draftGrid[5], /fill="none" stroke="var\(--chronicle-blueprint-ink\)"/);
-    assert.match(funkierryRim, /translate\(1\.6 1\.1\)/);
-    assert.match(funkierryRim, /stroke-dasharray="2 6"/);
-    assert.equal(funkierryRim.match(/<path\b/g).length, 3);
-    assert.match(funkierrySeal, /translate\(408 340\) scale\(1\.4\)/);
-    assert.match(funkierrySeal, /stroke:var\(--chronicle-blueprint-ink\);stroke-width:1\.15/);
-    assert.doesNotMatch(funkierrySeal, /fill:var\(--chronicle-blueprint-ink\)/);
-    assert.doesNotMatch(css, /gradient\(/);
-    assert.match(css, /animation-timing-function: cubic-bezier\(\.6,0,\.3,1\)/);
-    assert.match(css, /chronicle-funkierry-scan-clock 2\.12s linear 1 both/);
-    assert.match(funkierryBlueprint, /chronicle-construction-lines[\s\S]*chronicle-construction-labels/);
-    assert.match(css, /--label-hit: 26\.808/);
-    assert.match(css, /--label-hit: 35\.576/);
-    assert.match(css, /--label-hit: 55\.041/);
-    // At centre, integrate the normalized disc segment over the quarter-diameter strip.
-    const halfWidth = 118 / (2 * 236);
-    const coverage = 2 * (Math.asin(halfWidth) + halfWidth * Math.sqrt(1 - halfWidth ** 2)) / Math.PI;
-    assert.ok(coverage <= 1 / Math.PI && coverage > 0.31);
-    assert.match(app, /x="417" y="389" width="166" height="166"/);
-    assert.match(app, /querySelector\("\[data-scan\]"\).addEventListener\("pointerenter"/);
-    assert.match(app, /classList\.contains\("home-scan"\)\) return/);
-    assert.match(app, /event\.target === stage && event\.animationName === "chronicle-funkierry-scanline"/);
-    assert.match(app, /addEventListener\("animationend", finishScan\)/);
-    assert.match(app, /addEventListener\("animationcancel", finishScan\)/);
-    assert.doesNotMatch(app, /home-scan-tail/);
+test("the original scan acts on that same plate and retains the host motion gate", () => {
+    assert.match(css, /data-motion="gentle"[\s\S]*\.home-scan > \.home-plate \.hplate \.hp-disc\{fill-opacity:\.12\}/);
+    assert.match(css, /animation:chronicle-funkierry-native-scan 1\.8s cubic-bezier\(\.6,0,\.3,1\) infinite/);
+    assert.match(css, /@keyframes chronicle-funkierry-native-scan\{0%\{top:8%;opacity:0\}.*100%\{top:88%;opacity:0\}/);
+    assert.match(css, /\[data-assemble\].*animation:pl-in/);
+    assert.match(app, /<h1 id="overview-title" data-scan>/);
+    assert.match(app, /remove\("home-scan"\), 260/);
+    assert.doesNotMatch(css, /!important|chronicle-blueprint-strip|chronicle-scan-time/);
 });
