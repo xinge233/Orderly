@@ -3291,37 +3291,23 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
             `;
             workspace = main.querySelector(".chronicle-workspace");
             const stage = workspace.querySelector(".chronicle-dial");
-            // Funkierry main.ts: homeScan, pointer events and the deferred parallax update.
-            // Orderly mounts those behaviors on the dial and uses its existing hit box.
+            // Orderly triggers one upstream-style sweep at the existing centre hit box.
             const finePointer = window.matchMedia("(min-width: 1100px) and (min-height: 720px) and (hover: hover) and (pointer: fine)");
-            let scanTimer = 0;
-            let scanTailTimer = 0;
             let pointerFrame = 0;
             let pendingParallax = null;
-            const homeScan = (on) => {
-                clearTimeout(scanTimer);
-                if (!stage.isConnected) return;
-                if (on) {
-                    clearTimeout(scanTailTimer);
-                    stage.classList.add("home-scan");
-                    stage.classList.remove("home-scan-tail");
-                } else {
-                    scanTimer = window.setTimeout(() => {
-                        if (!stage.classList.contains("home-scan")) return;
-                        // Keep the scan clock alive until the paper and annotations finish fading.
-                        stage.classList.add("home-scan-tail");
-                        stage.classList.remove("home-scan");
-                        scanTailTimer = window.setTimeout(() => stage.classList.remove("home-scan-tail"), 340);
-                    }, 260);
+            stage.querySelector("[data-scan]").addEventListener("pointerenter", (event) => {
+                if (event.pointerType !== "mouse" || !finePointer.matches || !stage.hasAttribute("data-idle")
+                    || document.documentElement.dataset.motion !== "gentle" || stage.classList.contains("home-scan")) return;
+                stage.classList.add("home-scan");
+            });
+            const finishScan = (event) => {
+                if (event.target === stage && event.animationName === "chronicle-funkierry-scanline") {
+                    stage.classList.remove("home-scan");
                 }
             };
-            stage.addEventListener("pointerover", (event) => {
-                if (event.target.closest("[data-scan]")) homeScan(true);
-            });
-            stage.addEventListener("pointerout", (event) => {
-                const t = event.target.closest("[data-scan]");
-                if (t && !t.contains(event.relatedTarget)) homeScan(false);
-            });
+            // Leaving never cancels a sweep and returning while it runs never queues one.
+            stage.addEventListener("animationend", finishScan);
+            stage.addEventListener("animationcancel", finishScan);
             stage.addEventListener("pointermove", (event) => {
                 if (event.pointerType !== "mouse" || !finePointer.matches || !stage.hasAttribute("data-idle")
                     || document.documentElement.dataset.motion !== "gentle") return;

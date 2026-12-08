@@ -19,7 +19,7 @@ test("the chronicle mounts exactly one FriksD disc and one transparent construct
 test("one scan clock moves both reveal masks without changing the original disc animation", () => {
     const chart = readFileSync(new URL("../src/chronicle-star-chart.js", import.meta.url), "utf8");
     assert.match(css, /\.chronicle-reference\s*\{[^}]*pointer-events:\s*none/);
-    assert.match(css, /\.home-scan,\s*\.home-scan-tail\)\s*\{\s*animation: chronicle-funkierry-scanline 2\.12s linear infinite/);
+    assert.match(css, /\.home-scan\s*\{\s*animation: chronicle-funkierry-scanline 2\.12s linear 1 both/);
     assert.match(css, /clip-path: inset\(max\(0%, calc\(var\(--chronicle-scan-y\) - 11\.8%\)/);
     assert.match(css, /transform: translateY\(var\(--chronicle-scan-y\)\)/);
     assert.match(css, /top: var\(--chronicle-scan-y\)/);
@@ -41,7 +41,7 @@ test("one scan clock moves both reveal masks without changing the original disc 
     assert.doesNotMatch(funkierrySeal, /fill:var\(--chronicle-blueprint-ink\)/);
     assert.doesNotMatch(css, /gradient\(/);
     assert.match(css, /animation-timing-function: cubic-bezier\(\.6,0,\.3,1\)/);
-    assert.match(css, /chronicle-funkierry-scan-clock 2\.12s linear infinite/);
+    assert.match(css, /chronicle-funkierry-scan-clock 2\.12s linear 1 both/);
     assert.match(funkierryBlueprint, /chronicle-construction-lines[\s\S]*chronicle-construction-labels/);
     assert.match(css, /--label-hit: 26\.808/);
     assert.match(css, /--label-hit: 35\.576/);
@@ -51,5 +51,10 @@ test("one scan clock moves both reveal masks without changing the original disc 
     const coverage = 2 * (Math.asin(halfWidth) + halfWidth * Math.sqrt(1 - halfWidth ** 2)) / Math.PI;
     assert.ok(coverage <= 1 / Math.PI && coverage > 0.31);
     assert.match(app, /x="417" y="389" width="166" height="166"/);
-    assert.match(app, /classList\.add\("home-scan-tail"\);[\s\S]*classList\.remove\("home-scan-tail"\), 340/);
+    assert.match(app, /querySelector\("\[data-scan\]"\).addEventListener\("pointerenter"/);
+    assert.match(app, /classList\.contains\("home-scan"\)\) return/);
+    assert.match(app, /event\.target === stage && event\.animationName === "chronicle-funkierry-scanline"/);
+    assert.match(app, /addEventListener\("animationend", finishScan\)/);
+    assert.match(app, /addEventListener\("animationcancel", finishScan\)/);
+    assert.doesNotMatch(app, /home-scan-tail/);
 });

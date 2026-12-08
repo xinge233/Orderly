@@ -29,9 +29,9 @@
 
     @media (min-width: 1100px) and (min-height: 720px) and (hover: hover) and (pointer: fine) {
         /* One clock drives the scanline, annotation tail and the mask painted on the original disc. */
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:is(.home-scan, .home-scan-tail) {
-            animation: chronicle-funkierry-scanline 2.12s linear infinite,
-                       chronicle-funkierry-scan-clock 2.12s linear infinite;
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan {
+            animation: chronicle-funkierry-scanline 2.12s linear 1 both,
+                       chronicle-funkierry-scan-clock 2.12s linear 1 both;
         }
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference {
             display: block; position: absolute; inset: 0; z-index: 2; pointer-events: none;
