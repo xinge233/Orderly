@@ -1072,3 +1072,39 @@ test("clarification overlays the preview panel without replacing its iframe or e
     assert.match(source, /if \(!clarification\) oldClarification\?\.remove\(\)/);
     assert.match(css, /\.module-codegen-ui-preview-panel > \.module-codegen-ui-clarification \{\s*position: absolute;[\s\S]*?inset-block-end:/);
 });
+
+test("preview note is separate from draft and explicit removals replace the previous snapshot", () => {
+    const prepare = codegenModule.preparePreviewAnnotationRequest;
+    const input = "原样保留输入框";
+    const notes = [{ id: "one", comment: "标题移到框内", region: { x: .3, y: .4, width: .2, height: .2 } }];
+    const result = prepare(input, notes, { kind: "candidate" });
+    assert.equal(input, "原样保留输入框");
+    assert.match(result.draft, /^原样保留输入框\n\n界面批注：/);
+    assert.match(result.draft, /30%, 40% 至 50%, 60%/);
+    assert.match(prepare("", notes, { kind: "candidate" }, true).draft, /替换上一版的界面批注/);
+    assert.match(prepare("", [], {}, true).draft, /界面批注已全部移除/);
+    assert.deepEqual(prepare(input, []), { draft: input, excess: 0 });
+    assert.equal(prepare("字".repeat(8000), notes, {}).excess > 0, true);
+});
+
+test("reselect keeps comment and id; resizing maps the same region without offset", async () => {
+    const project = codegenModule.previewAnnotationRegion;
+    const small = project({ left: 120, top: 240, width: 400, height: 200 },
+        { x: 220, y: 290 }, { x: 420, y: 390 });
+    const large = project({ left: 25, top: 50, width: 1200, height: 600 },
+        { x: 325, y: 200 }, { x: 925, y: 500 });
+    assert.deepEqual(small, large);
+    const second = { id: "two", comment: "保留", region: { x: .05, y: .05, width: 0, height: 0 } };
+    const first = { id: "one", comment: "改位置不改文字", region: second.region };
+    const notes = [first, second];
+    assert.deepEqual(codegenModule.updatePreviewNoteRegion(notes, first.id, large),
+        [{ ...first, region: large }, second]);
+    assert.equal(codegenModule.updatePreviewNoteRegion(notes, first.id, second.region), notes);
+    const source = await readFile(moduleUrl, "utf8");
+    const css = await readFile(styleUrl, "utf8");
+    assert.match(source, /layer\.hidden = !source;[\s\S]*toolbar\.hidden = !source \|\| !enlarged/);
+    assert.match(source, /placePreviewRegion\(selection, note\.region\);\s*selection\.hidden = false/);
+    assert.match(source, /description\.addEventListener\("dblclick", beginEditing\)/);
+    assert.doesNotMatch(source, /state\.modulePrompt = merged\.draft/);
+    assert.match(css, /note-shelf:is\(:hover, :focus-within\)/);
+});
