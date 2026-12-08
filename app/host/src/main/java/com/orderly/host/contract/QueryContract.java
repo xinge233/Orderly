@@ -20,10 +20,17 @@ public record QueryContract(
         String description,
         List<ParameterContract> parameters,
         JsonNode outputSchema,
-        QueryDisplayContract display
+        QueryDisplayContract display,
+        List<String> modelResultFields
 ) {
     public QueryContract {
         parameters = List.copyOf(parameters);
+        modelResultFields = modelResultFields == null ? null : List.copyOf(modelResultFields);
+    }
+
+    public QueryContract(String id, String title, String description, List<ParameterContract> parameters,
+                         JsonNode outputSchema, QueryDisplayContract display) {
+        this(id, title, description, parameters, outputSchema, display, null);
     }
 
     /** 兼容尚未声明结果结构和展示建议的旧模块与测试。 */

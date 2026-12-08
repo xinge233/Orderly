@@ -2940,6 +2940,7 @@ async function mountModule(module, isCurrent = () => true) {
                     api.authorizeFileVolume(volumeId, options)
             },
             fileBrowser: {
+                cancelScan: (scanId) => api.cancelFileBrowserScan(scanId),
                 prepareMutation: (request) => api.prepareFileBrowserMutation({ ...request, moduleId: module.moduleId }),
                 commitMutation: (token, name) => api.commitFileBrowserMutation(token, name),
                 getLocation: (options) => api.getFileBrowserLocation(options),

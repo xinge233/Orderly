@@ -204,6 +204,7 @@ orderly-modules/<module>.json
   按字符串设计，除非宿主接口和契约先同步升级。
 - Query 可选声明根类型为 `object` 的 `outputSchema`，宿主在查询返回后校验实际 payload；
   不符时该 Query 返回 `FAILED`，不得把错误数据交给前端或模型。
+- Query 可声明 `modelResultFields`，仅将列出的已声明顶层字段发送给模型。原始结果仍完整返回本地；空数组表示模型仅收到查询状态。
 - Query 可声明 `display.prompt`、`fallbackLayout`、`rowPath`、`fields` 和 `emptyText`，
   用于本地可读展示和允许 Query 结果外发时的受控 `VIEW` 整理建议。
 - `display.prompt` 是不可信展示数据，只能描述布局、字段和标签，不得要求执行 Action、

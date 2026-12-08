@@ -212,6 +212,30 @@ class AiInterpretServiceTest {
     }
 
     @Test
+    void modelQueryProjectionKeepsPrivateFieldsInTheLocalResult() {
+        var query = new QueryContract("todo.list", "测试", "测试", List.of(), null, null, List.of("sizes"));
+        var module = new ModuleContract("module_todo", "测试", "测试", 1, null,
+                List.of(), List.of(query), List.of());
+        when(catalog.findModule("module_todo")).thenReturn(java.util.Optional.of(module));
+        when(aiService.createTurn(any(), any())).thenReturn(queryDecision());
+        var result = new AiContracts.QueryResult("module_todo", "todo.list", AiContracts.QueryStatus.OK,
+                Map.of("sizes", List.of(20), "privatePath", "private/report.txt"), "private/report.txt");
+        when(queries.executeAiQueries(anyList())).thenReturn(List.of(result));
+        when(aiService.continueWithQueryResults(any(), any())).thenReturn(
+                new AiContracts.ServiceDecision("QUESTION", "conversation-query", "message", null, null,
+                        new AiContracts.Question("继续？", List.of("继续"))));
+
+        var response = service.interpret(new AiContracts.TurnRequest("查找文件", null, "projection-request"));
+        var sent = ArgumentCaptor.forClass(AiContracts.ServiceQueryContinuationRequest.class);
+        verify(aiService).continueWithQueryResults(sent.capture(), any());
+        assertThat(sent.getValue().queryResults()).singleElement().satisfies(projected -> {
+            assertThat(projected.payload()).isEqualTo(Map.of("sizes", List.of(20)));
+            assertThat(projected.message()).doesNotContain("private/report.txt");
+        });
+        assertThat(response.queryResults()).containsExactly(result);
+    }
+
+    @Test
     void returnsUnexecutedQueryDerivedWriteWhenAiPlansAreDisabled() {
         when(systemFeatures.aiPlansEnabled()).thenReturn(false);
         when(aiService.createTurn(any(), any())).thenReturn(queryDecision());

@@ -35,6 +35,10 @@ public interface ModuleRuntime {
     /** 列出授权根目录的直接子项；结果路径相对于该根。 */
     List<FileEntry> listAuthorizedDirectory(Path directory);
 
+    default Map<String, Object> findLargestAuthorizedFiles(String rootId, String relativePath, String scanId) {
+        throw new UnsupportedOperationException("运行时未提供最大文件查询");
+    }
+
     /**
      * 凭宿主签发的短时令牌读取文件正文。
      *

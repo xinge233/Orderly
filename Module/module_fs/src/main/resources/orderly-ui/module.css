@@ -404,6 +404,15 @@
     font-size: var(--font-size-small);
 }
 
+.fs-ui-scan-results {
+    display: block;
+    overflow-wrap: anywhere;
+}
+
+.fs-ui-scan-results[hidden] {
+    display: none;
+}
+
 .fs-ui-notice__icon {
     color: var(--color-safe);
     flex: 0 0 auto;

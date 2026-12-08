@@ -1026,6 +1026,21 @@ public class ContractCatalog implements AutoCloseable {
                 );
             }
         }
+        JsonNode modelFields = node.get("modelResultFields");
+        List<String> allowedFields = null;
+        if (modelFields != null) {
+            if (!modelFields.isArray() || outputSchema == null || !outputSchema.isObject()) {
+                throw new IllegalStateException("modelResultFields 需要数组和已声明的 outputSchema");
+            }
+            allowedFields = new ArrayList<>();
+            for (JsonNode field : modelFields) {
+                if (!field.isTextual() || !outputSchema.path("properties").has(field.asText())
+                        || allowedFields.contains(field.asText())) {
+                    throw new IllegalStateException("modelResultFields 必须引用不同的已声明结果字段");
+                }
+                allowedFields.add(field.asText());
+            }
+        }
         return new QueryContract(
                 node.path("id").asText(),
                 node.path("title").asText(),
@@ -1034,7 +1049,8 @@ public class ContractCatalog implements AutoCloseable {
                 outputSchema == null || outputSchema.isNull()
                         ? null
                         : outputSchema.deepCopy(),
-                parseQueryDisplay(node.get("display"), node.path("id").asText())
+                parseQueryDisplay(node.get("display"), node.path("id").asText()),
+                allowedFields
         );
     }
 

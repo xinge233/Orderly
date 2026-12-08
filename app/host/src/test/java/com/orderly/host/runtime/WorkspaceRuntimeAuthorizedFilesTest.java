@@ -22,6 +22,37 @@ class WorkspaceRuntimeAuthorizedFilesTest {
     Path temporaryDirectory;
 
     @Test
+    void largestFilesRanksNestedFilesAndRequiresActiveAuthorization() throws Exception {
+        Path root = Files.createDirectories(temporaryDirectory.resolve("authorized"));
+        Path nested = Files.createDirectory(root.resolve("nested"));
+        Files.write(root.resolve("small.bin"), new byte[2]);
+        Files.write(nested.resolve("largest.bin"), new byte[20]);
+        WorkspaceRuntime runtime = runtime(temporaryDirectory.resolve("data"));
+        String rootId = runtime.authorizeFileRoot(root.toString(), "测试根", false, false).id();
+
+        assertThat(runtime.findLargestAuthorizedFiles(rootId, "", null))
+                .containsEntry("entries", List.of(Map.of("path", "nested/largest.bin", "size", 20L),
+                        Map.of("path", "small.bin", "size", 2L)))
+                .containsEntry("complete", true)
+                .containsEntry("scanned", 2);
+        assertThatThrownBy(() -> runtime.findLargestAuthorizedFiles(rootId, "..", null))
+                .isInstanceOf(IllegalArgumentException.class);
+        runtime.revokeFileRoot(rootId);
+        assertThatThrownBy(() -> runtime.findLargestAuthorizedFiles(rootId, "", null))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void cancelledLargestFileScanReturnsAnIncompleteResult() throws Exception {
+        Path root = Files.createDirectory(temporaryDirectory.resolve("authorized"));
+        Files.write(root.resolve("file.bin"), new byte[10]);
+        LargestFileScan scan = new LargestFileScan(root, root, ignored -> true, ignored -> false);
+        scan.cancel();
+        assertThat(scan.run()).containsEntry("stopReason", "cancelled")
+                .containsEntry("complete", false).containsEntry("scanned", 0);
+    }
+
+    @Test
     void firstStartDoesNotAuthorizeAnyFileRootWithoutUserAction() throws Exception {
         Path data = temporaryDirectory.resolve("data");
         WorkspaceRuntime runtime = runtime(data);

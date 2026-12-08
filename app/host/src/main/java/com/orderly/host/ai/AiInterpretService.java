@@ -316,7 +316,7 @@ public class AiInterpretService {
                                     continuationRequestId(clientRequestId),
                                     aiPlanEnabled,
                                     modules,
-                                    queryResults,
+                                    queryResults.stream().map(this::queryResultForModel).toList(),
                                     memorySnapshot.effective(),
                                     capabilities
                             ),
@@ -613,6 +613,26 @@ public class AiInterpretService {
                 null,
                 record
         );
+    }
+
+    /** 对声明字段白名单的查询构造单独的模型副本。 */
+    private AiContracts.QueryResult queryResultForModel(AiContracts.QueryResult result) {
+        var contract = catalog.findModule(result.moduleId()).stream()
+                .flatMap(module -> module.queries().stream())
+                .filter(query -> query.id().equals(result.queryId())).findFirst();
+        if (contract.isEmpty() || contract.get().modelResultFields() == null) {
+            return result;
+        }
+        if (!(result.payload() instanceof Map<?, ?> payload)) {
+            return new AiContracts.QueryResult(result.moduleId(), result.queryId(), result.status(),
+                    null, "查询未返回结果");
+        }
+        Map<String, Object> projected = new HashMap<>();
+        for (String field : contract.get().modelResultFields()) {
+            if (payload.containsKey(field)) projected.put(field, payload.get(field));
+        }
+        return new AiContracts.QueryResult(result.moduleId(), result.queryId(), result.status(),
+                projected, "仅返回允许供模型展示的字段，完整结果在本地可查看");
     }
 
     /** 返回已完成的本地只读查询结果，明确表示没有执行动作。 */

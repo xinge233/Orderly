@@ -679,9 +679,51 @@ export default async function mount(root, context) {
             if (state.mode === "trash") loadTrash();
             else loadDirectory();
         });
-        toolbar.append(up, newFolder, newText, upload, trashButton);
+        const largest = button("查找最大文件", "search", "fs-ui-button--secondary");
+        largest.disabled = state.mode === "trash" || !activeRoot();
+        const scanResults = make("section", "fs-ui-notice fs-ui-scan-results");
+        scanResults.hidden = true;
+        scanResults.setAttribute("aria-live", "polite");
+        largest.addEventListener("click", () => findLargestFiles(largest, scanResults));
+        toolbar.append(up, newFolder, newText, upload, largest, trashButton);
         top.append(crumb, toolbar);
-        return top;
+        const container = document.createDocumentFragment();
+        container.append(top, scanResults);
+        return container;
+    }
+
+    async function findLargestFiles(trigger, output) {
+        const scanId = crypto.randomUUID();
+        const cancel = button("取消", "close", "fs-ui-button--secondary");
+        cancel.addEventListener("click", async () => {
+            cancel.disabled = true;
+            try {
+                const result = await context.fileBrowser.cancelScan(scanId);
+                if (!result.cancelled) cancel.disabled = false;
+            } catch (error) {
+                cancel.disabled = false;
+                fail(error);
+            }
+        });
+        trigger.disabled = true;
+        output.hidden = false;
+        output.replaceChildren(make("p", "", "正在扫描当前授权目录…"), cancel);
+        try {
+            const result = await context.query("fs.largestFiles",
+                { rootId: state.activeRootId, path: state.path, scanId });
+            const label = result.complete ? "最大的文件"
+                : result.stopReason === "cancelled" ? "扫描已取消，已扫描范围内最大" : "已扫描范围内最大";
+            const summary = make("p", "", `${label} · 已扫描 ${result.scanned} 个文件 · 跳过 ${result.skipped} 个条目`);
+            const list = make("ol");
+            for (const entry of result.entries) {
+                list.append(make("li", "", `${entry.path} · ${formatSize(entry.size)}`));
+            }
+            output.replaceChildren(summary, result.entries.length ? list : make("p", "", "没有可比较的文件"));
+        } catch (error) {
+            output.replaceChildren(make("p", "", error.message || "扫描失败"));
+        } finally {
+            trigger.disabled = false;
+        }
     }
 
     let shortcutSave = Promise.resolve();

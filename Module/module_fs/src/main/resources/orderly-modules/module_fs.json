@@ -258,6 +258,46 @@
       }
     },
     {
+      "id": "fs.largestFiles",
+      "title": "查找最大文件",
+      "description": "在指定的已授权文件根或相对目录内递归查找最大的 10 个普通文件。查询有时限，可能只返回已扫描范围的结果。",
+      "modelResultFields": ["sizes", "scanned", "skipped", "complete", "stopReason"],
+      "parameters": [
+        { "name": "rootId", "type": "string", "required": true, "description": "由 fs.roots 提供的已授权文件根 ID" },
+        { "name": "path", "type": "string", "required": false, "description": "根内相对目录，留空查询整个授权根" },
+        { "name": "scanId", "type": "string", "required": false, "description": "由本地界面生成的可取消扫描标识，AI 调用时省略" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["entries", "sizes", "scanned", "skipped", "complete", "stopReason"],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["path", "size"],
+              "properties": { "path": { "type": "string" }, "size": { "type": "integer" } }
+            }
+          },
+          "sizes": { "type": "array", "items": { "type": "integer" } },
+          "scanned": { "type": "integer" },
+          "skipped": { "type": "integer" },
+          "complete": { "type": "boolean" },
+          "stopReason": { "type": "string" }
+        }
+      },
+      "display": {
+        "fallbackLayout": "list",
+        "rowPath": "entries",
+        "fields": [
+          { "key": "path", "label": "相对路径", "format": "text" },
+          { "key": "size", "label": "大小（字节）", "format": "number" }
+        ],
+        "prompt": "按文件大小降序展示本地结果和扫描状态，未完成时标出仅覆盖已扫描范围。",
+        "emptyText": "已扫描范围内没有可比较的文件"
+      }
+    },
+    {
       "id": "fs.readGrantedText",
       "title": "读取已授权文本",
       "description": "凭本机用户签发的短时令牌分页读取文本，不接收或返回文件绝对路径。",

@@ -342,6 +342,10 @@ export class OrderlyApi {
         });
     }
 
+    cancelFileBrowserScan(scanId) {
+        return this.request(`/api/file-browser-scans/${encodeURIComponent(scanId)}/cancel`, { method: "POST" });
+    }
+
     getFileBrowserLocation(options) {
         return this.request("/api/file-browser-location", options);
     }

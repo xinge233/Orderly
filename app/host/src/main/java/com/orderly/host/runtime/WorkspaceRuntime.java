@@ -121,7 +121,8 @@ public class WorkspaceRuntime implements ModuleRuntime {
     private final SystemFileOpener fileOpener;
     private final Set<Path> temporaryOpenCopies = ConcurrentHashMap.newKeySet();
     private Path workspaceReal;
-    private List<FileRootRegistration> fileRoots = List.of();
+    private volatile List<FileRootRegistration> fileRoots = List.of();
+    private final Map<UUID, LargestFileScan> largestFileScans = new ConcurrentHashMap<>();
     private final Map<String, FileRootRegistration> sessionFileRoots = new LinkedHashMap<>();
     private final Map<String, ReadGrant> readGrants = new ConcurrentHashMap<>();
     private final ThreadLocal<FileBrowserMutation> fileBrowserMutation = new ThreadLocal<>();
@@ -445,6 +446,36 @@ public class WorkspaceRuntime implements ModuleRuntime {
         readGrants.entrySet().removeIf(entry -> entry.getValue().rootId().equals(removed.id()));
         this.fileRoots = List.copyOf(updated);
         return removed.descriptor();
+    }
+
+    @Override
+    public Map<String, Object> findLargestAuthorizedFiles(String rootId, String relativePath, String scanId) {
+        FileRootRegistration grant = requireFileRoot(rootId);
+        Path directory = resolveAuthorizedPath(rootId, relativePath);
+        Path root = grant.rootPath();
+        if (!grant.equals(requireReadableRootFor(directory))) {
+            throw new IllegalArgumentException("目标目录不属于所选授权根");
+        }
+        LargestFileScan scan = new LargestFileScan(root, directory,
+                path -> authorizedRootFor(path).filter(grant::equals).isPresent(),
+                path -> isHiddenVolumeMetadata(path, root));
+        if (scanId == null || scanId.isBlank()) return scan.run();
+        UUID id = UUID.fromString(scanId);
+        if (largestFileScans.putIfAbsent(id, scan) != null) {
+            throw new IllegalArgumentException("扫描标识已使用");
+        }
+        try {
+            return scan.run();
+        } finally {
+            largestFileScans.remove(id, scan);
+        }
+    }
+
+    public boolean cancelLargestFileScan(UUID id) {
+        LargestFileScan scan = largestFileScans.get(id);
+        if (scan == null) return false;
+        scan.cancel();
+        return true;
     }
 
     /** 将显式授权根内相对路径解析为宿主受控路径。 */
@@ -1533,7 +1564,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
                 .max(Comparator.comparingInt(root -> root.path().length()));
     }
 
-    private List<FileRootRegistration> allFileRoots() {
+    private synchronized List<FileRootRegistration> allFileRoots() {
         if (sessionFileRoots.isEmpty()) {
             return fileRoots;
         }

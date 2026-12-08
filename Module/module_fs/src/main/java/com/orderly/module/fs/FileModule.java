@@ -68,6 +68,8 @@ public final class FileModule implements OrderlyModule {
                     runtime
             );
             case "fs.readGrantedText" -> readGrantedTextPayload(parameters, runtime);
+            case "fs.largestFiles" -> runtime.findLargestAuthorizedFiles(
+                    parameters.get("rootId"), parameters.getOrDefault("path", ""), parameters.get("scanId"));
             case "fs.materials" -> materialsCatalog.load();
             case "fs.trash" -> {
                 List<TrashEntry> entries = runtime.listTrash();

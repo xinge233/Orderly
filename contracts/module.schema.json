@@ -171,7 +171,12 @@
           "items": { "$ref": "#/$defs/parameter" }
         },
         "outputSchema": { "$ref": "#/$defs/outputSchema" },
-        "display": { "$ref": "#/$defs/queryDisplay" }
+        "display": { "$ref": "#/$defs/queryDisplay" },
+        "modelResultFields": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        }
       }
     },
     "queryDisplay": {
