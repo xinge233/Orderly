@@ -3272,6 +3272,10 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
                             <div class="chronicle-dial__half chronicle-dial__half--upper" aria-hidden="true"></div>
                             <div class="chronicle-dial__half chronicle-dial__half--lower" aria-hidden="true"></div>
                             <div class="chronicle-dial__ring" aria-hidden="true"></div>
+                            <svg class="chronicle-dial__trace" viewBox="0 0 1000 1000" aria-hidden="true">
+                                <circle cx="500" cy="500" r="392" pathLength="1" />
+                                <circle cx="500" cy="500" r="236" pathLength="1" />
+                            </svg>
                             <div class="chronicle-dial__scan" aria-hidden="true"></div>
                             <svg class="chronicle-dial__blueprint" viewBox="0 0 1000 1000" hidden aria-hidden="true">
                                 <rect class="chronicle-blueprint-hit" x="417" y="389" width="166" height="166" />

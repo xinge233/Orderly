@@ -102,6 +102,43 @@
         }
     }
 
+    html[data-theme="living-chronicle"] .chronicle-dial__trace {
+        display: none;
+    }
+
+    @media (min-width: 1100px) and (min-height: 720px) {
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-dial__trace {
+            display: block;
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 2;
+            pointer-events: none;
+            fill: none;
+            stroke: var(--color-accent);
+            stroke-width: 1.5;
+        }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-dial__trace circle {
+            stroke-dasharray: 1;
+            transform-origin: center;
+            rotate: -90deg;
+            animation: living-chronicle-ink-trace calc(2.4 * var(--duration-slow)) var(--ease-out) both;
+        }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-dial__trace circle + circle {
+            animation-delay: calc(0.2 * var(--duration-slow));
+        }
+    }
+
+    @keyframes living-chronicle-ink-trace {
+        0% { opacity: 0; stroke-dashoffset: 1; }
+        14% { opacity: 0.67; }
+        64% { opacity: 0.56; stroke-dashoffset: 0; }
+        100% { opacity: 0; stroke-dashoffset: 0; }
+    }
+
     @keyframes living-chronicle-assembly-register {
         0% { opacity: 0; scale: 1.055; }
         100% { opacity: 1; scale: 1; }
