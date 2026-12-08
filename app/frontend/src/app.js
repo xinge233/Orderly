@@ -3282,12 +3282,8 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
                 </section>
             `;
             workspace = main.querySelector(".chronicle-workspace");
-            const dial = workspace.querySelector(".chronicle-dial");
-            dial.addEventListener("animationend", (event) => {
-                if (event.animationName === "living-chronicle-scan") dial.dataset.interacted = "true";
-            });
             aiDialog?.setWorkspace({
-                stage: dial,
+                stage: workspace.querySelector(".chronicle-dial"),
                 slot: workspace.querySelector(".chronicle-composer-slot")
             }, { animate: transferBall, focus: true });
         }

@@ -1,40 +1,48 @@
 @layer orderly.theme {
-    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial:not([data-interacted]) {
-        --chronicle-scan-duration: calc(4 * var(--duration-slow));
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] {
+        --chronicle-scan-duration: calc(38 * var(--duration-slow));
     }
 
-    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial:not([data-interacted]) .chronicle-dial__half--upper {
-        animation: living-chronicle-split var(--chronicle-scan-duration) var(--ease-out) 1;
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-dial__half--upper {
+        animation: living-chronicle-split var(--chronicle-scan-duration) infinite;
     }
 
-    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial:not([data-interacted]) .chronicle-dial__half--lower {
-        animation: living-chronicle-split var(--chronicle-scan-duration) var(--ease-out) 1;
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-dial__half--lower {
+        animation: living-chronicle-split var(--chronicle-scan-duration) infinite;
         --chronicle-split-offset: -12px;
     }
 
-    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial:not([data-interacted]) .chronicle-dial__ring {
-        animation: living-chronicle-ring var(--chronicle-scan-duration) var(--ease-out) 1;
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-dial__ring {
+        animation: living-chronicle-ring calc(6 * var(--chronicle-scan-duration)) linear infinite;
     }
 
-    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial:not([data-interacted]) .chronicle-dial__scan {
-        animation: living-chronicle-scan var(--chronicle-scan-duration) var(--ease-out) 1;
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-dial__scan {
+        animation: living-chronicle-scan var(--chronicle-scan-duration) infinite;
     }
 
     @keyframes living-chronicle-split {
-        0%, 12%, 100% { transform: translateX(0); }
-        32%, 66% { transform: translateX(var(--chronicle-split-offset, 12px)); }
+        0% { transform: translateX(0); }
+        82.5% {
+            transform: translateX(0);
+            animation-timing-function: var(--ease-out);
+        }
+        86.5% { transform: translateX(var(--chronicle-split-offset, 12px)); }
+        91.5% {
+            transform: translateX(var(--chronicle-split-offset, 12px));
+            animation-timing-function: var(--ease-out);
+        }
+        97.5%, 100% { transform: translateX(0); }
     }
 
     @keyframes living-chronicle-ring {
-        0%, 100% { transform: rotate(0deg); }
-        64% { transform: rotate(8deg); }
+        to { transform: rotate(1turn); }
     }
 
     @keyframes living-chronicle-scan {
-        0%, 24%, 86%, 100% { opacity: 0; }
-        42%, 65% { opacity: 0.78; }
-        24% { transform: translateY(-36px); }
-        86% { transform: translateY(36px); }
+        0%, 86.5% { transform: translateY(-36px); opacity: 0; }
+        88% { opacity: 0.62; }
+        90% { opacity: 0.62; }
+        91.5%, 100% { transform: translateY(36px); opacity: 0; }
     }
 
     html[data-theme="living-chronicle"] {

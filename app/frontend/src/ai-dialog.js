@@ -616,6 +616,7 @@ export function mountAiDialog({
     const dockParent = dock.parentNode;
     const dockNext = dock.nextSibling;
     let workspace = null;
+    let workspaceComposing = false;
     let workspaceFlight = null;
     let workspaceAnchorChanged = false;
     const timers = new Set();
@@ -1161,7 +1162,7 @@ export function mountAiDialog({
                 || dialog.chatTurns.length || running
             );
         }
-        markWorkspaceDraft();
+        syncWorkspaceDial();
         if (nodes.demoBadgeFull) {
             nodes.demoBadgeFull.textContent = configured
                 ? "API 已确认"
@@ -2265,10 +2266,9 @@ export function mountAiDialog({
         }
     }
 
-    function markWorkspaceDraft() {
-        if (workspace && nodes.composerInput.value.length) {
-            workspace.stage.dataset.interacted = "true";
-        }
+    function syncWorkspaceDial() {
+        workspace?.stage.toggleAttribute("data-idle", !document.hidden
+            && !workspaceComposing && !dialog.busy && !nodes.composerInput.value.length);
     }
 
     function cancelWorkspaceFlight() {
@@ -2325,7 +2325,9 @@ export function mountAiDialog({
         dialog.drag = null;
         dialog.dragging = false;
         setSnapTargetState(false, false);
+        workspace?.stage.removeAttribute("data-idle");
         workspace = next;
+        workspaceComposing = false;
         if (workspace) {
             dock.dataset.workspace = "true";
             workspace.slot.append(dock);
@@ -3695,7 +3697,16 @@ export function mountAiDialog({
     nodes.progress.addEventListener("focusout", hideProgressPopover);
     nodes.composerForm.addEventListener("submit", onComposerSubmit);
     nodes.composerInput.addEventListener("keydown", onComposerKeyDown);
-    nodes.composerInput.addEventListener("input", markWorkspaceDraft);
+    nodes.composerInput.addEventListener("input", syncWorkspaceDial);
+    nodes.composerInput.addEventListener("compositionstart", () => {
+        workspaceComposing = Boolean(workspace);
+        syncWorkspaceDial();
+    });
+    nodes.composerInput.addEventListener("compositionend", () => {
+        workspaceComposing = false;
+        syncWorkspaceDial();
+    });
+    document.addEventListener("visibilitychange", syncWorkspaceDial);
     workspaceResult?.addEventListener("click", () => {
         setState({ panelOpen: true, focus: nodes.planClose });
     });
@@ -3841,7 +3852,7 @@ export function mountAiDialog({
             dialog.chatTaskAwaitingReply = false;
             openComposer();
             nodes.composerInput.value = String(text ?? "");
-            markWorkspaceDraft();
+            syncWorkspaceDial();
             nodes.composerInput.setSelectionRange(
                 nodes.composerInput.value.length,
                 nodes.composerInput.value.length
@@ -3853,6 +3864,7 @@ export function mountAiDialog({
             stop();
             attachments.destroy();
             document.removeEventListener("keydown", onMorphKeyDown);
+            document.removeEventListener("visibilitychange", syncWorkspaceDial);
             window.removeEventListener("pagehide", stop);
             window.removeEventListener("resize", onWindowResize);
             document.removeEventListener("pointerdown", onDocumentPointerDown);
