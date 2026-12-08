@@ -20,6 +20,17 @@
         animation: living-chronicle-scan var(--chronicle-scan-duration) infinite;
     }
 
+
+    @media (min-width: 1100px) and (min-height: 720px) {
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]::before {
+            animation: living-chronicle-ring calc(9 * var(--chronicle-scan-duration)) linear infinite reverse;
+        }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]::after {
+            animation: living-chronicle-ring calc(11 * var(--chronicle-scan-duration)) linear infinite;
+        }
+    }
+
     @keyframes living-chronicle-split {
         0% { transform: translateX(0); }
         82.5% {

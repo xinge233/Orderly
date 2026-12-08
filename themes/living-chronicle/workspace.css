@@ -283,6 +283,78 @@
                 repeating-linear-gradient(to bottom, var(--chronicle-tick-ink) 0 1px, transparent 1px 24px);
         }
 
+        /* Rebuild the desktop plate as composited layers; the compact artwork stays unchanged. */
+        html[data-theme="living-chronicle"] .chronicle-dial::before,
+        html[data-theme="living-chronicle"] .chronicle-dial::after {
+            content: "";
+            position: absolute;
+            inset: 0;
+            z-index: 1;
+            background-position: center;
+            background-size: contain;
+            background-repeat: no-repeat;
+            pointer-events: none;
+        }
+
+        html[data-theme="living-chronicle"] .chronicle-dial::before {
+            background-image: url("assets/chronicle/dial-inscription.webp");
+        }
+
+        html[data-theme="living-chronicle"] .chronicle-dial::after {
+            background-image: url("assets/chronicle/dial-halo.webp");
+            opacity: 0.8;
+        }
+
+        html[data-theme="living-chronicle"] .chronicle-dial__half {
+            background-image: url("assets/chronicle/dial-scaffold.webp");
+        }
+
+        html[data-theme="living-chronicle"] .chronicle-dial__half::before {
+            content: "";
+            position: absolute;
+            top: 26.4%;
+            left: 26.4%;
+            width: 47.2%;
+            aspect-ratio: 1;
+            border-radius: 50%;
+            background-color: var(--color-accent);
+            background-image:
+                radial-gradient(circle, color-mix(in srgb, var(--color-canvas) 36%, transparent) 0.8px, transparent 1.35px),
+                radial-gradient(ellipse at 48% 48%, color-mix(in srgb, var(--color-accent) 68%, var(--color-surface)), transparent 77%);
+            background-size: clamp(6px, 0.57vw, 9px) clamp(6px, 0.57vw, 9px), 100% 100%;
+            pointer-events: none;
+        }
+
+        html[data-theme="living-chronicle"] .chronicle-dial__half::after {
+            content: "";
+            position: absolute;
+            inset: 0;
+            background: url("assets/chronicle/dial-details.webp") center / contain no-repeat;
+            pointer-events: none;
+        }
+
+        html[data-theme="living-chronicle"] .chronicle-dial__ring {
+            z-index: 1;
+            background-image: url("assets/chronicle/dial-graduations.webp");
+        }
+
+        html[data-theme="living-chronicle"] .chronicle-dial__scan {
+            z-index: 2;
+        }
+
+        html[data-theme="living-chronicle"] .chronicle-dial__scan::after {
+            content: "";
+            position: absolute;
+            inset: -4px 12%;
+            background: repeating-linear-gradient(to right,
+                color-mix(in srgb, var(--color-accent) 55%, transparent) 0 1px, transparent 1px 16px);
+            pointer-events: none;
+        }
+
+        html[data-theme="living-chronicle"] .chronicle-dial h1 {
+            z-index: 3;
+        }
+
         html[data-theme="living-chronicle"] .chronicle-composer-slot {
             z-index: 2;
             margin-top: calc(-0.24 * var(--chronicle-hero-height));
