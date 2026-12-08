@@ -182,10 +182,8 @@
         }
 
         html[data-theme="living-chronicle"] .chronicle-dial :is(.chronicle-dial__half, .chronicle-dial__ring, .chronicle-dial__scan) { display: none; }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial::before,
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial::after,
-        html[data-theme="living-chronicle"] .chronicle-dial::before,
-        html[data-theme="living-chronicle"] .chronicle-dial::after {
+        html[data-theme="living-chronicle"] .chronicle-dial:has(.chronicle-dial__original)::before,
+        html[data-theme="living-chronicle"] .chronicle-dial:has(.chronicle-dial__original)::after {
             background-image: none;
         }
 
@@ -235,6 +233,41 @@
     @keyframes chronicle-friks-scan{0%,58%{transform:translateX(-40px);opacity:0}60%{opacity:.9}78%{transform:translateX(1040px);opacity:.9}80%,100%{transform:translateX(1040px);opacity:0}}
     @keyframes chronicle-friks-hunt{0%{transform:translate(560px,380px)}25%{transform:translate(372px,606px)}50%{transform:translate(650px,640px)}75%{transform:translate(430px,412px)}}
     @keyframes chronicle-friks-lock{0%{transform:scale(1.6);opacity:.2}18%{transform:scale(1);opacity:1}100%{transform:scale(1);opacity:1}}
+
+    @media (min-width: 1100px) and (min-height: 720px) and (hover: hover) and (pointer: fine) {
+        html[data-theme="living-chronicle"] .chronicle-original-fill {
+            transition: fill-opacity var(--duration-normal) var(--ease-out);
+        }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:has(.chronicle-blueprint-hit:hover) .chronicle-original-fill {
+            fill-opacity: 0.23;
+        }
+
+        html[data-theme="living-chronicle"] .chronicle-blueprint-beam {
+            opacity: 0;
+            color: var(--color-accent);
+            stroke-width: 2;
+        }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:has(.chronicle-blueprint-hit:hover) .chronicle-blueprint-beam {
+            animation: living-chronicle-blueprint-peek calc(1.45 * var(--duration-slow)) var(--ease-out) both;
+        }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:has(.chronicle-blueprint-hit:hover) .chronicle-blueprint-ink > :last-child {
+            animation: living-chronicle-blueprint-labels var(--duration-normal) var(--ease-out) both var(--duration-fast);
+        }
+    }
+
+    @keyframes living-chronicle-blueprint-peek {
+        0% { opacity: 0; translate: 0 0; }
+        15%, 66% { opacity: 0.78; }
+        100% { opacity: 0; translate: 0 444px; }
+    }
+
+    @keyframes living-chronicle-blueprint-labels {
+        from { opacity: 0; }
+        to { opacity: 1; }
+    }
 
     @keyframes living-chronicle-split {
         0% { transform: translateX(0); }

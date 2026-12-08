@@ -3281,6 +3281,14 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
                             <div class="chronicle-dial__scan" aria-hidden="true"></div>
                             <svg class="chronicle-dial__blueprint" viewBox="0 0 1000 1000" hidden aria-hidden="true">
                                 <rect class="chronicle-blueprint-hit" x="417" y="389" width="166" height="166" />
+                                <defs>
+                                    <linearGradient id="chronicle-blueprint-beam-color">
+                                        <stop offset="0" stop-color="currentColor" stop-opacity="0" />
+                                        <stop offset=".5" stop-color="currentColor" stop-opacity=".85" />
+                                        <stop offset="1" stop-color="currentColor" stop-opacity="0" />
+                                    </linearGradient>
+                                </defs>
+                                <path class="chronicle-blueprint-beam" d="M264 278h472" stroke="url(#chronicle-blueprint-beam-color)" />
                                 <g class="chronicle-blueprint-ink" fill="none">
                                     <circle cx="500" cy="500" r="236" stroke-width="1.4" />
                                     <circle cx="500" cy="500" r="202" stroke-dasharray="3 8" />
