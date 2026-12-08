@@ -31,6 +31,11 @@
         }
     }
 
+    /* The HTML hidden attribute does not provide an SVG display fallback. */
+    html[data-theme="living-chronicle"] .chronicle-dial__blueprint {
+        display: none;
+    }
+
     /* Optional inspection is confined to the disc, not the text entry or side rails. */
     @media (min-width: 1100px) and (min-height: 720px) and (hover: hover) and (pointer: fine) {
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-dial__blueprint {
