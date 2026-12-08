@@ -269,6 +269,41 @@
         to { opacity: 1; }
     }
 
+    html[data-theme="living-chronicle"] .chronicle-friks-golden { opacity: 0.22; }
+
+    @media (min-width: 1100px) and (min-height: 720px) {
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-exchange-pulse {
+            position: fixed;
+            z-index: 54;
+            width: 80px;
+            aspect-ratio: 1;
+            box-sizing: border-box;
+            border: 2px solid transparent;
+            border-inline-color: var(--color-accent);
+            border-radius: 50%;
+            pointer-events: none;
+            translate: -50% -50%;
+            animation: living-chronicle-exchange-out var(--duration-slow) var(--ease-out) both;
+        }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-exchange-pulse[data-direction="in"] {
+            animation-name: living-chronicle-exchange-in;
+        }
+    }
+
+    @keyframes living-chronicle-exchange-out {
+        0% { opacity: 0; transform: rotate(-18deg) scale(0.72); }
+        22% { opacity: 0.8; }
+        100% { opacity: 0; transform: rotate(42deg) scale(1.24); }
+    }
+
+    @keyframes living-chronicle-exchange-in {
+        0% { opacity: 0; transform: rotate(44deg) scale(1.32); }
+        28% { opacity: 0.82; }
+        75% { border-color: var(--color-accent); }
+        100% { opacity: 0; transform: rotate(-14deg) scale(0.78); }
+    }
+
     @keyframes living-chronicle-split {
         0% { transform: translateX(0); }
         82.5% {

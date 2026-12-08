@@ -2282,7 +2282,24 @@ export function mountAiDialog({
         delete dock.dataset.workspaceFlight;
     }
 
-    function flyWorkspaceBall(from, to, arriving) {
+    function flashWorkspaceExchange(target, arriving) {
+        if (document.hidden || document.documentElement.dataset.theme !== "living-chronicle"
+            || document.documentElement.dataset.motion !== "gentle"
+            || !window.matchMedia("(min-width: 1100px) and (min-height: 720px)").matches) return;
+        const pulse = document.createElement("span");
+        pulse.className = "chronicle-exchange-pulse";
+        pulse.dataset.direction = arriving ? "in" : "out";
+        pulse.setAttribute("aria-hidden", "true");
+        pulse.style.left = target.left + target.width / 2 + "px";
+        pulse.style.top = target.top + target.height / 2 + "px";
+        document.body.append(pulse);
+        const remove = () => pulse.remove();
+        pulse.addEventListener("animationend", remove, { once: true });
+        pulse.addEventListener("animationcancel", remove, { once: true });
+        window.setTimeout(remove, 900);
+    }
+
+    function flyWorkspaceBall(from, to, arriving, departingIdle) {
         const style = getComputedStyle(dock);
         const duration = parseCssDuration(style.getPropertyValue("--duration-slow"), 0);
         if (!duration || !from.width || !to.width) return;
@@ -2306,11 +2323,19 @@ export function mountAiDialog({
                 + "px)) scale(" + (arriving ? 0.42 : 1) + ")", opacity: arriving ? 0 : 1 }
         ], { duration, easing: style.getPropertyValue("--ease-out").trim() || "ease-out", fill: "both" });
         workspaceFlight = { animation, element: ball };
-        if (!arriving) dock.dataset.workspaceFlight = "true";
+        if (!arriving) {
+            dock.dataset.workspaceFlight = "true";
+            if (departingIdle) flashWorkspaceExchange(from, false);
+        }
         const finish = () => {
             if (workspaceFlight?.animation === animation) cancelWorkspaceFlight();
         };
-        void animation.finished.then(finish, finish);
+        void animation.finished.then(() => {
+            if (arriving && workspaceFlight?.animation === animation && workspace?.stage.hasAttribute("data-idle")) {
+                flashWorkspaceExchange(to, true);
+            }
+            finish();
+        }, finish);
     }
 
     function setWorkspace(next, { animate = false, focus = false } = {}) {
@@ -2327,6 +2352,7 @@ export function mountAiDialog({
         dialog.drag = null;
         dialog.dragging = false;
         setSnapTargetState(false, false);
+        const departingIdle = workspace?.stage.hasAttribute("data-idle") === true;
         workspace?.stage.removeAttribute("data-idle");
         workspace?.stage.removeAttribute("data-assemble");
         workspace = next;
@@ -2373,7 +2399,7 @@ export function mountAiDialog({
         }
         if (from) {
             const to = workspace ? workspace.stage.getBoundingClientRect() : dock.getBoundingClientRect();
-            flyWorkspaceBall(from, to, Boolean(workspace));
+            flyWorkspaceBall(from, to, Boolean(workspace), departingIdle);
         }
         if (focus && composerOpen && !window.matchMedia("(max-width: 820px)").matches
             && !document.querySelector("dialog[open]") && !dialog.panelOpen) {
