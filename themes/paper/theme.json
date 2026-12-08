@@ -4,7 +4,7 @@
   "label": "纸页",
   "note": "温暖明亮",
   "order": 10,
-  "default": true,
+  "default": false,
   "colorScheme": "light",
   "browserColor": "#f4f1ea",
   "styles": [

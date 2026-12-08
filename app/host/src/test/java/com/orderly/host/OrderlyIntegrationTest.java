@@ -560,12 +560,12 @@ class OrderlyIntegrationTest {
                 .andExpect(jsonPath("$[0].enabled").value(true));
         mockMvc.perform(get("/api/themes"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.items[0].id").value("paper"))
+                .andExpect(jsonPath("$.items[0].id").value("living-chronicle"))
                 .andExpect(jsonPath("$.items[0].schemaVersion").value(1))
                 .andExpect(jsonPath("$.items[0].default").value(true))
-                .andExpect(jsonPath("$.items[0].label").value("纸页"))
-                .andExpect(jsonPath("$.items[0].note").value("温暖明亮"))
-                .andExpect(jsonPath("$.items[0].order").value(10))
+                .andExpect(jsonPath("$.items[0].label").value("众生行记"))
+                .andExpect(jsonPath("$.items[0].note").value("以研习蓝为底稿，保留现有动效"))
+                .andExpect(jsonPath("$.items[0].order").value(0))
                 .andExpect(jsonPath("$.issues").isArray())
                 .andExpect(jsonPath("$.builtInFallbackActive").value(false));
         mockMvc.perform(get("/api/themes/paper"))

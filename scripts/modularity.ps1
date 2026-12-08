@@ -824,7 +824,7 @@ try {
     Assert-HttpStatus "http://127.0.0.1:$Port/api/themes/$encodedThemeId" 404
     Assert-HttpStatus "http://127.0.0.1:$Port/api/themes/$encodedThemeId/assets/tokens.css" 404
     $themeJsonArg = $themesAfter | ConvertTo-Json -Compress -Depth 6
-    $nodeCode = "import { resolveThemeSelection } from './app/frontend/src/settings.js';`nconst themes = " + $themeJsonArg + ";`nconst fallback = resolveThemeSelection('" + $themeId + "', themes);`nif (fallback !== 'paper') throw new Error('已选主题删除后回退错误：' + fallback);"
+    $nodeCode = "import { resolveThemeSelection } from './app/frontend/src/settings.js';`nconst themes = " + $themeJsonArg + ";`nconst fallback = resolveThemeSelection('" + $themeId + "', themes);`nif (fallback !== 'living-chronicle') throw new Error('已选主题删除后回退错误：' + fallback);"
     & node --input-type=module --eval $nodeCode
     if ($LASTEXITCODE -ne 0) { throw "前端主题失效回退检查失败，退出码：$LASTEXITCODE" }
     Stop-Orderly

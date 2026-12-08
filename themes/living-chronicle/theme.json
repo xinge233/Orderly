@@ -3,8 +3,8 @@
   "id": "living-chronicle",
   "label": "众生行记",
   "note": "以研习蓝为底稿，保留现有动效",
-  "order": 50,
-  "default": false,
+  "order": 0,
+  "default": true,
   "colorScheme": "light",
   "browserColor": "#f7f8fc",
   "styles": [
