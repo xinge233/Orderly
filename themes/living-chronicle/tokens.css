@@ -1,33 +1,42 @@
 @layer orderly.theme {
     html[data-theme="living-chronicle"] {
-        --color-canvas: #f7f8fc;
-        --color-canvas-deep: #eef2fb;
-        --color-sidebar: #ffffff;
-        --color-surface: #ffffff;
-        --color-surface-raised: #ffffff;
-        --color-surface-muted: #f4f6fb;
-        --color-surface-strong: #e9edf7;
-        --color-text: #1f2937;
-        --color-text-soft: #526077;
-        --color-text-faint: #667085;
-        --color-line: #e7ebf3;
-        --color-line-strong: #8795aa;
-        --color-accent: #1d4ed8;
-        --color-accent-strong: #1e40af;
-        --color-accent-soft: #e8efff;
+        --font-ui: "Songti SC", SimSun, "Noto Serif SC", Georgia, serif;
+        --font-display: var(--font-ui);
+        --color-canvas: #eff1ef;
+        --color-canvas-deep: #e4e9ec;
+        --color-sidebar: #f7f8f6;
+        --color-surface: #f7f8f6;
+        --color-surface-raised: #f7f8f6;
+        --color-surface-muted: #e9eeed;
+        --color-surface-strong: #e1e7f8;
+        --color-text: #22282b;
+        --color-text-soft: #4e5a60;
+        --color-text-faint: #526168;
+        --color-line: #c9d0d0;
+        --color-line-strong: #748289;
+        --color-accent: #3a5bc2;
+        --color-accent-strong: #2e4ba8;
+        --color-accent-soft: #e1e7f8;
         --color-accent-contrast: #ffffff;
-        --color-secondary: #6d28d9;
-        --color-secondary-soft: #f0eafe;
+        --color-secondary: #466091;
+        --color-secondary-soft: #e7edf5;
         --color-safe: #176b3a;
         --color-safe-soft: #e9f8ee;
         --color-warning: #8a4b08;
         --color-warning-soft: #fff4df;
         --color-danger: #a12a2f;
         --color-danger-soft: #fdecec;
-        --color-focus: #2563eb;
-        --color-overlay: #172033;
+        --color-focus: #3a5bc2;
+        --color-overlay: #22282b;
         --shadow-soft: 0 28px 72px rgba(37, 53, 88, 0.14);
         --shadow-card: 0 8px 24px rgba(37, 53, 88, 0.07);
-        --grid-line: rgba(37, 99, 235, 0.055);
+        --grid-line: rgba(58, 91, 194, 0.08);
+        --chronicle-paper:
+            radial-gradient(circle, var(--grid-line) 0.65px, transparent 1px) 0 0 / 20px 20px,
+            linear-gradient(to right, color-mix(in srgb, var(--grid-line) 45%, transparent) 1px, transparent 1px)
+                0 0 / 160px 160px,
+            linear-gradient(to bottom, color-mix(in srgb, var(--grid-line) 45%, transparent) 1px, transparent 1px)
+                0 0 / 160px 160px,
+            var(--color-canvas);
     }
 }

@@ -6,7 +6,7 @@
   "order": 0,
   "default": true,
   "colorScheme": "light",
-  "browserColor": "#f7f8fc",
+  "browserColor": "#eff1ef",
   "styles": [
     "tokens.css",
     "motion.css",
