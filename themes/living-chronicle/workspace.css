@@ -235,7 +235,7 @@
             margin-top: 0;
         }
 
-        /* Full-height rails read as chart furniture, not competing illustrations. */
+        /* The archive is a short index mark; only the right edge acts as a scale. */
         html[data-theme="living-chronicle"] :is(.chronicle-archive, .chronicle-scale) {
             position: relative;
             display: flex;
@@ -258,6 +258,7 @@
         html[data-theme="living-chronicle"] .chronicle-scale {
             justify-self: end;
             margin-right: calc(-1 * var(--space-3));
+            font-size: 0;
         }
 
         html[data-theme="living-chronicle"] :is(.chronicle-archive, .chronicle-scale)::before {
@@ -270,8 +271,12 @@
 
         html[data-theme="living-chronicle"] .chronicle-archive::before {
             left: 0;
+            top: 50%;
+            bottom: auto;
             width: 1px;
-            background: color-mix(in srgb, var(--color-text-faint) 30%, transparent);
+            height: clamp(34px, 8svh, 65px);
+            transform: translateY(-50%);
+            background: color-mix(in srgb, var(--color-accent) 48%, transparent);
         }
 
         html[data-theme="living-chronicle"] .chronicle-scale::before {
@@ -280,33 +285,7 @@
             --chronicle-tick-ink: color-mix(in srgb, var(--color-accent) 27%, transparent);
             background:
                 linear-gradient(var(--chronicle-tick-ink), var(--chronicle-tick-ink)) right / 1px 100% no-repeat,
-                repeating-linear-gradient(to bottom, var(--chronicle-tick-ink) 0 1px, transparent 1px 24px);
-        }
-
-        /* Restore the archive marks and numbered ruler without widening the layout tracks. */
-        html[data-theme="living-chronicle"] :is(.chronicle-archive, .chronicle-scale)::after {
-            content: "";
-            position: absolute;
-            top: 6%;
-            bottom: 6%;
-            pointer-events: none;
-            background-repeat: no-repeat;
-            background-position: center;
-            background-size: 100% 100%;
-        }
-
-        html[data-theme="living-chronicle"] .chronicle-archive::after {
-            left: calc(100% + 2px);
-            width: clamp(28px, 2.6vw, 42px);
-            opacity: 0.70;
-            background-image: url("assets/chronicle/archive-edge.webp");
-        }
-
-        html[data-theme="living-chronicle"] .chronicle-scale::after {
-            right: calc(100% + 2px);
-            width: clamp(41px, 3.8vw, 60px);
-            opacity: 0.77;
-            background-image: url("assets/chronicle/scale-edge.webp");
+                repeating-linear-gradient(to bottom, var(--chronicle-tick-ink) 0 1px, transparent 1px 36px);
         }
 
         /* Rebuild the desktop plate as composited layers; the compact artwork stays unchanged. */
