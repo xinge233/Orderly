@@ -2,7 +2,7 @@
 
 星盘、刻度和边饰来自 Masses’ Travels Codex Theme 1.0.1 的 MIT 授权原创图形。归序将图层导出为 WebP，并替换了其中的原作专名。
 
-桌面星盘的底图、印刷细节、刻度、铭文和光环分别从同一版本的原始矢量图导出。底盘着色与网点由主题 CSS 绘制；层次、复描错位和反向慢转参考 Funkierry 的《众生行记》平面设计交互图录，未复制该项目的源码、游戏资源或音频。
+常态星盘的底图、印刷细节、刻度、铭文和光环分别从 FriksD 同一版本的原始矢量图导出，底盘着色与网点由主题 CSS 绘制。图纸、装配入场及视差所用的 Funkierry 源码另见下方「Funkierry 源码移植」。
 
 [原项目](https://github.com/FriksD/masses-travels-codex-theme)
 
@@ -32,7 +32,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-## 视觉参考
+## Funkierry 源码移植
 
 新版图纸查看、分层装配和鼠标视差自 [Funkierry / the-masses-travels](https://github.com/Funkierry/the-masses-travels) 直接移植，经作者同意并保留出处。原图版生成器与具体适配见 app/frontend/vendor/funkierry/README.md。未引入游戏素材、音频或 Three.js。
 
