@@ -208,16 +208,43 @@
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-reticle{animation:chronicle-friks-hunt 16s steps(1) infinite}
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-reticle-box{transform-origin:0 0;animation:chronicle-friks-lock 4s ease-out infinite}
 
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-original-art {
-            animation: living-chronicle-assembly-detail calc(2.05 * var(--duration-slow)) var(--ease-out) both;
-        }
-
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not([data-assemble]) .chronicle-original-art {
+        /* Each depth wrapper translates without interrupting the imported SVG transforms. */
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not([data-assemble]) :is(.chronicle-depth-card, .chronicle-depth-bird, .chronicle-depth-halo) {
             transition: translate var(--duration-normal) var(--ease-out);
         }
 
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:hover:not([data-assemble]) .chronicle-original-art {
-            translate: calc(var(--chronicle-pointer-x, 0px) * 0.45) calc(var(--chronicle-pointer-y, 0px) * 0.45);
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:hover:not([data-assemble]) .chronicle-depth-card {
+            translate: calc(var(--chronicle-pointer-x, 0px) * 0.70) calc(var(--chronicle-pointer-y, 0px) * 0.70);
+        }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:hover:not([data-assemble]) .chronicle-depth-bird {
+            translate: var(--chronicle-pointer-x, 0px) var(--chronicle-pointer-y, 0px);
+        }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:hover:not([data-assemble]) .chronicle-depth-halo {
+            translate: calc(var(--chronicle-pointer-x, 0px) * -0.38) calc(var(--chronicle-pointer-y, 0px) * -0.38);
+        }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-spin-a {
+            animation: chronicle-friks-spin 240s linear infinite reverse,
+                living-chronicle-assembly-register calc(1.7 * var(--duration-slow)) var(--ease-out) both;
+        }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-spin-b {
+            animation: chronicle-friks-spin 150s linear infinite,
+                living-chronicle-assembly-detail calc(2.05 * var(--duration-slow)) var(--ease-out) both;
+        }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-depth-card {
+            animation: living-chronicle-assembly-detail calc(2.15 * var(--duration-slow)) var(--ease-out) both;
+        }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-depth-bird {
+            animation: living-chronicle-assembly-detail calc(2.35 * var(--duration-slow)) var(--ease-out) both;
+        }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-depth-halo {
+            animation: living-chronicle-assembly-detail calc(2.6 * var(--duration-slow)) var(--ease-out) both;
         }
     }
 
