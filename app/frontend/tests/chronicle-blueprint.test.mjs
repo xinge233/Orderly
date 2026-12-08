@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { funkierryBlueprint } from "../src/chronicle-funkierry-plate.js";
+import { funkierryBlueprint, funkierrySeal } from "../src/chronicle-funkierry-plate.js";
 
 const app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
 const css = readFileSync(new URL("../../../themes/living-chronicle/funkierry-plate.css", import.meta.url), "utf8");
@@ -20,13 +20,17 @@ test("one scan clock moves both reveal masks without changing the original disc 
     const chart = readFileSync(new URL("../src/chronicle-star-chart.js", import.meta.url), "utf8");
     assert.match(css, /\.chronicle-reference\s*\{[^}]*pointer-events:\s*none/);
     assert.match(css, /\.home-scan,\s*\.home-scan-tail\)\s*\{\s*animation: chronicle-funkierry-scanline 2\.12s linear infinite/);
-    assert.match(css, /mask-image: linear-gradient[\s\S]*calc\(var\(--chronicle-scan-y\) - 11\.8%\)/);
+    assert.match(css, /clip-path: inset\(max\(0%, calc\(var\(--chronicle-scan-y\) - 11\.8%\)/);
     assert.match(css, /transform: translateY\(var\(--chronicle-scan-y\)\)/);
     assert.match(css, /top: var\(--chronicle-scan-y\)/);
     assert.match(css, /88%, 100% \{ --chronicle-scan-y: 98\.5%; \}/);
     assert.match(css, /\[data-motion="gentle"\]/);
     assert.match(chart, /<mask id="chronicle-blueprint-mask" maskUnits="userSpaceOnUse"[^>]+><rect class="chronicle-blueprint-strip"[^>]+height="118"/);
-    assert.match(chart, /<circle class="chronicle-blueprint-paper" cx="500" cy="500" r="236"[^>]+mask="url\(#chronicle-blueprint-mask\)"/);
+    assert.match(chart, /<g class="chronicle-blueprint-paper" mask="url\(#chronicle-blueprint-mask\)" clip-path="url\(#chronicle-blueprint-circle\)"/);
+    assert.match(chart, /id="chronicle-blueprint-grid" width="40" height="40"/);
+    assert.match(funkierrySeal, /translate\(408 340\) scale\(1\.4\)/);
+    assert.match(funkierrySeal, /stroke:var\(--chronicle-blueprint-ink\)/);
+    assert.doesNotMatch(css, /gradient\(/);
     // At centre, integrate the normalized disc segment over the quarter-diameter strip.
     const halfWidth = 118 / (2 * 236);
     const coverage = 2 * (Math.asin(halfWidth) + halfWidth * Math.sqrt(1 - halfWidth ** 2)) / Math.PI;

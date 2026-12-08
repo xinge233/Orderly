@@ -29,32 +29,33 @@
         }
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference {
             display: block; position: absolute; inset: 0; z-index: 2; pointer-events: none;
-            --pl-accent: #3a5bc2; --cobalt: var(--pl-accent);
+            --pl-accent: #3a5bc2;
             opacity: 0; visibility: hidden;
             transition: opacity .32s, visibility 0s linear .32s;
         }
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan .chronicle-reference {
             opacity: 1; visibility: visible; transition-delay: 0s;
         }
+        html[data-theme="living-chronicle"] .chronicle-dial {
+            --chronicle-blueprint-paper: #c6d0d2;
+            --chronicle-blueprint-ink: #1d2c6a;
+        }
         html[data-theme="living-chronicle"] .chronicle-reference .pl-construct {
             position: absolute; inset: 0; width: 100%; height: 100%;
             /* The 11.8% trailing band equals one quarter of the 47.2%-wide disc. */
-            mask-image: linear-gradient(to bottom,
-                transparent calc(var(--chronicle-scan-y) - 11.8%),
-                #000 calc(var(--chronicle-scan-y) - 2.4%),
-                #000 var(--chronicle-scan-y), transparent calc(var(--chronicle-scan-y) + .15%));
+            clip-path: inset(max(0%, calc(var(--chronicle-scan-y) - 11.8%)) 0 calc(100% - var(--chronicle-scan-y)) 0);
         }
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-blueprint-paper {
             display: inline; opacity: 0; transition: opacity .32s;
         }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan .chronicle-blueprint-paper { opacity: .94; }
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan .chronicle-blueprint-paper { opacity: 1; }
         html[data-theme="living-chronicle"] .chronicle-blueprint-strip {
             transform-box: view-box;
             transform: translateY(var(--chronicle-scan-y));
         }
         html[data-theme="living-chronicle"] .chronicle-reference .plate-scanline {
             position: absolute; left: 12%; right: 6%; top: var(--chronicle-scan-y); height: 2px;
-            background: linear-gradient(90deg,transparent,var(--cobalt) 30%,#fff 50%,var(--cobalt) 70%,transparent);
+            background: #3a5bc2;
             opacity: var(--chronicle-scan-ink); pointer-events: none;
         }
 
