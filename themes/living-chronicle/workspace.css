@@ -283,6 +283,32 @@
                 repeating-linear-gradient(to bottom, var(--chronicle-tick-ink) 0 1px, transparent 1px 24px);
         }
 
+        /* Restore the archive marks and numbered ruler without widening the layout tracks. */
+        html[data-theme="living-chronicle"] :is(.chronicle-archive, .chronicle-scale)::after {
+            content: "";
+            position: absolute;
+            top: 6%;
+            bottom: 6%;
+            pointer-events: none;
+            background-repeat: no-repeat;
+            background-position: center;
+            background-size: 100% 100%;
+        }
+
+        html[data-theme="living-chronicle"] .chronicle-archive::after {
+            left: calc(100% + 2px);
+            width: clamp(28px, 2.6vw, 42px);
+            opacity: 0.70;
+            background-image: url("assets/chronicle/archive-edge.webp");
+        }
+
+        html[data-theme="living-chronicle"] .chronicle-scale::after {
+            right: calc(100% + 2px);
+            width: clamp(41px, 3.8vw, 60px);
+            opacity: 0.77;
+            background-image: url("assets/chronicle/scale-edge.webp");
+        }
+
         /* Rebuild the desktop plate as composited layers; the compact artwork stays unchanged. */
         html[data-theme="living-chronicle"] .chronicle-dial::before,
         html[data-theme="living-chronicle"] .chronicle-dial::after {
