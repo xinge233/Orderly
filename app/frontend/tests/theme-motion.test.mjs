@@ -255,7 +255,7 @@ test("overview opening plays the title before a capped card cascade once", async
         overview,
         /const playEntrance = overviewOpeningEntrancePending;\s*overviewOpeningEntrancePending = false;/
     );
-    assert.match(overview, /renderOverview\(\{ playEntrance \}\)/);
+    assert.match(overview, /renderOverview\(\{ playEntrance, transferBall \}\)/);
     assert.match(overview, /renderModuleCards\(\{ playEntrance \}\)/);
     assert.match(overview, /const entranceState = playEntrance \? "opening" : "ready";/);
     assert.match(overview, /if \(playEntrance\) settleOverviewOpening\(main\);/);

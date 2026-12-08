@@ -564,7 +564,7 @@ class OrderlyIntegrationTest {
                 .andExpect(jsonPath("$.items[0].schemaVersion").value(1))
                 .andExpect(jsonPath("$.items[0].default").value(true))
                 .andExpect(jsonPath("$.items[0].label").value("众生行记"))
-                .andExpect(jsonPath("$.items[0].note").value("以研习蓝为底稿，保留现有动效"))
+                .andExpect(jsonPath("$.items[0].note").value("圣堂星盘工作台"))
                 .andExpect(jsonPath("$.items[0].order").value(0))
                 .andExpect(jsonPath("$.issues").isArray())
                 .andExpect(jsonPath("$.builtInFallbackActive").value(false));

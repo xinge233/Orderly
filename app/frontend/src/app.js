@@ -274,6 +274,7 @@ let sidebarOrderRequestGeneration = 0;
 let moduleBuildPollTimer = null;
 let moduleBuildReloadInFlight = false;
 let aiDialog = null;
+const CHRONICLE_THEME = "living-chronicle";
 let sidebarNoticeController = null;
 const desktopSidebar = {
     active: false,
@@ -1923,6 +1924,9 @@ function clearSidebarAttention() {
  * @param {object} settings 设置快照
  */
 function applySettings(settings) {
+    if (document.documentElement.dataset.motion !== settings.motion) {
+        aiDialog?.cancelWorkspaceFlight();
+    }
     document.documentElement.dataset.motion = settings.motion;
     aiDialog?.setIcon(settings.aiIcon);
     aiDialog?.setPanelWidth(settings.aiPanelWidth);
@@ -1952,6 +1956,14 @@ async function applyThemeSelection(themeId) {
         return;
     }
     applyThemeAiIcons(theme);
+    const chronicleSelected = theme?.id === CHRONICLE_THEME;
+    const overview = document.querySelector('#main-content [data-motion-scope="overview"]');
+    if (state.activeView === "overview" && overview
+        && overview.classList.contains("chronicle-workspace") !== chronicleSelected) {
+        renderOverview();
+        if (!chronicleSelected) void loadOverviewCounts();
+    }
+    if (!chronicleSelected) aiDialog?.leaveWorkspaceTheme();
     const patch = reconcileAppliedTheme(requested, theme);
     if (patch) {
         const actualId = patch.theme;
@@ -2761,6 +2773,7 @@ function syncAiModuleActivity(button, moduleId) {
  */
 async function navigate(view, { focusView = false } = {}) {
     const isCurrent = navigationSequencer.begin();
+    const previousView = state.activeView;
     state.activeView = view;
     closeMobileNav();
     renderNavigation(document.querySelector("#nav-search")?.value ?? "");
@@ -2781,6 +2794,7 @@ async function navigate(view, { focusView = false } = {}) {
     if (!main) {
         return;
     }
+    aiDialog?.setWorkspace(null, { animate: view !== "overview" });
     main.dataset.motionState = "loading";
     main.dataset.motionPhase = "active";
     main.innerHTML = `
@@ -2799,7 +2813,7 @@ async function navigate(view, { focusView = false } = {}) {
         } else if (buildSource) {
             renderModuleBuildView(buildSource);
         } else {
-            await loadOverview(isCurrent);
+            await loadOverview(isCurrent, { transferBall: previousView !== "overview" });
         }
     } catch (error) {
         if (!isCurrent()) return;
@@ -2808,7 +2822,8 @@ async function navigate(view, { focusView = false } = {}) {
     if (!isCurrent()) return;
     main.dataset.motionState = "view-change";
     main.dataset.motionPhase = "active";
-    if (focusView) {
+    if (focusView && (!main.querySelector(".chronicle-workspace")
+        || window.matchMedia("(max-width: 820px)").matches)) {
         focusViewHeading();
     }
 }
@@ -2838,6 +2853,7 @@ function renderLoadError(error) {
     if (!main) {
         return;
     }
+    aiDialog?.setWorkspace(null);
     main.dataset.motionState = "error";
     main.dataset.motionPhase = "active";
     const panel = element("section", "panel");
@@ -3144,19 +3160,19 @@ function renderGenericModule(module, localError = "") {
 let overviewOpeningEntrancePending = true;
 
 /** 加载总览和模块声明的摘要查询。 */
-async function loadOverview(isCurrent = () => true) {
+async function loadOverview(isCurrent = () => true, { transferBall = false } = {}) {
     if (!isCurrent()) return;
     const playEntrance = overviewOpeningEntrancePending;
     overviewOpeningEntrancePending = false;
     renderNavigation(document.querySelector("#nav-search")?.value ?? "");
-    renderOverview({ playEntrance });
+    renderOverview({ playEntrance, transferBall });
     void loadOverviewCounts();
 }
 
 /**
  * 渲染总览结构。
  */
-function renderOverview({ playEntrance = false } = {}) {
+function renderOverview({ playEntrance = false, transferBall = false } = {}) {
     const main = document.querySelector("#main-content");
     if (!main) {
         return;
@@ -3241,6 +3257,48 @@ function renderOverview({ playEntrance = false } = {}) {
             </div>
         `
         : "";
+    if (document.documentElement.dataset.theme === CHRONICLE_THEME) {
+        let workspace = main.querySelector(".chronicle-workspace");
+        if (!workspace) {
+            main.innerHTML = `
+                <section class="chronicle-workspace" data-motion-scope="overview" aria-labelledby="overview-title">
+                    <header class="chronicle-header">
+                        <span class="chronicle-wordmark">归序</span>
+                        <span>本地工作台</span>
+                    </header>
+                    <div class="chronicle-stage">
+                        <div class="chronicle-archive" aria-hidden="true">工作区索引</div>
+                        <div class="chronicle-dial">
+                            <div class="chronicle-dial__half chronicle-dial__half--upper" aria-hidden="true"></div>
+                            <div class="chronicle-dial__half chronicle-dial__half--lower" aria-hidden="true"></div>
+                            <div class="chronicle-dial__ring" aria-hidden="true"></div>
+                            <div class="chronicle-dial__scan" aria-hidden="true"></div>
+                            <h1 id="overview-title">从这里开始</h1>
+                        </div>
+                        <div class="chronicle-scale" aria-hidden="true">圣堂星盘</div>
+                    </div>
+                    <div class="chronicle-composer-slot"></div>
+                    <div class="chronicle-planning"></div>
+                </section>
+            `;
+            workspace = main.querySelector(".chronicle-workspace");
+            const dial = workspace.querySelector(".chronicle-dial");
+            dial.addEventListener("animationend", (event) => {
+                if (event.animationName === "living-chronicle-scan") dial.dataset.interacted = "true";
+            });
+            aiDialog?.setWorkspace({
+                stage: dial,
+                slot: workspace.querySelector(".chronicle-composer-slot")
+            }, { animate: transferBall, focus: true });
+        }
+        workspace.querySelector(".chronicle-planning").innerHTML = planningRegions;
+        hydrateIcons(workspace);
+        renderPlan();
+        renderTimeline();
+        renderRunSummary();
+        return;
+    }
+    aiDialog?.setWorkspace(null);
     main.innerHTML = `
         <div class="view-stack" data-motion-scope="overview" data-motion-state="${entranceState}" data-motion-phase="active">
             <section class="overview-intro" aria-labelledby="overview-title">
@@ -3359,6 +3417,7 @@ function renderModuleBuildOverview() {
 let overviewCountGeneration = 0;
 
 async function loadOverviewCounts() {
+    if (!document.querySelector("#module-card-grid")) return;
     const generation = ++overviewCountGeneration;
     await Promise.all(state.modules.filter(isModuleVisible).map(async (module) => {
         const id = module.moduleId;

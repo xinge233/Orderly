@@ -234,7 +234,7 @@ test("view navigation focuses bounded headings without framing the main canvas",
     assert.match(navigate, /const isCurrent = navigationSequencer\.begin\(\)/);
     assert.match(navigate, /await mountModule\(selectedModule, isCurrent\)/);
     assert.match(navigate, /if \(!isCurrent\(\)\) return;\s*main\.dataset\.motionState = "view-change";/);
-    assert.match(navigate, /if \(focusView\) \{\s*focusViewHeading\(\);/);
+    assert.match(navigate, /if \(focusView && \(!main\.querySelector\("\.chronicle-workspace"\)\s*\|\| window\.matchMedia\("\(max-width: 820px\)"\)\.matches\)\) \{\s*focusViewHeading\(\);/);
     assert.doesNotMatch(navigate, /main\.focus\(/);
     assert.match(focusHeading, /main\.querySelector\("h1, h2, \[role='heading'\]"\)/);
     assert.match(focusHeading, /heading\.setAttribute\("tabindex", "-1"\)/);

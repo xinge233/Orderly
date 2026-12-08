@@ -612,6 +612,12 @@ export function mountAiDialog({
     nodes.launcher.style.transitionProperty = "none";
     nodes.composer.style.transitionProperty = "none";
     const morphHit = dock.querySelector("#ai-morph-hit");
+    const workspaceResult = dock.querySelector("#ai-workspace-result");
+    const dockParent = dock.parentNode;
+    const dockNext = dock.nextSibling;
+    let workspace = null;
+    let workspaceFlight = null;
+    let workspaceAnchorChanged = false;
     const timers = new Set();
     const memoryCard = dock.querySelector("#ai-memory-confirmation");
     const memoryContexts = new Map();
@@ -847,6 +853,15 @@ export function mountAiDialog({
     function updateExpandedGeometry() {
         const rect = dock.getBoundingClientRect();
         if (!rect.width || !rect.height) {
+            return;
+        }
+        if (workspace) {
+            const availableWidth = rect.width;
+            const planWidth = Math.min(availableWidth, dialog.panelWidth);
+            nodes.plan.style.width = planWidth + "px";
+            dialog.panelEffectiveWidth = planWidth;
+            dialog.panelAvailableWidth = availableWidth;
+            syncPanelResizeControl({ horizontal: "right", availableWidth, planWidth });
             return;
         }
         const free = dock.dataset.anchor === "free";
@@ -1131,7 +1146,7 @@ export function mountAiDialog({
         nodes.launcher.inert = expanded;
         nodes.launcher.tabIndex = expanded ? -1 : 0;
         nodes.launcher.setAttribute("aria-expanded", String(expanded));
-        nodes.composerInput.disabled = busy || memoryPending || !configured;
+        nodes.composerInput.disabled = busy || memoryPending || (!configured && !workspace);
         nodes.inlineKey.disabled = busy || configured;
         nodes.composerSend.disabled = busy || memoryPending || attachments.pending();
         attachments.render();
@@ -1139,7 +1154,14 @@ export function mountAiDialog({
         nodes.inlineKey.setAttribute("aria-busy", String(busy));
         nodes.progress.setAttribute("aria-hidden", String(!dialog.popoverOpen));
         nodes.inlineKey.hidden = configured;
-        nodes.composerInput.hidden = !configured;
+        nodes.composerInput.hidden = !configured && !workspace;
+        if (workspaceResult) {
+            workspaceResult.hidden = !workspace || planOpen || !(
+                dialog.plan || dialog.question || dialog.query || dialog.execution || dialog.error
+                || dialog.chatTurns.length || running
+            );
+        }
+        markWorkspaceDraft();
         if (nodes.demoBadgeFull) {
             nodes.demoBadgeFull.textContent = configured
                 ? "API 已确认"
@@ -2128,8 +2150,7 @@ export function mountAiDialog({
         active.forEach((animation) => animation?.cancel());
     }
 
-    function animateDockTransition(expanded, before, interrupted) {
-        stopDockMorph();
+    function moveComposerIcon(expanded) {
         const iconInSendButton = nodes.sendIcon.contains(nodes.launcherIcon);
         if (expanded && !iconInSendButton) {
             nodes.sendIcon.append(nodes.launcherIcon);
@@ -2137,7 +2158,11 @@ export function mountAiDialog({
             nodes.launcher.append(nodes.launcherIcon);
         }
         renderAiIcon();
+    }
 
+    function animateDockTransition(expanded, before, interrupted) {
+        stopDockMorph();
+        moveComposerIcon(expanded);
         const style = getComputedStyle(dock);
         const themedDuration = parseCssDuration(style.getPropertyValue("--duration-normal"), 240);
         if (themedDuration <= 0
@@ -2222,7 +2247,8 @@ export function mountAiDialog({
         panelOpen = dialog.panelOpen,
         focus = null
     } = {}) {
-        const before = dialog.composerOpen !== composerOpen ? captureDockFrame() : null;
+        if (workspace && dialog.enabled) composerOpen = true;
+        const before = !workspace && dialog.composerOpen !== composerOpen ? captureDockFrame() : null;
         const interrupted = dialog.morphing;
         dialog.mode = mode;
         dialog.composerOpen = composerOpen;
@@ -2233,9 +2259,115 @@ export function mountAiDialog({
         if (focus) {
             window.requestAnimationFrame(() => {
                 if (dialog.composerOpen === composerOpen && !focus.closest("[inert]")) {
-                    focus.focus({ preventScroll: true });
+                    focus.focus({ preventScroll: !(workspace && nodes.plan.contains(focus)) });
                 }
             });
+        }
+    }
+
+    function markWorkspaceDraft() {
+        if (workspace && nodes.composerInput.value.length) {
+            workspace.stage.dataset.interacted = "true";
+        }
+    }
+
+    function cancelWorkspaceFlight() {
+        if (!workspaceFlight) return;
+        const flight = workspaceFlight;
+        workspaceFlight = null;
+        flight.animation.cancel();
+        flight.element.remove();
+        delete dock.dataset.workspaceFlight;
+    }
+
+    function flyWorkspaceBall(from, to, arriving) {
+        const style = getComputedStyle(dock);
+        const duration = parseCssDuration(style.getPropertyValue("--duration-slow"), 0);
+        if (!duration || !from.width || !to.width) return;
+        const ball = document.createElement("span");
+        if (typeof ball.animate !== "function") return;
+        ball.className = "ai-launcher chronicle-flight";
+        ball.setAttribute("aria-hidden", "true");
+        ball.inert = true;
+        const decoration = nodes.launcherIcon.cloneNode(true);
+        decoration.removeAttribute("id");
+        decoration.style.setProperty("--ai-icon-size", "26px");
+        ball.append(decoration);
+        ball.style.left = from.left + from.width / 2 + "px";
+        ball.style.top = from.top + from.height / 2 + "px";
+        document.body.append(ball);
+        const dx = to.left + to.width / 2 - (from.left + from.width / 2);
+        const dy = to.top + to.height / 2 - (from.top + from.height / 2);
+        const animation = ball.animate([
+            { transform: "translate(-50%, -50%) scale(" + (arriving ? 1 : 0.42) + ")", opacity: arriving ? 1 : 0.2 },
+            { transform: "translate(calc(-50% + " + dx + "px), calc(-50% + " + dy
+                + "px)) scale(" + (arriving ? 0.42 : 1) + ")", opacity: arriving ? 0 : 1 }
+        ], { duration, easing: style.getPropertyValue("--ease-out").trim() || "ease-out", fill: "both" });
+        workspaceFlight = { animation, element: ball };
+        if (!arriving) dock.dataset.workspaceFlight = "true";
+        const finish = () => {
+            if (workspaceFlight?.animation === animation) cancelWorkspaceFlight();
+        };
+        void animation.finished.then(finish, finish);
+    }
+
+    function setWorkspace(next, { animate = false, focus = false } = {}) {
+        if (workspace?.slot === next?.slot) return;
+        const movingBall = workspaceFlight?.element.getBoundingClientRect();
+        const from = animate && (movingBall || (workspace
+            ? workspace.stage.getBoundingClientRect()
+            : dock.getBoundingClientRect()));
+        cancelWorkspaceFlight();
+        stopDockMorph();
+        dialog.snapAnimation?.cancel();
+        dialog.snapAnimation = null;
+        dialog.snapAnimating = false;
+        dialog.drag = null;
+        dialog.dragging = false;
+        setSnapTargetState(false, false);
+        workspace = next;
+        if (workspace) {
+            dock.dataset.workspace = "true";
+            workspace.slot.append(dock);
+            for (const surface of [nodes.composer, nodes.plan, nodes.progress]) {
+                for (const property of ["left", "right", "top", "bottom"]) {
+                    surface.style.removeProperty(property);
+                }
+            }
+            dock.dataset.composerAction = "full";
+            delete dock.dataset.composerRow;
+            nodes.plan.style.removeProperty("max-height");
+        } else {
+            delete dock.dataset.workspace;
+            dockParent.insertBefore(dock, dockNext);
+            if (animate && dialog.position) {
+                // 仅把本次离场落点放到右下角，保留其他主题使用的已保存位置。
+                workspaceAnchorChanged = true;
+                dialog.position = null;
+                dock.dataset.anchor = "default";
+            }
+        }
+        const composerOpen = Boolean(workspace) && dialog.enabled;
+        dialog.composerOpen = composerOpen;
+        if (!workspace) dialog.panelOpen = false;
+        dialog.popoverOpen = false;
+        moveComposerIcon(composerOpen);
+        renderAll();
+        if (from) {
+            const to = workspace ? workspace.stage.getBoundingClientRect() : dock.getBoundingClientRect();
+            flyWorkspaceBall(from, to, Boolean(workspace));
+        }
+        if (focus && composerOpen && !window.matchMedia("(max-width: 820px)").matches
+            && !document.querySelector("dialog[open]") && !dialog.panelOpen) {
+            nodes.composerInput.focus({ preventScroll: true });
+        }
+    }
+
+    function leaveWorkspaceTheme() {
+        cancelWorkspaceFlight();
+        if (workspaceAnchorChanged) {
+            workspaceAnchorChanged = false;
+            restoreStoredPosition();
         }
     }
 
@@ -2284,7 +2416,8 @@ export function mountAiDialog({
             panelOpen: false
         });
         if (focusLauncher) {
-            window.requestAnimationFrame(() => nodes.launcher.focus({ preventScroll: true }));
+            window.requestAnimationFrame(() => (workspace ? nodes.composerInput : nodes.launcher)
+                .focus({ preventScroll: true }));
         }
     }
 
@@ -2652,6 +2785,7 @@ export function mountAiDialog({
     }
 
     function scheduleRunningCollapse() {
+        if (workspace) return;
         clearLater(dialog.collapseTimer);
         dialog.collapseTimer = later(() => {
             dialog.collapseTimer = null;
@@ -3228,7 +3362,8 @@ export function mountAiDialog({
     function onComposerKeyDown(event) {
         if (event.key === "Escape") {
             event.preventDefault();
-            collapseAndReset();
+            if (workspace) collapsePlanOnly();
+            else collapseAndReset();
             return;
         }
         if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
@@ -3247,6 +3382,13 @@ export function mountAiDialog({
 
     function onDockKeyDown(event) {
         if (event.key !== "Escape") return;
+        if (workspace) {
+            if (dialog.panelOpen && !event.defaultPrevented) {
+                event.preventDefault();
+                collapsePlanOnly({ focusLauncher: true });
+            }
+            return;
+        }
         if (dialog.mode === "collapsed") return;
         event.preventDefault();
         collapseAndReset();
@@ -3480,6 +3622,7 @@ export function mountAiDialog({
         if (event.button !== 0 || dock.contains(event.target)) {
             return;
         }
+        if (workspace) return;
         if (dialog.composerOpen) {
             dialog.popoverOpen = false;
             setState({ composerOpen: false, panelOpen: false });
@@ -3491,6 +3634,11 @@ export function mountAiDialog({
     // 自由位置在视口变化后重新夹紧并持久化；默认锚点由 CSS 和布局函数重算。
     // 吸附动画期间暂停 resize 写入，避免两个几何源同时修改 CSS 变量。
     function onWindowResize() {
+        cancelWorkspaceFlight();
+        if (workspace) {
+            updateExpandedGeometry();
+            return;
+        }
         if (dialog.snapAnimating) {
             return;
         }
@@ -3547,6 +3695,10 @@ export function mountAiDialog({
     nodes.progress.addEventListener("focusout", hideProgressPopover);
     nodes.composerForm.addEventListener("submit", onComposerSubmit);
     nodes.composerInput.addEventListener("keydown", onComposerKeyDown);
+    nodes.composerInput.addEventListener("input", markWorkspaceDraft);
+    workspaceResult?.addEventListener("click", () => {
+        setState({ panelOpen: true, focus: nodes.planClose });
+    });
     nodes.planClose.addEventListener("click", onPlanCloseClick);
     nodes.plan.addEventListener("pointerenter", () => {
         clearLater(dialog.collapseTimer);
@@ -3587,6 +3739,7 @@ export function mountAiDialog({
     // 页面隐藏时先取消动画并清空可取消任务，再移除调用轨迹高亮。状态与代次无需修改：
     // pagehide 后不会再有当前文档可见更新，destroy 会额外递增运行代次。
     const stop = () => {
+        cancelWorkspaceFlight();
         attachments.clear();
         dialog.morphAnimation?.cancel();
         dialog.iconAnimation?.cancel();
@@ -3613,6 +3766,9 @@ export function mountAiDialog({
     void showMemoryGreeting({ startup: true });
 
     return {
+        setWorkspace,
+        leaveWorkspaceTheme,
+        cancelWorkspaceFlight,
         setEnabled,
         reset,
         handleInvocationEvent,
@@ -3685,6 +3841,7 @@ export function mountAiDialog({
             dialog.chatTaskAwaitingReply = false;
             openComposer();
             nodes.composerInput.value = String(text ?? "");
+            markWorkspaceDraft();
             nodes.composerInput.setSelectionRange(
                 nodes.composerInput.value.length,
                 nodes.composerInput.value.length

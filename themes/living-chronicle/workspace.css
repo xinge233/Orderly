@@ -1,0 +1,244 @@
+@layer orderly.theme {
+    html[data-theme="living-chronicle"] .main-content:has(> .chronicle-workspace) {
+        padding: var(--space-4);
+        background: #eff1ef;
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-workspace {
+        --color-canvas: #eff1ef;
+        --color-surface: #f7f8f6;
+        --color-surface-raised: #f7f8f6;
+        --color-surface-muted: #e6eae8;
+        --color-text: #22282b;
+        --color-text-soft: #4e5a60;
+        --color-text-faint: #526168;
+        --color-line: #c9d0d0;
+        --color-line-strong: #748289;
+        --color-accent: #3a5bc2;
+        --color-accent-strong: #2e4ba8;
+        --color-accent-soft: #e1e7f8;
+        --color-focus: #3a5bc2;
+        --chronicle-dial-size: min(68vw, 64svh, 720px);
+        display: grid;
+        align-content: start;
+        min-height: calc(100svh - 2 * var(--space-4));
+        padding: 0 clamp(var(--space-4), 2.5vw, var(--space-8)) var(--space-8);
+        background:
+            radial-gradient(circle, color-mix(in srgb, var(--color-accent) 14%, transparent) 0.65px, transparent 1px)
+                0 0 / 20px 20px,
+            var(--color-canvas);
+        color: var(--color-text);
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        min-height: 58px;
+        gap: var(--space-4);
+        padding: var(--space-2) 0;
+        border-bottom: 1px solid var(--color-line);
+        color: var(--color-text-soft);
+        font-size: var(--font-size-caption);
+        letter-spacing: 0.12em;
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-wordmark {
+        color: var(--color-text);
+        font: 700 1.375rem/1.25 "Songti SC", SimSun, serif;
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-stage {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) var(--chronicle-dial-size) minmax(0, 1fr);
+        align-items: center;
+        position: relative;
+        min-width: 0;
+        margin-top: var(--space-3);
+    }
+
+    html[data-theme="living-chronicle"] :is(.chronicle-archive, .chronicle-scale) {
+        pointer-events: none;
+        min-width: 0;
+        align-self: stretch;
+        display: grid;
+        align-items: center;
+        color: var(--color-accent-strong);
+        font: 700 clamp(0.7rem, 1vw, 0.9rem)/1.5 "Songti SC", SimSun, serif;
+        letter-spacing: 0.15em;
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-archive {
+        background: url("assets/chronicle/archive-edge.webp") left center / auto 90% no-repeat;
+        padding-left: clamp(12px, 2.5vw, 48px);
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-scale {
+        background: url("assets/chronicle/scale-edge.webp") right center / auto 90% no-repeat;
+        padding-left: clamp(12px, 2vw, 32px);
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-dial {
+        grid-column: 2;
+        position: relative;
+        display: grid;
+        place-items: center;
+        isolation: isolate;
+        aspect-ratio: 1;
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-dial h1 {
+        z-index: 1;
+        margin: 0;
+        color: var(--color-text);
+        font: 700 clamp(1.15rem, 3vw, 2.25rem)/1.25 "Songti SC", SimSun, serif;
+        letter-spacing: 0.14em;
+        text-shadow: 0 1px var(--color-surface-raised);
+    }
+
+    html[data-theme="living-chronicle"] :is(.chronicle-dial__half, .chronicle-dial__ring, .chronicle-dial__scan) {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-dial__half {
+        background: url("assets/chronicle/dial.webp") center / contain no-repeat;
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-dial__half--upper {
+        clip-path: inset(0 0 50% 0);
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-dial__half--lower {
+        clip-path: inset(50% 0 0 0);
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-dial__ring {
+        background: url("assets/chronicle/dial-ring.webp") center / contain no-repeat;
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-dial__scan {
+        inset: 50% 8% auto;
+        height: 2px;
+        opacity: 0;
+        background: linear-gradient(90deg, transparent, var(--color-accent), transparent);
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-composer-slot {
+        position: relative;
+        width: min(100%, 640px);
+        min-height: 72px;
+        margin: -12px auto 0;
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-planning:not(:empty) {
+        margin-top: var(--space-6);
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-planning .workflow-grid + .workflow-grid {
+        margin-top: var(--space-5);
+    }
+
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] {
+        position: relative;
+        inset: auto;
+        width: 100%;
+        height: auto;
+    }
+
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] :is(.ai-launcher, #ai-morph-hit) {
+        display: none;
+    }
+
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-composer {
+        position: relative;
+        width: 100%;
+        border: 1px solid var(--color-line-strong);
+        border-radius: 2px;
+        background: var(--color-surface-raised);
+        box-shadow: 0 12px 32px color-mix(in srgb, var(--color-text) 12%, transparent);
+    }
+
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-composer:focus-within {
+        border-color: var(--color-focus);
+        outline: 2px solid color-mix(in srgb, var(--color-focus) 45%, transparent);
+        outline-offset: 2px;
+    }
+
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-composer__form {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas: "input send";
+        padding: var(--space-2) var(--space-3);
+    }
+
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace][data-ai-configured="false"] .ai-composer__form {
+        grid-template-areas: "input input" "key send";
+    }
+
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-inline-api-key {
+        grid-area: key;
+        border: 1px solid var(--color-line);
+        padding-inline: var(--space-2);
+    }
+
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-send-button {
+        border-radius: 2px;
+    }
+
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] .chronicle-result:not([hidden]) {
+        align-self: start;
+        margin: 0 var(--space-3) var(--space-2);
+        padding: var(--space-1) var(--space-2);
+        border: 1px solid var(--color-line);
+        background: var(--color-surface);
+        color: var(--color-accent-strong);
+    }
+
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] :is(.ai-plan-panel, .ai-progress-popover) {
+        position: relative;
+        max-width: 100%;
+        margin: var(--space-3) auto 0;
+    }
+
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] :is(.ai-plan-panel, .ai-progress-popover)[aria-hidden="true"] {
+        display: none;
+    }
+
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace-flight] .ai-launcher {
+        visibility: hidden;
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-flight {
+        position: fixed;
+        z-index: 36;
+        right: auto;
+        bottom: auto;
+        pointer-events: none;
+    }
+
+    @media (max-width: 820px) {
+        html[data-theme="living-chronicle"] .chronicle-workspace {
+            --chronicle-dial-size: min(100%, 57svh, 520px);
+            min-height: calc(100svh - var(--mobile-toolbar-height) - 2 * var(--space-4));
+            padding-inline: var(--space-3);
+        }
+
+        html[data-theme="living-chronicle"] .chronicle-stage {
+            grid-template-columns: minmax(0, var(--chronicle-dial-size));
+            justify-content: center;
+        }
+
+        html[data-theme="living-chronicle"] .chronicle-dial {
+            grid-column: 1;
+        }
+
+        html[data-theme="living-chronicle"] :is(.chronicle-archive, .chronicle-scale) {
+            display: none;
+        }
+
+        html[data-theme="living-chronicle"] .chronicle-composer-slot {
+            margin-top: 0;
+        }
+    }
+}
