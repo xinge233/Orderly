@@ -52,6 +52,66 @@ test("annotation request names the iframe coordinate space and keeps fractional 
     assert.match(codegenModule.mergePreviewAnnotationDraft("", [note]).draft, /仅表示大致区域/);
 });
 
+test("build click chains a validated plan once but never starts a build on a question or failure", async () => {
+    const code = await readFile(moduleUrl, "utf8");
+    assert.match(code, /generate\("module", \{ buildAfterPlan: building \}\)/);
+    assert.match(code, /buildAfterPlan: parent\.buildAfterPlan === true/);
+    const pollCode = code.slice(code.indexOf("function pollGeneration"), code.indexOf("async function startGeneration"));
+    const plan = [{ title: "增加搜索", detail: "只搜索当前列表" }];
+    for (const scenario of [
+        { status: "PLANNED", expected: 1 },
+        { status: "PLANNED", automatic: false, expected: 0 },
+        { status: "PLANNED", stopping: true, expected: 0 },
+        { status: "PLANNED", activeId: "different", expected: 0 },
+        { status: "PLANNED", target: "module_changed", expected: 0 },
+        { status: "PLANNED", draft: "另一项需求", expected: 0 },
+        { status: "NEEDS_CLARIFICATION", expected: 0 },
+        { status: "FAILED", expected: 0 },
+        { status: "CANCELLED", expected: 0 }
+    ]) {
+        const task = {
+            taskId: "plan-1", mode: "module", planning: true, moduleTarget: "module_demo",
+            sourceSessionId: "candidate-1", buildAfterPlan: scenario.automatic ?? true, stopping: scenario.stopping,
+            submittedDraft: "增加搜索", prompt: "增加搜索"
+        };
+        const state = {
+            mode: "module", generation: task, busy: true, moduleTarget: scenario.target ?? task.moduleTarget,
+            sourceSessionId: task.sourceSessionId, modulePrompt: scenario.draft ?? task.prompt
+        };
+        const timers = [], builds = [];
+        let reads = 0;
+        const finishGeneration = (t) => { t.finishedAt = 1; state.busy = false; };
+        const poll = runInNewContext("(" + pollCode + ")", {
+            root: { isConnected: true, querySelector: () => null }, state,
+            setTimeout: (fn) => timers.push(fn), AbortSignal, render: () => {}, acceptModulePreviewFrames: () => {},
+            listOf: (value) => value ?? [], finishGeneration, refreshPlanBook: async () => true,
+            markGenerationCancelled: (t) => { t.cancelled = true; finishGeneration(t); },
+            shouldAutoBuildModulePlan: codegenModule.shouldAutoBuildModulePlan,
+            activePlanVersion: () => ({ id: scenario.activeId ?? task.taskId, plan }), retryableGenerationError: (error) => { throw error; },
+            request: async () => {
+                reads++;
+                return { status: scenario.status, startedAt: "2026-12-08T00:00:00Z", plan,
+                    message: "搜索哪个列表？" };
+            },
+            startPlanBuild: async (t) => {
+                assert.equal(state.busy, false);
+                builds.push(t.planTaskId);
+                state.generation = { taskId: "build-1" };
+            }
+        });
+        poll(task);
+        const callback = timers.shift();
+        await callback();
+        await callback();
+        assert.equal(builds.length, scenario.expected, JSON.stringify(scenario));
+        assert.equal(reads, 1);
+        if (scenario.status === "NEEDS_CLARIFICATION") {
+            assert.equal(task.question, "搜索哪个列表？");
+            assert.equal(task.buildAfterPlan, true);
+        }
+    }
+});
+
 test("module apply is offered only for the matching ready candidate mirror", () => {
     const { canApplyModulePreview, codegenVisibleModes } = codegenModule;
     const session = { mode: "module", status: "GENERATED", buildStatus: "READY",
@@ -378,7 +438,7 @@ test("system service delegates generation to the protected host API", async () =
     assert.match(source, /else if \(isStartBuildCommand\(state\.modulePrompt\)\) \{[\s\S]*?!canBuild[\s\S]*?return;[\s\S]*?void startPlanBuild\(task\);/);
     assert.match(source, /else if \(building && canBuild\) \{[\s\S]*?void startPlanBuild\(task\);/);
     assert.match(source, /else if \(version && !building\) \{\s*void reviseModulePlan\(version\);/);
-    assert.match(source, /else if \(!version\) \{\s*void generate\("module", !building\);/);
+    assert.match(source, /else if \(!version\) \{\s*void generate\("module", \{ buildAfterPlan: building \}\);/);
     assert.match(source, /action: "review-codegen-plan"/);
     assert.match(source, /action: "clear-codegen-plan"/);
     assert.doesNotMatch(source, /autoBuild|自动进入构建/);

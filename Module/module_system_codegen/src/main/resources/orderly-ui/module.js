@@ -87,6 +87,18 @@ export function canStartPlannedBuild(task) {
         && (task.planning || task.error || task.noCandidate || task.cancelled || task.session?.buildStatus === "FAILED"));
 }
 
+export function shouldAutoBuildModulePlan(task, version, state) {
+    return Boolean(task?.buildAfterPlan === true && task.planning && task.mode === "module"
+        && state?.mode === "module" && state.generation === task && !state.planOperation
+        && !task.stopping && !task.cancelled && !task.error && !task.noCandidate && !task.question
+        && task.planTaskId && version?.id === task.planTaskId
+        && task.moduleTarget === state.moduleTarget
+        && (task.sourceSessionId ?? "") === state.sourceSessionId
+        && listOf(version.plan).length && !listOf(version.reviews).some((review) => review.rejected)
+        && (state.modulePrompt === "" || state.modulePrompt === task.submittedDraft
+            || (task.submittedDraft == null && state.modulePrompt === task.prompt)));
+}
+
 export function moduleStageCards(events, planning) {
     const labels = {
         PREPARING: "准备生成上下文",
@@ -175,6 +187,7 @@ function saveGenerationResume(task) {
             const { taskId, mode, startedAt, moduleTarget, sourceSessionId, motionTarget, themeId, planTaskId, planning } = task;
             globalThis.sessionStorage.setItem(GENERATION_RESUME_KEY, JSON.stringify({
                 taskId, mode, startedAt, moduleTarget, sourceSessionId, motionTarget, themeId, planTaskId, planning,
+                ...(task.buildAfterPlan === true ? { buildAfterPlan: true } : {}),
                 sessionId: task.sessionId
             }));
         }
@@ -1332,6 +1345,10 @@ export default async function mount(root, context) {
     async function stopGeneration(task) {
         if (task.finishedAt || task.submitting || task.stopping) return;
         task.stopping = true;
+        if (task.buildAfterPlan) {
+            task.buildAfterPlan = false;
+            saveGenerationResume(task);
+        }
         render();
         try {
             if (task.sessionId) {
@@ -1404,8 +1421,14 @@ export default async function mount(root, context) {
                             return;
                         }
                         task.planTaskId = task.taskId;
+                        const version = activePlanVersion();
+                        const continueToBuild = shouldAutoBuildModulePlan(task, version, state);
                         if (state.modulePrompt === task.submittedDraft) state.modulePrompt = "";
                         finishGeneration(task);
+                        if (continueToBuild) {
+                            await startPlanBuild(task);
+                            return;
+                        }
                     } else if (current.status === "NEEDS_CLARIFICATION") {
                         task.question = current.message;
                         task.answer = "";
@@ -1482,7 +1505,7 @@ export default async function mount(root, context) {
         }, task.reconnecting ? 2000 : 900);
     }
 
-    async function startGeneration(kind, planning) {
+    async function startGeneration(kind, planning, buildAfterPlan = false) {
         const prompt = text(kind === "module" ? state.modulePrompt : state.motionPrompt);
         if (!prompt || state.busy || (kind === "module" && state.readingAttachments)) return;
         if (kind === "module" && !isConcreteModuleRequest(prompt)) {
@@ -1524,6 +1547,7 @@ export default async function mount(root, context) {
             taskId: globalThis.crypto.randomUUID(),
             mode: kind,
             planning: kind === "module" && planning,
+            buildAfterPlan: kind === "module" && planning && buildAfterPlan,
             prompt,
             submittedDraft: kind === "module" ? state.modulePrompt : null,
             originalAttachments: attachments,
@@ -1617,7 +1641,7 @@ export default async function mount(root, context) {
         const task = {
             taskId: globalThis.crypto.randomUUID(),
             mode: "module",
-            prompt: planTask.prompt,
+            prompt: planTask.prompt ?? active.prompt,
             moduleTarget: planTask.moduleTarget,
             sourceSessionId: planTask.sourceSessionId,
             planTaskId: planTask.planTaskId,
@@ -1658,7 +1682,7 @@ export default async function mount(root, context) {
         }
     }
 
-    async function generate(kind, planning = kind === "module") {
+    async function generate(kind, { buildAfterPlan = false } = {}) {
         if (state.busy || (kind === "module" && (!state.planBook || state.planOperation))) return;
 
         const prompt = text(kind === "module" ? state.modulePrompt : state.motionPrompt);
@@ -1666,6 +1690,8 @@ export default async function mount(root, context) {
             setStatus("请先输入生成需求。");
             return;
         }
+        const moduleTarget = state.moduleTarget;
+        const sourceSessionId = state.sourceSessionId;
         if (kind === "module") state.moduleSideView = "progress";
         state.status = "正在检查模型配置…";
         render();
@@ -1679,7 +1705,12 @@ export default async function mount(root, context) {
                 return;
             }
             state.status = "";
-            await startGeneration(kind, planning);
+            if (kind === "module" && (state.moduleTarget !== moduleTarget
+                    || state.sourceSessionId !== sourceSessionId)) {
+                render();
+                return;
+            }
+            await startGeneration(kind, kind === "module", buildAfterPlan);
         } catch (error) {
             notify(error.message, { error: true });
             render();
@@ -3360,6 +3391,7 @@ export default async function mount(root, context) {
         if (!answer || state.busy || state.generation !== parent || !parent.question) return;
         const task = {
             taskId: globalThis.crypto.randomUUID(), mode: "module", planning: parent.planning,
+            buildAfterPlan: parent.buildAfterPlan === true,
             moduleTarget: parent.moduleTarget, sourceSessionId: parent.sourceSessionId, prompt: parent.prompt,
             submittedDraft: parent.submittedDraft, originalAttachments: parent.originalAttachments,
             stage: "PREPARING", startedAt: Date.now(), submitting: true
@@ -3682,7 +3714,7 @@ export default async function mount(root, context) {
         });
         const workflowGroup = make("div", "module-codegen-ui-module-workflow-group");
         if (configured && building && !version && !state.busy) {
-            const advice = make("span", "module-codegen-ui-module-workflow-advice", "建议先计划再构建");
+            const advice = make("span", "module-codegen-ui-module-workflow-advice", "将先生成计划，再自动构建");
             advice.id = "module-codegen-workflow-advice";
             workflowGroup.append(advice);
         }
@@ -3794,7 +3826,7 @@ export default async function mount(root, context) {
             } else if (version && !building) {
                 void reviseModulePlan(version);
             } else if (!version) {
-                void generate("module", !building);
+                void generate("module", { buildAfterPlan: building });
             }
         });
         composer.append(attachment, picker, prompt, generateButton);
