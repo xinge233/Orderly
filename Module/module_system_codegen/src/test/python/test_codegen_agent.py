@@ -490,6 +490,30 @@ def test_plan_revision_and_clarification_templates_compose_in_order(monkeypatch)
     assert json.loads(captured[1]["user_content"])["clarifications"] == clarifications
 
 
+def test_preview_annotation_basis_reaches_both_plan_and_build(monkeypatch):
+    agent = load_agent()
+    captured = []
+    annotation = (
+        "界面批注：\n坐标基准：当前候选版本的模块预览 iframe 可视区。\n"
+        "1. [33%, 40% 至 67%, 68%] 加红色长方形"
+    )
+    proposal = {"kind": "NO_CANDIDATE", "reason": "TARGET_UNCLEAR"}
+
+    def complete(**request):
+        captured.append(request)
+        return json.dumps({"plan": [{"title": "定位", "detail": "按可视区定位"}]} if len(captured) == 1 else proposal)
+
+    monkeypatch.setattr(agent, "_complete", complete)
+    common = {"mode": "module", "prompt": annotation}
+    assert agent.build_proposal({**common, "planSchema": {"type": "array"}})["plan"][0]["title"] == "定位"
+    assert agent.build_proposal(common) == proposal
+    for request in captured:
+        assert json.loads(request["user_content"])["request"]["prompt"] == annotation
+        assert "模块预览 iframe 可视区" in request["system_prompt"]
+    assert "右下减左上" in captured[1]["system_prompt"]
+    assert "getBoundingClientRect()" in captured[1]["system_prompt"]
+
+
 def test_build_fragments_keep_confirmed_plan_and_repair_target(monkeypatch):
     agent = load_agent()
     captured = []

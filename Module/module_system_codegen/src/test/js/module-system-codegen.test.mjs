@@ -35,6 +35,23 @@ test("preview annotations support click, reverse drag, and clamped edge releases
     ]), "1. [25%, 25% 至 75%, 75%] move title");
 });
 
+test("annotation request names the iframe coordinate space and keeps fractional precision", () => {
+    const frame = { left: 285, top: 140, width: 600, height: 400 };
+    const rect = codegenModule.previewAnnotationRegion(frame, { x: 484, y: 300 }, { x: 688, y: 412 });
+    const note = { region: rect, comment: "加红色长方形" };
+    const request = codegenModule.mergePreviewAnnotationDraft("保留现有布局", [note], {
+        kind: "candidate", viewport: { width: 1200, height: 800 }
+    }).draft;
+    assert.match(request, /^保留现有布局\n\n界面批注/);
+    assert.match(request, /当前候选版本的模块预览 iframe 可视区/);
+    assert.match(request, /1200 × 800 CSS px/);
+    assert.match(request, /不可原样套到这些容器/);
+    assert.match(request, /33\.17%, 40% 至 67\.17%, 68%/);
+    assert.match(codegenModule.previewAnnotationBasis("installed", { width: 0, height: 800 }), /当前运行版本/);
+    assert.doesNotMatch(codegenModule.previewAnnotationBasis("installed", { width: 0, height: 800 }), /CSS px/);
+    assert.match(codegenModule.mergePreviewAnnotationDraft("", [note]).draft, /仅表示大致区域/);
+});
+
 test("module apply is offered only for the matching ready candidate mirror", () => {
     const { canApplyModulePreview, codegenVisibleModes } = codegenModule;
     const session = { mode: "module", status: "GENERATED", buildStatus: "READY",

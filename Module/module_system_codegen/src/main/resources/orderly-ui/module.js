@@ -231,9 +231,23 @@ export function isModuleSubmitKey(event) {
         && !event.isComposing && event.keyCode !== 229;
 }
 
-export function mergePreviewAnnotationDraft(draft, notes) {
+export function previewAnnotationBasis(kind, viewport) {
+    if (kind !== "installed" && kind !== "candidate") {
+        return "坐标基准：当前示意预览画布，仅表示大致区域，不是模块页面或元素的可执行坐标。";
+    }
+    const size = Number.isInteger(viewport?.width) && viewport.width > 0
+        && Number.isInteger(viewport?.height) && viewport.height > 0
+        ? "，提交时可视区为 " + viewport.width + " × " + viewport.height + " CSS px" : "";
+    return "坐标基准：" + (kind === "installed" ? "当前运行版本" : "当前候选版本")
+        + "的模块预览 iframe 可视区（" + "左上角为原点，x 向右、y 向下"
+        + size + "）。x 按可视区宽度计，y 按可视区高度计；矩形给出左上和右下两点。"
+        + "百分比不是内部卡片、面板或滚动文档的百分比，不可原样套到这些容器。";
+}
+
+export function mergePreviewAnnotationDraft(draft, notes, basis = {}) {
     const original = draft.trimEnd();
-    const content = "界面批注（坐标从预览左上角起算）：\n" + previewAnnotationText(notes);
+    const content = "界面批注：\n" + previewAnnotationBasis(basis.kind, basis.viewport)
+        + "\n" + previewAnnotationText(notes);
     const next = original ? original + "\n\n" + content : content;
     const excess = Math.max(0, next.length - MODULE_PROMPT_LIMIT);
     return { draft: excess ? draft : next, excess };
@@ -750,7 +764,7 @@ export function previewAnnotationRegion(bounds, from, to = from) {
 }
 
 export function previewAnnotationText(notes) {
-    const percentage = (value) => Math.round(value * 100) + "%";
+    const percentage = (value) => Number((value * 100).toFixed(2)) + "%";
     return notes.map(({ region, comment }, index) => {
         const start = percentage(region.x) + ", " + percentage(region.y);
         const area = region.width && region.height
@@ -2554,7 +2568,13 @@ export default async function mount(root, context) {
         });
         append.addEventListener("click", () => {
             if (!previewNotes.length || state.busy || previewAnnotationSource() !== previewNoteSource) return;
-            const merged = mergePreviewAnnotationDraft(state.modulePrompt, previewNotes);
+            const entry = modulePreviewDraft() ? null : mirror.current;
+            const frame = entry?.frame;
+            const merged = mergePreviewAnnotationDraft(state.modulePrompt, previewNotes, {
+                kind: entry?.kind,
+                // clientWidth/clientHeight are unscaled CSS pixels, unlike the visible mirror rect.
+                viewport: frame ? { width: frame.clientWidth, height: frame.clientHeight } : null
+            });
             if (merged.excess) {
                 lengthWarning.textContent = "加入后超过 8,000 字符，请缩短需求或批注至少 " + merged.excess + " 字符。";
                 lengthWarning.hidden = false;
