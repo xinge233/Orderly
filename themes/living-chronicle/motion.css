@@ -1,0 +1,257 @@
+@layer orderly.theme {
+    html[data-theme="living-chronicle"] {
+        scroll-behavior: smooth;
+    }
+
+    html[data-theme="living-chronicle"] [data-motion-scope="history-view"]::before {
+        transition: transform var(--duration-normal) var(--ease-out);
+    }
+
+    html[data-theme="living-chronicle"] [data-motion-scope="history-view"] button {
+        transition: color var(--duration-fast) var(--ease-out);
+    }
+
+    html[data-theme="living-chronicle"] [data-motion-scope="module-card"][data-motion-state="entering"] {
+        animation: living-chronicle-view-enter var(--duration-normal) var(--ease-out) both;
+    }
+
+    html[data-theme="living-chronicle"] [data-motion-scope="overview-title"][data-motion-state="opening"] {
+        animation: living-chronicle-overview-title-enter var(--duration-overview-title) var(--ease-out) both;
+    }
+
+    html[data-theme="living-chronicle"] [data-motion-scope="overview-support"][data-motion-state="opening"] {
+        animation: living-chronicle-overview-support-enter var(--duration-normal) var(--ease-out) var(--delay-overview-support) both;
+    }
+
+    html[data-theme="living-chronicle"] [data-motion-scope="module-card"][data-motion-state="opening"] {
+        animation: living-chronicle-overview-card-enter var(--duration-overview-card) var(--ease-out) both;
+        animation-delay: calc(
+            var(--duration-overview-title)
+            + var(--delay-overview-pause)
+            + min(
+                var(--module-card-opening-index, 0) * var(--delay-overview-stagger),
+                var(--delay-overview-stagger-cap)
+            )
+        );
+    }
+
+    html[data-theme="living-chronicle"] [data-motion-scope="main"][data-motion-state="loading"] .loading-orbit {
+        animation: living-chronicle-spin var(--duration-slow) linear infinite;
+    }
+
+    html[data-theme="living-chronicle"] [data-motion-scope="main"][data-motion-state="view-change"] {
+        animation: living-chronicle-main-view-fade var(--duration-normal) var(--ease-out) both;
+    }
+
+    html[data-theme="living-chronicle"] [data-motion-scope="settings-dialog"][data-motion-state="open"] {
+        animation: living-chronicle-dialog-enter var(--duration-normal) var(--ease-out) both;
+    }
+
+    html[data-theme="living-chronicle"] [data-motion-scope="feedback"][data-motion-state="running"] {
+        animation: living-chronicle-target-pulse var(--duration-slow) var(--ease-spring) infinite;
+    }
+
+    html[data-theme="living-chronicle"] [data-motion-scope="module-sidebar-notice"] {
+        transition:
+            opacity var(--duration-normal) var(--ease-out),
+            transform var(--duration-normal) var(--ease-out);
+    }
+
+    html[data-theme="living-chronicle"] [data-motion-scope="sidebar"] {
+        transition: clip-path var(--duration-sidebar) var(--ease-out);
+    }
+
+    @media (max-width: 820px) {
+        html[data-theme="living-chronicle"] [data-motion-scope="sidebar"] {
+            transition: transform var(--duration-normal) var(--ease-out);
+        }
+    }
+
+    html[data-theme="living-chronicle"] .nav-ai-progress,
+    html[data-theme="living-chronicle"] .nav-ai-result {
+        transition:
+            right var(--duration-sidebar) var(--ease-out),
+            left var(--duration-sidebar) var(--ease-out),
+            opacity var(--duration-fast) var(--ease-out);
+    }
+
+    html[data-theme="living-chronicle"] .nav-ai-progress::after {
+        animation: living-chronicle-nav-ai-progress var(--duration-ai-activity) linear infinite;
+    }
+
+    html[data-theme="living-chronicle"] .nav-ai-result[data-phase]:not(.is-leaving) {
+        animation: living-chronicle-nav-ai-result-in var(--duration-slow) var(--ease-spring) backwards;
+    }
+
+    html[data-theme="living-chronicle"] .nav-ai-result[data-phase="success"]:not(.is-leaving) {
+        animation:
+            living-chronicle-nav-ai-result-in var(--duration-slow) var(--ease-spring) backwards,
+            living-chronicle-nav-ai-result-sway var(--duration-ai-activity) var(--ease-out) infinite;
+    }
+
+    html[data-theme="living-chronicle"] [data-motion-scope="module-card"] {
+        transition:
+            transform var(--duration-fast) var(--ease-out),
+            border-color var(--duration-fast) var(--ease-out),
+            box-shadow var(--duration-fast) var(--ease-out),
+            opacity var(--duration-fast) var(--ease-out);
+    }
+
+    html[data-theme="living-chronicle"] [data-motion-scope="ai-dialog"] .ai-launcher,
+    html[data-theme="living-chronicle"] [data-motion-scope="ai-dialog"] .ai-composer,
+    html[data-theme="living-chronicle"] [data-motion-scope="ai-dialog"] .ai-plan-panel,
+    html[data-theme="living-chronicle"] [data-motion-scope="ai-dialog"] .ai-progress-popover {
+        transition:
+            opacity var(--duration-normal) var(--ease-out),
+            transform var(--duration-normal) var(--ease-out);
+    }
+
+    html[data-theme="living-chronicle"] [data-motion-scope="ai-dialog"] .ai-launcher {
+        transition:
+            width var(--duration-normal) var(--ease-out),
+            height var(--duration-normal) var(--ease-out),
+            border-radius var(--duration-normal) var(--ease-out),
+            border-color var(--duration-fast) var(--ease-out),
+            background-color var(--duration-fast) var(--ease-out),
+            box-shadow var(--duration-fast) var(--ease-out);
+    }
+
+    html[data-theme="living-chronicle"] [data-motion-scope="ai-dialog"][data-mode="running"] .ai-launcher__ring {
+        animation: living-chronicle-ai-running var(--duration-slow) var(--ease-out) infinite;
+    }
+
+    html[data-theme="living-chronicle"] [data-motion-scope="ai-dialog"][data-mode="running"] .ai-launcher__status {
+        animation: living-chronicle-ai-status var(--duration-normal) var(--ease-out) infinite alternate;
+    }
+
+    html[data-theme="living-chronicle"] [data-motion-scope="feedback"] {
+        transition:
+            opacity var(--duration-fast) var(--ease-out),
+            transform var(--duration-fast) var(--ease-out);
+    }
+
+    @keyframes living-chronicle-main-view-fade {
+        from {
+            opacity: 0.94;
+        }
+        to {
+            opacity: 1;
+        }
+    }
+
+    @keyframes living-chronicle-view-enter {
+        from {
+            opacity: 0;
+            transform: translateY(8px);
+        }
+        to {
+            opacity: 1;
+            transform: translateY(0);
+        }
+    }
+
+    @keyframes living-chronicle-overview-title-enter {
+        from {
+            opacity: 0;
+            transform: translateY(16px);
+        }
+        to {
+            opacity: 1;
+            transform: translateY(0);
+        }
+    }
+
+    @keyframes living-chronicle-overview-support-enter {
+        from {
+            opacity: 0;
+        }
+        to {
+            opacity: 1;
+        }
+    }
+
+    @keyframes living-chronicle-overview-card-enter {
+        from {
+            opacity: 0;
+            transform: translateY(12px);
+        }
+        to {
+            opacity: 1;
+            transform: translateY(0);
+        }
+    }
+
+    @keyframes living-chronicle-dialog-enter {
+        from {
+            opacity: 0;
+            transform: translateY(10px) scale(0.99);
+        }
+        to {
+            opacity: 1;
+            transform: translateY(0) scale(1);
+        }
+    }
+
+    @keyframes living-chronicle-target-pulse {
+        50% {
+            transform: scale(1.18);
+        }
+    }
+
+    @keyframes living-chronicle-spin {
+        to {
+            transform: rotate(360deg);
+        }
+    }
+
+    @keyframes living-chronicle-ai-running {
+        50% {
+            transform: scale(1.16);
+            opacity: 0.38;
+        }
+    }
+
+    @keyframes living-chronicle-ai-status {
+        to {
+            opacity: 0.45;
+        }
+    }
+
+    @keyframes living-chronicle-nav-ai-progress {
+        from {
+            transform: translateX(-120%);
+        }
+        to {
+            transform: translateX(238%);
+        }
+    }
+
+    @keyframes living-chronicle-nav-ai-result-in {
+        0% {
+            opacity: 0;
+            transform: translateY(-50%) scale(0.68) rotate(-7deg);
+        }
+        55% {
+            opacity: 1;
+            transform: translateY(-50%) scale(1.08) rotate(3deg);
+        }
+        76% {
+            transform: translateY(-50%) scale(0.96) rotate(-1.5deg);
+        }
+        100% {
+            transform: translateY(-50%) scale(1);
+        }
+    }
+
+    @keyframes living-chronicle-nav-ai-result-sway {
+        0%,
+        100% {
+            translate: -0.6px 0;
+            rotate: -1deg;
+        }
+        50% {
+            translate: 1px 0;
+            rotate: 1.2deg;
+        }
+    }
+}

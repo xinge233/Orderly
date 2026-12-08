@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "living-chronicle",
+  "label": "众生行记",
+  "note": "以研习蓝为底稿，保留现有动效",
+  "order": 50,
+  "default": false,
+  "colorScheme": "light",
+  "browserColor": "#f7f8fc",
+  "styles": [
+    "tokens.css",
+    "motion.css"
+  ],
+  "aiIconAssets": {
+    "spark": "assets/ai/icons/spark.png",
+    "route": "assets/ai/icons/route.png",
+    "shield": "assets/ai/icons/shield.png",
+    "modules": "assets/ai/icons/modules.png"
+  },
+  "assets": [
+    "assets/ai/icons/spark.png",
+    "assets/ai/icons/route.png",
+    "assets/ai/icons/shield.png",
+    "assets/ai/icons/modules.png"
+  ]
+}
