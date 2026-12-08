@@ -1,4 +1,5 @@
-import { funkierryHomePlate } from "./chronicle-funkierry-plate.js";
+import { chronicleStarChart } from "./chronicle-star-chart.js";
+import { funkierryBlueprint } from "./chronicle-funkierry-plate.js";
 /**
  * 框架级前端外壳。
  *
@@ -3270,8 +3271,17 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
                     <div class="chronicle-stage">
                         <div class="chronicle-archive" aria-hidden="true">工作区索引</div>
                         <div class="chronicle-dial">
-                            <div class="home-plate plate-host" aria-hidden="true">${funkierryHomePlate}<i class="plate-scanline"></i></div>
-                            <h1 id="overview-title" data-scan>从这里开始</h1>
+                            <div class="chronicle-dial__half chronicle-dial__half--upper" aria-hidden="true"></div>
+                            <div class="chronicle-dial__half chronicle-dial__half--lower" aria-hidden="true"></div>
+                            <div class="chronicle-dial__ring" aria-hidden="true"></div>
+                            ${chronicleStarChart}
+                            <div class="chronicle-reference" aria-hidden="true">
+                                ${funkierryBlueprint}<i class="plate-scanline"></i>
+                            </div>
+                            <svg class="chronicle-reference-hit" viewBox="0 0 1000 1000" aria-hidden="true">
+                                <rect class="chronicle-blueprint-hit" data-scan x="417" y="389" width="166" height="166" />
+                            </svg>
+                            <h1 id="overview-title">从这里开始</h1>
                         </div>
                         <div class="chronicle-scale" aria-hidden="true">圣堂星盘</div>
                     </div>
@@ -3281,24 +3291,23 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
             `;
             workspace = main.querySelector(".chronicle-workspace");
             const stage = workspace.querySelector(".chronicle-dial");
-            // Funkierry's entry hover and delayed exit, mapped to Orderly's start heading.
-            const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
-            let scanTimer = 0;
+            // Orderly triggers one upstream-style sweep at the existing centre hit box.
+            const finePointer = window.matchMedia("(min-width: 1100px) and (min-height: 720px) and (hover: hover) and (pointer: fine)");
             let pointerFrame = 0;
             let pendingParallax = null;
-            const homeScan = (on) => {
-                clearTimeout(scanTimer);
-                if (!stage.isConnected) return;
-                if (on) stage.classList.add("home-scan");
-                else scanTimer = window.setTimeout(() => stage.classList.remove("home-scan"), 260);
+            stage.querySelector("[data-scan]").addEventListener("pointerenter", (event) => {
+                if (event.pointerType !== "mouse" || !finePointer.matches || !stage.hasAttribute("data-idle")
+                    || document.documentElement.dataset.motion !== "gentle" || stage.classList.contains("home-scan")) return;
+                stage.classList.add("home-scan");
+            });
+            const finishScan = (event) => {
+                if (event.target === stage && event.animationName === "chronicle-funkierry-scanline") {
+                    stage.classList.remove("home-scan");
+                }
             };
-            stage.addEventListener("pointerover", (event) => {
-                if (event.pointerType === "mouse" && finePointer.matches && event.target.closest("[data-scan]")) homeScan(true);
-            });
-            stage.addEventListener("pointerout", (event) => {
-                const entry = event.target.closest("[data-scan]");
-                if (entry && !entry.contains(event.relatedTarget)) homeScan(false);
-            });
+            // Leaving never cancels a sweep and returning while it runs never queues one.
+            stage.addEventListener("animationend", finishScan);
+            stage.addEventListener("animationcancel", finishScan);
             stage.addEventListener("pointermove", (event) => {
                 if (event.pointerType !== "mouse" || !finePointer.matches || !stage.hasAttribute("data-idle")
                     || document.documentElement.dataset.motion !== "gentle") return;
@@ -3308,8 +3317,8 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
                 pointerFrame = requestAnimationFrame(() => {
                     pointerFrame = 0;
                     if (!pendingParallax || !stage.isConnected) return;
-                    stage.style.setProperty("--chronicle-mx", pendingParallax.x.toFixed(3));
-                    stage.style.setProperty("--chronicle-my", pendingParallax.y.toFixed(3));
+                    stage.style.setProperty("--mx", pendingParallax.x.toFixed(3));
+                    stage.style.setProperty("--my", pendingParallax.y.toFixed(3));
                     pendingParallax = null;
                 });
             });
@@ -3317,8 +3326,8 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
                 if (pointerFrame) cancelAnimationFrame(pointerFrame);
                 pointerFrame = 0;
                 pendingParallax = null;
-                stage.style.removeProperty("--chronicle-mx");
-                stage.style.removeProperty("--chronicle-my");
+                stage.style.removeProperty("--mx");
+                stage.style.removeProperty("--my");
             });
             aiDialog?.setWorkspace({
                 stage,
