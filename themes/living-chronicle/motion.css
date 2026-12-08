@@ -71,6 +71,42 @@
         }
     }
 
+    @media (min-width: 1100px) and (min-height: 720px) {
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-dial__half::after {
+            animation: living-chronicle-assembly-detail calc(2.05 * var(--duration-slow)) var(--ease-out) both;
+        }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-dial__ring {
+            animation: living-chronicle-ring calc(6 * var(--chronicle-scan-duration)) linear infinite,
+                living-chronicle-assembly-register calc(1.7 * var(--duration-slow)) var(--ease-out) both;
+        }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble]::before {
+            animation: living-chronicle-ring calc(9 * var(--chronicle-scan-duration)) linear infinite reverse,
+                living-chronicle-assembly-detail calc(2.05 * var(--duration-slow)) var(--ease-out) both;
+        }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble]::after {
+            animation: living-chronicle-ring calc(11 * var(--chronicle-scan-duration)) linear infinite,
+                living-chronicle-assembly-halo calc(2.45 * var(--duration-slow)) var(--ease-out) both;
+        }
+    }
+
+    @keyframes living-chronicle-assembly-register {
+        0% { opacity: 0; scale: 1.055; }
+        100% { opacity: 1; scale: 1; }
+    }
+
+    @keyframes living-chronicle-assembly-detail {
+        0%, 18% { opacity: 0; translate: -12px 6px; }
+        100% { opacity: 1; translate: 0 0; }
+    }
+
+    @keyframes living-chronicle-assembly-halo {
+        0%, 35% { opacity: 0; scale: 1.045; }
+        100% { opacity: 0.8; scale: 1; }
+    }
+
     @keyframes living-chronicle-split {
         0% { transform: translateX(0); }
         82.5% {

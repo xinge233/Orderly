@@ -2267,8 +2267,10 @@ export function mountAiDialog({
     }
 
     function syncWorkspaceDial() {
-        workspace?.stage.toggleAttribute("data-idle", !document.hidden
-            && !workspaceComposing && !dialog.busy && !nodes.composerInput.value.length);
+        if (!workspace) return;
+        const idle = !document.hidden && !workspaceComposing && !dialog.busy && !nodes.composerInput.value.length;
+        workspace.stage.toggleAttribute("data-idle", idle);
+        if (!idle) workspace.stage.removeAttribute("data-assemble");
     }
 
     function cancelWorkspaceFlight() {
@@ -2326,6 +2328,7 @@ export function mountAiDialog({
         dialog.dragging = false;
         setSnapTargetState(false, false);
         workspace?.stage.removeAttribute("data-idle");
+        workspace?.stage.removeAttribute("data-assemble");
         workspace = next;
         workspaceComposing = false;
         if (workspace) {
@@ -2355,6 +2358,19 @@ export function mountAiDialog({
         dialog.popoverOpen = false;
         moveComposerIcon(composerOpen);
         renderAll();
+        if (workspace?.stage.hasAttribute("data-idle") && document.documentElement.dataset.motion === "gentle"
+            && window.matchMedia("(min-width: 1100px) and (min-height: 720px)").matches) {
+            const stage = workspace.stage;
+            const finishAssembly = (event) => {
+                if (event.animationName !== "living-chronicle-assembly-halo") return;
+                stage.removeAttribute("data-assemble");
+                stage.removeEventListener("animationend", finishAssembly);
+                stage.removeEventListener("animationcancel", finishAssembly);
+            };
+            stage.addEventListener("animationend", finishAssembly);
+            stage.addEventListener("animationcancel", finishAssembly);
+            stage.setAttribute("data-assemble", "");
+        }
         if (from) {
             const to = workspace ? workspace.stage.getBoundingClientRect() : dock.getBoundingClientRect();
             flyWorkspaceBall(from, to, Boolean(workspace));
