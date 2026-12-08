@@ -20,6 +20,7 @@
             translate: calc(var(--mx, 0)*var(--d, 0)*-34px) calc(var(--my, 0)*var(--d, 0)*-22px);
             transition: translate .7s cubic-bezier(.19,1,.22,1);
         }
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference{--pl-ink:#22282b;--pl-paper:#eff1ef;--pl-cobalt:#3a5bc2;--pl-muted:#6c7679;--pl-accent:#3a5bc2}
     /* A plate is a square stack of sheets; each sheet is its own layer so blur, parallax and turning stay composited. */
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference .plate-host{container-type:size}
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference .plate{position:absolute;inset:0;margin:auto;width:min(100cqw,100cqh);height:min(100cqw,100cqh)}

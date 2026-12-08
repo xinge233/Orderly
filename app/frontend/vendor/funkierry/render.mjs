@@ -12,7 +12,7 @@ if(process.argv.length>2){
  const graphic=readFileSync(process.argv[2]+'/graphic.css','utf8').split(/\r?\n/);
  const style=readFileSync(process.argv[2]+'/style.css','utf8').split(/\r?\n/);
  const upstream=[
-   ...graphic.slice(562,592),
+   ...graphic.slice(560,592),
    ...graphic.slice(600,608),
    style.find(line=>line.startsWith('@keyframes scanline{')),
  ].filter(line=>line && !line.startsWith('.theme-blueprint') && !line.startsWith('.assemble .pl-num') && !line.startsWith('@keyframes pl-num'));
@@ -35,7 +35,7 @@ if(process.argv.length>2){
  '    @media (min-width: 1100px) and (min-height: 720px) {',
  '        '+r+' {',
  '            display: block; position: absolute; inset: 0; z-index: 2;',
- '            background: var(--pl-paper); pointer-events: none;',
+ '            background: var(--pl-paper); pointer-events: none; --cobalt: var(--pl-cobalt);',
  '            opacity: 0; visibility: hidden;',
  '            transition: opacity .35s, visibility 0s linear .35s;',
  '        }',
