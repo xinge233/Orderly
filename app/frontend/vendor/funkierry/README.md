@@ -6,4 +6,4 @@
 
 - 四份 TypeScript 文件保留上游原样。当前从原 homePlate 函数提取构造线、尺寸框、标注和中心印章线稿；上游底盘和装饰未挂载。
 - 在仓库根执行 node app/frontend/vendor/funkierry/render.mjs（Node 24）可离线重建图纸 SVG。平移坐标并把原印章换成上游蓝图模式的蓝墨（#1d2c6a）；扫描带另使用原版纸色（#c6d0d2）和 40 单位点阵，不改线条几何。
-- 悬停退出的 260 ms 延迟、扫描线配色和 FriksD 元素的视差系数源自上游 main.ts、graphic.css、style.css。扫描关键帧由归序改为单一时钟，同时驱动纸色遮罩、标注尾迹和扫描线。常态、入场和悬停共用归序的同一个 FriksD 圆盘。
+- 悬停退出的 260 ms 延迟、扫描线配色和 FriksD 元素的视差系数源自上游 main.ts、graphic.css、style.css。扫描路径沿用上游缓动 cubic-bezier(.6,0,.3,1)；归序同步驱动纸色遮罩和扫描线，另为扫到的标注保留短暂的可读时间。常态、入场和悬停共用归序的同一个 FriksD 圆盘。

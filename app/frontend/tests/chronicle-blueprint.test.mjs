@@ -31,6 +31,12 @@ test("one scan clock moves both reveal masks without changing the original disc 
     assert.match(funkierrySeal, /translate\(408 340\) scale\(1\.4\)/);
     assert.match(funkierrySeal, /stroke:var\(--chronicle-blueprint-ink\)/);
     assert.doesNotMatch(css, /gradient\(/);
+    assert.match(css, /animation-timing-function: cubic-bezier\(\.6,0,\.3,1\)/);
+    assert.match(css, /chronicle-funkierry-scan-clock 2\.12s linear infinite/);
+    assert.match(funkierryBlueprint, /chronicle-construction-lines[\s\S]*chronicle-construction-labels/);
+    assert.match(css, /--label-hit: 26\.808/);
+    assert.match(css, /--label-hit: 35\.576/);
+    assert.match(css, /--label-hit: 55\.041/);
     // At centre, integrate the normalized disc segment over the quarter-diameter strip.
     const halfWidth = 118 / (2 * 236);
     const coverage = 2 * (Math.asin(halfWidth) + halfWidth * Math.sqrt(1 - halfWidth ** 2)) / Math.PI;

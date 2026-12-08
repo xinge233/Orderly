@@ -9,6 +9,11 @@
     inherits: true;
     initial-value: 0;
 }
+@property --chronicle-scan-time {
+    syntax: "<number>";
+    inherits: true;
+    initial-value: 0;
+}
 @layer orderly.theme {
     html[data-theme="living-chronicle"] :is(.chronicle-reference, .chronicle-reference-hit, .chronicle-blueprint-paper) { display: none; }
 
@@ -25,7 +30,8 @@
     @media (min-width: 1100px) and (min-height: 720px) and (hover: hover) and (pointer: fine) {
         /* One clock drives the scanline, annotation tail and the mask painted on the original disc. */
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:is(.home-scan, .home-scan-tail) {
-            animation: chronicle-funkierry-scanline 2.12s linear infinite;
+            animation: chronicle-funkierry-scanline 2.12s linear infinite,
+                       chronicle-funkierry-scan-clock 2.12s linear infinite;
         }
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference {
             display: block; position: absolute; inset: 0; z-index: 2; pointer-events: none;
@@ -42,8 +48,10 @@
         }
         html[data-theme="living-chronicle"] .chronicle-reference .pl-construct {
             position: absolute; inset: 0; width: 100%; height: 100%;
+        }
+        html[data-theme="living-chronicle"] .chronicle-construction-lines {
             /* The 11.8% trailing band equals one quarter of the 47.2%-wide disc. */
-            clip-path: inset(max(0%, calc(var(--chronicle-scan-y) - 11.8%)) 0 calc(100% - var(--chronicle-scan-y)) 0);
+            clip-path: inset(max(0%, calc(var(--chronicle-scan-y) - 11.8%)) 0 calc(100% - var(--chronicle-scan-y)) 0) view-box;
         }
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-blueprint-paper {
             display: inline; opacity: 0; transition: opacity .32s;
@@ -66,9 +74,26 @@
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-blueprint-hit { fill: transparent; pointer-events: fill; }
     }
 
+    /* Label baselines at 350, 492 and 862 in the aligned viewBox; invert the
+       upstream scan easing to obtain their arrival times on the same clock. */
+    html[data-theme="living-chronicle"] .chronicle-construction-labels text[y="320"] { --label-hit: 26.808; }
+    html[data-theme="living-chronicle"] .chronicle-construction-labels text[y="462"] { --label-hit: 35.576; }
+    html[data-theme="living-chronicle"] .chronicle-construction-labels text[y="832"] { --label-hit: 55.041; }
+    html[data-theme="living-chronicle"] .chronicle-construction-labels text {
+        --label-age: calc(var(--chronicle-scan-time) - var(--label-hit, 101));
+        opacity: clamp(0, min(calc(var(--label-age) / 1.5), calc((14 - var(--label-age)) / 7)), 1);
+    }
+
     @keyframes chronicle-funkierry-scanline {
-        0% { --chronicle-scan-y: 24%; --chronicle-scan-ink: 0; }
+        0% {
+            --chronicle-scan-y: 24%;
+            animation-timing-function: cubic-bezier(.6,0,.3,1);
+        }
         88%, 100% { --chronicle-scan-y: 98.5%; }
+    }
+    @keyframes chronicle-funkierry-scan-clock {
+        0% { --chronicle-scan-time: 0; --chronicle-scan-ink: 0; }
+        100% { --chronicle-scan-time: 100; }
         9%, 75% { --chronicle-scan-ink: .9; }
         88%, 100% { --chronicle-scan-ink: 0; }
     }
