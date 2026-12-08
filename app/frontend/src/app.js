@@ -1,5 +1,5 @@
 import { chronicleStarChart } from "./chronicle-star-chart.js";
-import { funkierryHomePlate } from "./chronicle-funkierry-plate.js";
+import { funkierryBlueprint } from "./chronicle-funkierry-plate.js";
 /**
  * 框架级前端外壳。
  *
@@ -3275,9 +3275,8 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
                             <div class="chronicle-dial__half chronicle-dial__half--lower" aria-hidden="true"></div>
                             <div class="chronicle-dial__ring" aria-hidden="true"></div>
                             ${chronicleStarChart}
-                            ${chronicleStarChart}
                             <div class="chronicle-reference" aria-hidden="true">
-                                <div class="home-plate plate-host">${funkierryHomePlate}<i class="plate-scanline"></i></div>
+                                ${funkierryBlueprint}<i class="plate-scanline"></i>
                             </div>
                             <svg class="chronicle-reference-hit" viewBox="0 0 1000 1000" aria-hidden="true">
                                 <rect class="chronicle-blueprint-hit" data-scan x="417" y="389" width="166" height="166" />

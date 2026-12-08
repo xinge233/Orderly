@@ -1,18 +1,8 @@
-/* Funkierry, the-masses-travels; original CSS rules scoped to the Orderly home. See THIRD_PARTY_NOTICES.md. */
+/* Funkierry, the-masses-travels: construction sheet and scanline. See THIRD_PARTY_NOTICES.md. */
 @layer orderly.theme {
     html[data-theme="living-chronicle"] :is(.chronicle-reference,.chronicle-reference-hit) { display: none; }
 
     @media (min-width: 1100px) and (min-height: 720px) {
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference {
-            display: block; position: absolute; inset: 0; z-index: 2;
-            background: var(--pl-paper); pointer-events: none; --cobalt: var(--pl-cobalt);
-            opacity: 0; visibility: hidden;
-            transition: opacity .35s, visibility 0s linear .35s;
-        }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:is(.home-scan, [data-assemble]) .chronicle-reference {
-            opacity: 1; visibility: visible; transition-delay: 0s;
-        }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference .hp-ray { fill: var(--pl-ink); }
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:hover .chronicle-depth-card { --d: .98; }
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:hover .chronicle-depth-bird { --d: 1.2; }
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:hover .chronicle-depth-halo { --d: .5; }
@@ -20,51 +10,33 @@
             translate: calc(var(--mx, 0)*var(--d, 0)*-34px) calc(var(--my, 0)*var(--d, 0)*-22px);
             transition: translate .7s cubic-bezier(.19,1,.22,1);
         }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference{--pl-ink:#22282b;--pl-paper:#eff1ef;--pl-cobalt:#3a5bc2;--pl-muted:#6c7679;--pl-accent:#3a5bc2}
-    /* A plate is a square stack of sheets; each sheet is its own layer so blur, parallax and turning stay composited. */
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference .plate-host{container-type:size}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference .plate{position:absolute;inset:0;margin:auto;width:min(100cqw,100cqh);height:min(100cqw,100cqh)}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference .pl-sheet{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;transform:translate(calc(var(--mx)*var(--d)*-34px),calc(var(--my)*var(--d)*-22px));transition:transform .7s cubic-bezier(.19,1,.22,1);will-change:transform}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference .pl-sheet[style*="--blur"]{filter:blur(var(--blur))}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference .pl-sheet.spin{animation:pl-spin 120s linear infinite}html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference .pl-sheet.spin.rev{animation:pl-spin 190s linear infinite reverse}
-    @keyframes pl-spin{to{rotate:360deg}}
-    /* Held-frame flicker on the colour blocks, like a cut that did not quite land. */
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference .pl-sheet.flick{animation:pl-flick 5.2s steps(1) infinite}
-    @keyframes pl-flick{0%,100%{opacity:1}61%{opacity:.25}62%{opacity:1}63%{opacity:.55;translate:6px 0}64%{opacity:1;translate:0 0}88%{opacity:0}89%{opacity:1}}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference .pl-twinkle{transform-box:fill-box;transform-origin:center;animation:pl-tw 3.6s ease-in-out infinite}html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference .pl-twinkle:nth-child(2n){animation-delay:-1.3s}html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference .pl-twinkle:nth-child(3n){animation-delay:-2.4s}
-    @keyframes pl-tw{0%,100%{scale:1;opacity:1}50%{scale:.55;opacity:.55}}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference .pl-construct{opacity:0;transition:opacity .35s}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan .chronicle-reference .home-plate .pl-construct{opacity:1}
-    /* A scan line crossing the plate now and then. */
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference .pl-sweep{position:absolute;top:3%;bottom:3%;left:0;width:2px;background:linear-gradient(transparent,var(--pl-cobalt) 22%,#fff 50%,var(--pl-cobalt) 78%,transparent);box-shadow:0 0 18px 5px #3a5bc23a;opacity:0;pointer-events:none;animation:pl-sweep 9s cubic-bezier(.6,0,.3,1) infinite 2.4s}
-    @keyframes pl-sweep{0%{translate:0 0;opacity:0}5%{opacity:.85}24%{translate:min(100cqw,100cqh) 0;opacity:0}100%{translate:min(100cqw,100cqh) 0;opacity:0}}
-    /* Assembly: sheets slide in by depth, blurred ones pull focus, rings draw, blocks flicker in. */
-    @keyframes pl-in{from{opacity:0;translate:calc(var(--d)*70px) calc(var(--d)*-12px)}}
-    @keyframes pl-focus{from{opacity:0;filter:blur(16px)}}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-reference .pl-sheet{animation:pl-in 1s cubic-bezier(.19,1,.22,1) both calc(var(--d)*.16s)}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-reference .pl-sheet[style*="--blur"]{animation:pl-focus 1.3s cubic-bezier(.19,1,.22,1) both calc(var(--d)*.16s)}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-reference .pl-sheet.spin{animation:pl-in 1s cubic-bezier(.19,1,.22,1) both calc(var(--d)*.16s),pl-spin 120s linear infinite}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-reference .pl-sheet.spin.rev{animation:pl-in 1s cubic-bezier(.19,1,.22,1) both calc(var(--d)*.16s),pl-spin 190s linear infinite reverse}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-reference .pl-sheet.flick{animation:pl-in 1s cubic-bezier(.19,1,.22,1) both calc(var(--d)*.16s),pl-flick 5.2s steps(1) infinite}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-reference .draw{stroke-dasharray:1;animation:pl-draw 1.6s cubic-bezier(.6,0,.2,1) both .15s}
-    @keyframes pl-draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-reference .pl-block{animation:pl-block .7s steps(1) both;animation-delay:calc(.25s + var(--k)*.045s)}
-    @keyframes pl-block{0%{opacity:0}30%{opacity:1;translate:12px 0}55%{opacity:.2}75%{opacity:1;translate:-6px 0}100%{opacity:1}}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference .home-plate{position:absolute;inset:0;z-index:2;pointer-events:none;transform:translate(calc(var(--mx)*-13px),calc(var(--my)*-8px));transition:transform .8s ease-out;}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference .hplate .hp-disc{transition:fill-opacity .6s}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan .chronicle-reference .hplate .hp-disc{fill-opacity:.12}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan .chronicle-reference .hplate .hp-ray{fill:var(--pl-cobalt)}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference .hp-bird{animation:hp-bird 7s ease-in-out infinite;animation-delay:calc(var(--i)*-.8s)}
-    @keyframes hp-bird{50%{translate:10px -6px}}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference .plate-scanline{position:absolute;left:12%;right:6%;top:10%;height:2px;background:linear-gradient(90deg,transparent,var(--cobalt) 30%,#fff 50%,var(--cobalt) 70%,transparent);opacity:0;pointer-events:none}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan .chronicle-reference .plate-scanline{animation:scanline 1.8s cubic-bezier(.6,0,.3,1) infinite}
     }
 
     @media (min-width: 1100px) and (min-height: 720px) and (hover: hover) and (pointer: fine) {
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference {
+            display: block; position: absolute; inset: 0; z-index: 2; pointer-events: none;
+            --pl-accent: #3a5bc2; --cobalt: var(--pl-accent);
+            opacity: 0; visibility: hidden;
+            transition: opacity .35s, visibility 0s linear .35s;
+        }
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan .chronicle-reference {
+            opacity: 1; visibility: visible; transition-delay: 0s;
+        }
+        html[data-theme="living-chronicle"] .chronicle-reference .pl-construct {
+            position: absolute; inset: 0; width: 100%; height: 100%;
+        }
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-original-fill { transition: fill-opacity .6s; }
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan .chronicle-original-fill { fill-opacity: .50; }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference .plate-scanline{position:absolute;left:12%;right:6%;top:10%;height:2px;background:linear-gradient(90deg,transparent,var(--cobalt) 30%,#fff 50%,var(--cobalt) 70%,transparent);opacity:0;pointer-events:none}
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan .chronicle-reference .plate-scanline{animation:chronicle-funkierry-scanline 1.8s cubic-bezier(.6,0,.3,1) infinite}
+
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference-hit {
             display: block; position: absolute; inset: 0; width: 100%; height: 100%; z-index: 4;
             pointer-events: none;
         }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference-hit .chronicle-blueprint-hit { fill: transparent; pointer-events: fill; }
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-blueprint-hit { fill: transparent; pointer-events: fill; }
     }
+
+    @keyframes chronicle-funkierry-scanline{0%{top:8%;opacity:0}15%{opacity:.9}85%{opacity:.9}100%{top:88%;opacity:0}}
 }
