@@ -43,7 +43,7 @@
             opacity: 1; visibility: visible; transition-delay: 0s;
         }
         html[data-theme="living-chronicle"] .chronicle-dial {
-            --chronicle-blueprint-paper: #c6d0d2;
+            --chronicle-blueprint-paper: #b4c5de;
             --chronicle-blueprint-ink: #1d2c6a;
         }
         html[data-theme="living-chronicle"] .chronicle-reference .pl-construct {
