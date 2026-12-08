@@ -50,7 +50,8 @@ const AI_PANEL_RESIZE_STEP_PX = 16;
 const AI_PANEL_RESIZE_FINE_STEP_PX = 4;
 const AI_PANEL_MOBILE_QUERY = "(max-width: 620px)";
 const AI_POSITION_STORAGE_KEY = "orderly.ai.dock.position.v1";
-const AI_VIEWPORT_MARGIN_PX = 12;
+const AI_VIEWPORT_MARGIN_PX = 20;
+const AI_EDGE_RANGE_PX = 16;
 const AI_COMPOSER_POINTER_BIAS_PX = 12;
 // The full submit track and gaps reserve 88px at the end, versus a 12px input start inset.
 const AI_COMPOSER_INPUT_CENTER_SHIFT_PX = (88 - 12) / 2;
@@ -197,12 +198,16 @@ export function resolveAiSurfaceLayout({
     const safeWidth = Math.max(1, viewportWidth - (margin * 2));
     const dockRight = dockLeft + dockWidth;
     const dockBottom = dockTop + dockHeight;
-    const spaceOnRight = Math.max(0, viewportWidth - margin - dockLeft);
-    const spaceOnLeft = Math.max(0, dockRight - margin);
+    const atLeft = dockLeft <= margin + AI_EDGE_RANGE_PX;
+    const atRight = dockRight >= viewportWidth - margin - AI_EDGE_RANGE_PX;
+    const atTop = dockTop <= margin + AI_EDGE_RANGE_PX;
+    const atBottom = dockBottom >= viewportHeight - margin - AI_EDGE_RANGE_PX;
+    const edgeAligned = atLeft || atRight;
+    const spaceOnRight = Math.max(0, viewportWidth - margin - (atLeft ? margin : dockLeft));
+    const spaceOnLeft = Math.max(0, (atRight ? viewportWidth - margin : dockRight) - margin);
     const preferredLeftWidth = Math.min(composerWidth, AI_PANEL_WIDTH_LIMITS.default, safeWidth);
-    const horizontal = spaceOnLeft >= preferredLeftWidth || spaceOnLeft >= spaceOnRight
-        ? "left"
-        : "right";
+    const horizontal = atRight || (!atLeft
+        && (spaceOnLeft >= preferredLeftWidth || spaceOnLeft >= spaceOnRight)) ? "left" : "right";
     const availableWidth = Math.max(
         1,
         Math.min(safeWidth, horizontal === "right" ? spaceOnRight : spaceOnLeft)
@@ -215,16 +220,24 @@ export function resolveAiSurfaceLayout({
     const minimumWidth = Math.min(preferredWidth, AI_COMPOSER_MIN_SPAN_PX);
     const preferredCenter = anchorX + AI_COMPOSER_INPUT_CENTER_SHIFT_PX - AI_COMPOSER_POINTER_BIAS_PX;
     const centeredWidth = 2 * Math.min(preferredCenter - margin, viewportWidth - margin - preferredCenter);
-    const resolvedComposerWidth = Math.max(minimumWidth, Math.min(preferredWidth, centeredWidth));
-    const composerLeft = Math.max(margin, Math.min(
-        preferredCenter - resolvedComposerWidth / 2,
-        viewportWidth - margin - resolvedComposerWidth
-    ));
+    const resolvedComposerWidth = edgeAligned
+        ? Math.min(preferredWidth, Math.max(minimumWidth, planWidth))
+        : Math.max(minimumWidth, Math.min(preferredWidth, centeredWidth));
+    const rightmost = viewportWidth - margin - resolvedComposerWidth;
+    const composerLeft = edgeAligned
+        ? (horizontal === "left" ? rightmost : margin)
+        : Math.max(margin, Math.min(preferredCenter - resolvedComposerWidth / 2, rightmost));
     const composerRight = composerLeft + resolvedComposerWidth;
-    const compactComposerAction = composerRight - anchorX < AI_COMPOSER_FULL_ACTION_CLEARANCE_PX;
+    const compactComposerAction = edgeAligned
+        ? resolvedComposerWidth < AI_COMPOSER_MIN_SPAN_PX
+        : composerRight - anchorX < AI_COMPOSER_FULL_ACTION_CLEARANCE_PX;
     const resolvedPlanWidth = Math.min(planWidth, availableWidth);
     const centeredTop = dockBottom - dockHeight / 2 - composerAnchorOffset;
-    const composerTop = Math.max(margin, Math.min(centeredTop, viewportHeight - margin - composerHeight));
+    const lowestTop = viewportHeight - margin - composerHeight;
+    const composerTop = Math.max(margin, Math.min(
+        atTop ? margin : atBottom ? lowestTop : centeredTop,
+        lowestTop
+    ));
     const composerBottom = composerTop + composerHeight;
     const composerBox = {
         left: composerLeft,
@@ -243,9 +256,11 @@ export function resolveAiSurfaceLayout({
         Math.min(viewportHeight * 0.64, vertical === "above" ? spaceAbove : spaceBelow)
     );
     const visiblePlanHeight = Math.min(planContentHeight, maxPlanHeight);
+    const planLeft = atLeft ? margin : dockLeft;
+    const planRight = atRight ? viewportWidth - margin : dockRight;
     const planHorizontalBox = horizontal === "right"
-        ? { left: dockLeft, right: dockLeft + resolvedPlanWidth }
-        : { left: dockRight - resolvedPlanWidth, right: dockRight };
+        ? { left: planLeft, right: planLeft + resolvedPlanWidth }
+        : { left: planRight - resolvedPlanWidth, right: planRight };
     const planTop = vertical === "above"
         ? composerBox.top - gap - visiblePlanHeight
         : composerBox.bottom + gap;
@@ -801,7 +816,7 @@ export function mountAiDialog({
             if (!Number.isFinite(parsed?.x) || !Number.isFinite(parsed?.y)) {
                 return null;
             }
-            return { x: parsed.x, y: parsed.y };
+            return { x: parsed.x, y: parsed.y, right: parsed.right === true, bottom: parsed.bottom === true };
         } catch {
             return null;
         }
@@ -836,8 +851,8 @@ export function mountAiDialog({
         }
         const free = dock.dataset.anchor === "free";
         const style = getComputedStyle(dock);
-        const viewportWidth = window.innerWidth;
-        const viewportHeight = window.innerHeight;
+        const viewportWidth = document.documentElement.clientWidth;
+        const viewportHeight = document.documentElement.clientHeight;
         const baseComposerWidth = cssPixels(
             style.getPropertyValue(free ? "--ai-composer-free-width" : "--ai-composer-width"),
             free ? 720 : 860
@@ -882,13 +897,10 @@ export function mountAiDialog({
         dialog.panelAvailableWidth = layout.availableWidth;
         syncPanelResizeControl(layout);
 
-        const horizontalAxis = layout.horizontal === "right"
-            ? { left: "0px", right: "auto" }
-            : { left: "auto", right: "0px" };
         const composerTopOffset = layout.composerBox.top - rect.top;
         const placeSurface = (node, offset) => {
-            node.style.left = horizontalAxis.left;
-            node.style.right = horizontalAxis.right;
+            node.style.left = layout.horizontal === "right" ? `${layout.planBox.left - rect.left}px` : "auto";
+            node.style.right = layout.horizontal === "left" ? `${rect.right - layout.planBox.right}px` : "auto";
             if (layout.vertical === "above") {
                 node.style.top = "auto";
                 node.style.bottom = `${offset}px`;
@@ -920,14 +932,18 @@ export function mountAiDialog({
     }
 
     // 自由位置在写入前夹紧到视口；persist=false 用于拖动帧，结束或键盘操作才落盘。
-    function setFreePosition(x, y, { persist = false } = {}) {
+    function setFreePosition(x, y, { persist = false, right = false, bottom = false } = {}) {
         const rect = dock.getBoundingClientRect();
         const width = rect.width || 58;
         const height = rect.height || 58;
+        const maxX = document.documentElement.clientWidth - width - AI_VIEWPORT_MARGIN_PX;
+        const maxY = document.documentElement.clientHeight - height - AI_VIEWPORT_MARGIN_PX;
         const position = {
-            x: clamp(x, AI_VIEWPORT_MARGIN_PX, window.innerWidth - width - AI_VIEWPORT_MARGIN_PX),
-            y: clamp(y, AI_VIEWPORT_MARGIN_PX, window.innerHeight - height - AI_VIEWPORT_MARGIN_PX)
+            x: clamp(right ? maxX : x, AI_VIEWPORT_MARGIN_PX, maxX),
+            y: clamp(bottom ? maxY : y, AI_VIEWPORT_MARGIN_PX, maxY)
         };
+        position.right = position.x === maxX;
+        position.bottom = position.y === maxY;
         dock.dataset.anchor = "free";
         dock.style.setProperty("--ai-dock-left", `${position.x}px`);
         dock.style.setProperty("--ai-dock-top", `${position.y}px`);
@@ -950,7 +966,7 @@ export function mountAiDialog({
     function restoreStoredPosition() {
         const position = readStoredPosition();
         if (position) {
-            setFreePosition(position.x, position.y);
+            setFreePosition(position.x, position.y, position);
         } else {
             resetToDefaultAnchor();
         }
@@ -3482,7 +3498,8 @@ export function mountAiDialog({
             updateExpandedGeometry();
             return;
         }
-        setFreePosition(dialog.position.x, dialog.position.y, { persist: true });
+        const position = dialog.position;
+        setFreePosition(position.x, position.y, { ...position, persist: true });
     }
 
     const attachments = mountAiChatAttachments(dock, {

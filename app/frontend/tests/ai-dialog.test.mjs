@@ -583,7 +583,7 @@ test("AI surfaces stay inside four viewport corners without overlapping", () => 
         { width: 1440, height: 900 },
         { width: 390, height: 844 }
     ];
-    const margin = 12;
+    const margin = 20;
     const dockSize = 58;
     const composerHeight = 68;
     const gap = 12;
@@ -635,6 +635,14 @@ test("AI surfaces stay inside four viewport corners without overlapping", () => 
                 );
             }
 
+            const leftCorner = position.left === margin;
+            const edge = leftCorner ? "left" : "right";
+            const expectedEdge = leftCorner ? margin : viewport.width - margin;
+            assert.equal(layout.composerBox[edge], expectedEdge);
+            assert.equal(layout.planBox[edge], expectedEdge);
+            assert.equal(layout.compactComposerAction, false);
+            assert.equal(layout.vertical, position.top === margin ? "below" : "above");
+
             if (layout.vertical === "above") {
                 assert.ok(layout.planBox.bottom <= layout.composerBox.top - gap);
             } else {
@@ -656,7 +664,7 @@ test("AI plan keeps its side independently of the centered composer", () => {
     assert.equal(center.compactComposerAction, false);
     const edge = layoutAt(1370, 520);
     assert.equal(edge.composerBox.right, 1428);
-    assert.equal(edge.compactComposerAction, true);
+    assert.equal(edge.compactComposerAction, false);
     assert.equal((center.composerBox.top + center.composerBox.bottom) / 2, 549);
     assert.equal(layoutAt(12, 520).horizontal, "right");
     assert.equal(layoutAt(1200, 12).composerBox.top, 12);
@@ -671,7 +679,7 @@ test("AI composer follows the actual horizontal click and prefers a slightly rig
         const dockLeft = 678;
         const dockCenter = dockLeft + 29;
         const layout = resolveAiSurfaceLayout({
-            dockLeft, dockTop: 585, viewportWidth: 1066, viewportHeight: 1012, pointerOffsetX
+            dockLeft, dockTop: 585, viewportWidth: 1066, viewportHeight: 1012, pointerOffsetX, margin: 12
         });
         const { left, right } = layout.composerBox;
         const inputCenter = (left + 12 + right - 88) / 2;
@@ -681,17 +689,15 @@ test("AI composer follows the actual horizontal click and prefers a slightly rig
     }
 });
 
-test("AI composer keeps the launcher center inside the input track at both viewport edges", () => {
+test("AI composer preserves its send control at both viewport edges", () => {
     for (const viewportWidth of [320, 620, 1440, 1707]) {
-        for (const dockLeft of [12, Math.floor(viewportWidth / 2) - 29, viewportWidth - 70]) {
+        for (const dockLeft of [20, viewportWidth - 78]) {
             const layout = resolveAiSurfaceLayout({
                 dockLeft, dockTop: 420, viewportWidth, viewportHeight: 900
             });
             const { left, right } = layout.composerBox;
-            const center = dockLeft + 29;
-            const actionAndSpacing = layout.compactComposerAction ? 28 : 88;
-            assert.ok(center > left + 12, "launcher center is beyond the input's start inset");
-            assert.ok(center < right - actionAndSpacing, "launcher center is before the submit button");
+            assert.ok(left >= 20 && right <= viewportWidth - 20);
+            assert.equal(layout.compactComposerAction, viewportWidth === 320);
         }
     }
 });
@@ -700,7 +706,7 @@ test("AI composer aligns its editable row rather than the auxiliary rows", () =>
     for (const [dockTop, composerAnchorOffset] of [[12, 34], [420, 115], [830, 115]]) {
         const { composerBox } = resolveAiSurfaceLayout({
             dockTop, dockLeft: 1200, viewportWidth: 1440, viewportHeight: 900,
-            composerHeight: 149, composerAnchorOffset
+            composerHeight: 149, composerAnchorOffset, margin: 12
         });
         assert.ok(composerBox.top >= 12 && composerBox.bottom <= 888);
         assert.ok(Math.abs(composerBox.top + composerAnchorOffset - (dockTop + 29)) <= 5);

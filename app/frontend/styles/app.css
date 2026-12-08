@@ -2196,11 +2196,15 @@ body.is-navigation-dragging * {
  * 框架级 AI 浮动入口：启动器、输入框、计划/澄清面板和执行进度共享停靠容器。
  * 可见性与交互性由 aria-hidden 和 data-composer/data-panel/data-popover 状态共同表达。
  */
+.ai-snap-target,
+.ai-dock {
+    right: 20px;
+    bottom: 20px;
+}
+
 .ai-snap-target {
     position: fixed;
     z-index: 34;
-    right: clamp(var(--space-4), 3vw, var(--space-8));
-    bottom: clamp(var(--space-4), 3vw, var(--space-6));
     width: var(--ai-launcher-size);
     height: var(--ai-launcher-size);
     border: 2px dashed color-mix(in srgb, var(--color-accent) 52%, transparent);
@@ -2222,8 +2226,6 @@ body.is-navigation-dragging * {
     --ai-composer-current-width: var(--ai-composer-width);
     position: fixed;
     z-index: 35;
-    right: clamp(var(--space-4), 3vw, var(--space-8));
-    bottom: clamp(var(--space-4), 3vw, var(--space-6));
     width: var(--ai-launcher-size);
     height: var(--ai-launcher-size);
     pointer-events: none;
@@ -3977,15 +3979,8 @@ body.is-navigation-dragging * {
 
     .ai-dock {
         z-index: 35;
-        right: var(--space-3);
-        bottom: var(--space-3);
         width: var(--ai-launcher-size);
         height: var(--ai-launcher-size);
-    }
-
-    .ai-snap-target {
-        right: var(--space-3);
-        bottom: var(--space-3);
     }
 
     .ai-composer {
