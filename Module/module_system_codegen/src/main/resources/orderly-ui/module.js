@@ -16,6 +16,7 @@ function listOf(value) {
 const MODULE_MIRROR_CHANNEL = "orderly-module-mirror";
 const MOTION_PREVIEW_CHANNEL = "orderly-motion-preview";
 const GENERATION_RESUME_KEY = "orderly.codegen.generation";
+const MODULE_PROMPT_LIMIT = 8000;
 const CANDIDATE_SELECTION_KEY = "orderly.codegen.candidate-selection";
 const candidateBuilding = new Set(["PENDING", "QUEUED", "BUILDING"]);
 let latestGeneration = null;
@@ -86,6 +87,18 @@ export function canStartPlannedBuild(task) {
         && (task.planning || task.error || task.noCandidate || task.cancelled || task.session?.buildStatus === "FAILED"));
 }
 
+export function shouldAutoBuildModulePlan(task, version, state) {
+    return Boolean(task?.buildAfterPlan === true && task.planning && task.mode === "module"
+        && state?.mode === "module" && state.generation === task && !state.planOperation
+        && !task.stopping && !task.cancelled && !task.error && !task.noCandidate && !task.question
+        && task.planTaskId && version?.id === task.planTaskId
+        && task.moduleTarget === state.moduleTarget
+        && (task.sourceSessionId ?? "") === state.sourceSessionId
+        && listOf(version.plan).length && !listOf(version.reviews).some((review) => review.rejected)
+        && (state.modulePrompt === "" || state.modulePrompt === task.submittedDraft
+            || (task.submittedDraft == null && state.modulePrompt === task.prompt)));
+}
+
 export function moduleStageCards(events, planning) {
     const labels = {
         PREPARING: "准备生成上下文",
@@ -122,6 +135,11 @@ export function modulePlanReportCards(events, steps, finished) {
 }
 
 export function modulePromptBadge(configured, task, session) {
+    if (task?.question && !task.dismissedQuestion) return { label: "等待回答", ready: false };
+    if (task?.stopping || task?.cancelAccepted && !task.finishedAt || session?.buildCancelling) {
+        return { label: "取消中…", ready: false };
+    }
+    if (task?.cancelled || session?.buildStatus === "CANCELLED") return { label: "已取消", ready: false };
     if ((task && !task.finishedAt) || candidateBuilding.has(session?.buildStatus)) {
         return { label: "正在生成", ready: false };
     }
@@ -161,19 +179,113 @@ function resumeGeneration() {
 
 function saveGenerationResume(task) {
     try {
-        if (task.finishedAt) {
+        if (task.finishedAt && (!task.question || task.dismissedQuestion) && moduleRepairStatus(task.session) === "NONE") {
             if (resumeGeneration()?.taskId === task.taskId) {
                 globalThis.sessionStorage.removeItem(GENERATION_RESUME_KEY);
             }
         } else {
             const { taskId, mode, startedAt, moduleTarget, sourceSessionId, motionTarget, themeId, planTaskId, planning } = task;
             globalThis.sessionStorage.setItem(GENERATION_RESUME_KEY, JSON.stringify({
-                taskId, mode, startedAt, moduleTarget, sourceSessionId, motionTarget, themeId, planTaskId, planning
+                taskId, mode, startedAt, moduleTarget, sourceSessionId, motionTarget, themeId, planTaskId, planning,
+                ...(task.buildAfterPlan === true ? { buildAfterPlan: true } : {}),
+                ...(task.previewNotesSnapshot ? { previewNotesSnapshot: task.previewNotesSnapshot } : {}),
+                sessionId: task.sessionId
             }));
         }
     } catch {
         // 普通页签切换仍可从内存恢复。
     }
+}
+
+function forgetGenerationResume(task) {
+    try {
+        if (task?.taskId && resumeGeneration()?.taskId === task.taskId) {
+            globalThis.sessionStorage.removeItem(GENERATION_RESUME_KEY);
+        }
+    } catch { /* Storage is optional. */ }
+}
+
+export function moduleRepairStatus(session) {
+    return session?.mode === "module" && session.buildStatus === "FAILED"
+        && ["PAUSED", "EXPIRED"].includes(session.repairState) ? session.repairState : "NONE";
+}
+
+export function previewNotePosition(outer, inner, region, width, height) {
+    const gap = 10;
+    const left = inner.left - outer.left + region.x * inner.width;
+    const top = inner.top - outer.top + region.y * inner.height;
+    const below = top + region.height * inner.height + gap;
+    const clamp = (value, extent, child) => Math.max(gap, Math.min(value, extent - child - gap));
+    return {
+        left: clamp(left + gap, outer.width, width),
+        top: clamp(below + height <= outer.height - gap ? below : top - height - gap, outer.height, height)
+    };
+}
+
+export function isConcreteModuleRequest(value) {
+    const plain = text(value).normalize("NFKC").replace(/[\p{P}\s]+$/u, "").toLowerCase();
+    return Boolean(plain) && !/^\p{Nd}+$/u.test(plain)
+        && !["嗯", "哦", "好", "好的", "可以", "ok", "测试", "test", "你好", "hello", "hi",
+            "优化一下", "修改一下", "改一下"].includes(plain);
+}
+
+export function moduleCancelIdentity(task) {
+    if (!task || task.finishedAt || task.submitting) return "";
+    return task.sessionId ? (candidateBuilding.has(task.session?.buildStatus) && task.session?.buildId
+        ? task.sessionId + ":" + task.session.buildId : "") : task.taskId;
+}
+
+export function moduleCancelDecision(task, key, now = Date.now()) {
+    if (!key || key !== moduleCancelIdentity(task) || task.stopping || task.cancelAccepted) return "ignore";
+    return task.cancelConfirm?.key === key && now < task.cancelConfirm.expires ? "cancel" : "confirm";
+}
+
+export function isModuleSubmitKey(event) {
+    return event.key === "Enter" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
+        && !event.isComposing && event.keyCode !== 229;
+}
+
+export function previewAnnotationBasis(kind, viewport) {
+    if (kind !== "installed" && kind !== "candidate") {
+        return "坐标基准：当前示意预览画布，仅表示大致区域，不是模块页面或元素的可执行坐标。";
+    }
+    const size = Number.isInteger(viewport?.width) && viewport.width > 0
+        && Number.isInteger(viewport?.height) && viewport.height > 0
+        ? "，提交时可视区为 " + viewport.width + " × " + viewport.height + " CSS px" : "";
+    return "坐标基准：" + (kind === "installed" ? "当前运行版本" : "当前候选版本")
+        + "的模块预览 iframe 可视区（" + "左上角为原点，x 向右、y 向下"
+        + size + "）。x 按可视区宽度计，y 按可视区高度计；矩形给出左上和右下两点。"
+        + "百分比不是内部卡片、面板或滚动文档的百分比，不可原样套到这些容器。";
+}
+
+export function updatePreviewNoteRegion(notes, id, region) {
+    return validPreviewNoteRegion(region) && region.width > 0 && region.height > 0
+        ? notes.map((note) => note.id === id ? { ...note, region } : note)
+        : notes;
+}
+
+function validPreviewNoteRegion(region) {
+    return ["x", "y", "width", "height"].every((field) =>
+        Number.isFinite(region?.[field]) && region[field] >= 0 && region[field] <= 1)
+        && region.x + region.width <= 1.000001 && region.y + region.height <= 1.000001;
+}
+
+export function preparePreviewAnnotationRequest(draft, notes, basis, replacing = false) {
+    const instruction = !replacing ? draft.trim() : [draft.trim(), notes.length
+        ? "以以下完整的界面批注替换上一版的界面批注；不再保留已删除的批注要求。"
+        : "上一版的界面批注已全部移除；不再按那些批注要求改动。"].filter(Boolean).join("\n\n");
+    if (notes.length) return mergePreviewAnnotationDraft(instruction, notes, basis);
+    const excess = Math.max(0, instruction.length - MODULE_PROMPT_LIMIT);
+    return { draft: excess ? draft : instruction, excess };
+}
+
+export function mergePreviewAnnotationDraft(draft, notes, basis = {}) {
+    const original = draft.trimEnd();
+    const content = "界面批注：\n" + previewAnnotationBasis(basis.kind, basis.viewport)
+        + "\n" + previewAnnotationText(notes);
+    const next = original ? original + "\n\n" + content : content;
+    const excess = Math.max(0, next.length - MODULE_PROMPT_LIMIT);
+    return { draft: excess ? draft : next, excess };
 }
 
 function readCandidateSelection() {
@@ -259,7 +371,12 @@ export function normalizeCodegenSession(input) {
         moduleId: text(input.moduleId),
         summary: text(input.summary),
         status: text(input.status, "GENERATED"),
+        candidateNumber: Number.isSafeInteger(input.candidateNumber) && input.candidateNumber > 0
+            ? input.candidateNumber : null,
+        repairState: text(input.repairState, "NONE"),
         buildStatus: text(input.buildStatus, "PENDING"),
+        buildId: text(input.buildId),
+        buildCancelling: input.buildCancelling === true,
         buildMessage: text(input.buildMessage),
         previewStatus: text(input.previewStatus, "STOPPED"),
         previewUrl: text(input.previewUrl),
@@ -330,10 +447,13 @@ export function generationProgress(task, session) {
     const producing = task?.stage === "MODEL_OUTPUT" && !session;
     const current = Math.max(0, GENERATION_STAGES.findIndex(([stage]) =>
         stage === (session ? "BUILDING" : producing ? "WAITING_FOR_MODEL" : task?.stage)));
-    const stopped = Boolean(task?.cancelled || task?.noCandidate);
+    const asking = Boolean(task?.question && !task.dismissedQuestion);
+    const cancelled = build === "CANCELLED" || Boolean(task?.cancelled && task.mode === "module");
+    const stopped = Boolean(cancelled || task?.cancelled || task?.noCandidate || task?.question);
     const failed = build === "FAILED" || Boolean(task?.error);
     const ready = build === "READY";
-    const stage = task?.noCandidate ? "未生成候选" : stopped ? "已停止" : build === "FAILED" ? "候选构建失败" : failed ? "生成失败" : ready ? "候选就绪"
+    const stage = asking ? "等待回答" : task?.question ? "追问已取消"
+        : task?.noCandidate ? "未生成候选" : cancelled ? "已取消" : stopped ? "已停止" : build === "FAILED" ? "候选构建失败" : failed ? "生成失败" : ready ? "候选就绪"
         : build === "QUEUED" || build === "PENDING" ? "排队构建"
         : build === "BUILDING" ? "正在构建"
         : producing ? "模型正在生成" : GENERATION_STAGES[current][1];
@@ -401,6 +521,8 @@ export function normalizeCodegenSessions(input) {
             buildStatus: text(session?.buildStatus, "PENDING"),
             previewStatus: text(session?.previewStatus, "STOPPED"),
             stepCount: Number(session?.stepCount) || 0,
+            candidateNumber: Number.isSafeInteger(session?.candidateNumber) && session.candidateNumber > 0
+                ? session.candidateNumber : null,
             createdAt: text(session?.createdAt),
             updatedAt: text(session?.updatedAt)
         }))
@@ -412,12 +534,9 @@ export function normalizeCodegenSessions(input) {
 export function moduleCandidateVersions(input, moduleId) {
     if (!moduleId) return [];
     return normalizeCodegenSessions(input)
-        .filter((session) => session.mode === "module" && session.moduleId === moduleId
-            && (isReadyModuleCandidate(session) || session.status === "APPLIED"))
-        .sort((left, right) => sessionTimestamp(left.createdAt) - sessionTimestamp(right.createdAt)
-            || left.sessionId.localeCompare(right.sessionId))
-        .map((session, index) => ({ ...session, number: index + 1 }))
-        .reverse();
+        .filter((session) => session.mode === "module" && session.moduleId === moduleId && session.candidateNumber)
+        .map((session) => ({ ...session, number: session.candidateNumber, selectable: isReadyModuleCandidate(session) }))
+        .sort((left, right) => right.number - left.number || left.sessionId.localeCompare(right.sessionId));
 }
 
 function isReadyModuleCandidate(session) {
@@ -680,7 +799,7 @@ export function previewAnnotationRegion(bounds, from, to = from) {
 }
 
 export function previewAnnotationText(notes) {
-    const percentage = (value) => Math.round(value * 100) + "%";
+    const percentage = (value) => Number((value * 100).toFixed(2)) + "%";
     return notes.map(({ region, comment }, index) => {
         const start = percentage(region.x) + ", " + percentage(region.y);
         const area = region.width && region.height
@@ -721,7 +840,7 @@ export default async function mount(root, context) {
         showPlanStatus: planStatusEnabled(),
         generationView: latestGeneration?.mode === "module" && (latestGeneration.planning === false
             || latestGeneration.planTaskId && !latestGeneration.planning) ? "build" : "plan",
-        modulePrompt: running && latestGeneration.mode === "module" ? latestGeneration.prompt ?? "" : "",
+        modulePrompt: running && latestGeneration.mode === "module" ? latestGeneration.submittedDraft ?? "" : "",
         motionPrompt: latestGeneration?.mode === "motion" ? latestGeneration.prompt ?? "" : "",
         status: "",
         session: null,
@@ -787,6 +906,8 @@ export default async function mount(root, context) {
     let previewMarking = false;
     let previewNoteEdit = null;
     let previewGesture = null;
+    let previewNoteReselectId = null;
+    const submittedPreviewNotes = new Map();
 
     function icon(name, size = 17) {
         const holder = make("span", "module-codegen-ui-icon");
@@ -1089,7 +1210,10 @@ export default async function mount(root, context) {
                     || candidate.sessionId !== version.sessionId) {
                 throw new Error("这个候选版本已不可用，请选择其他版本。");
             }
-            if (state.generation?.mode === "module") latestGeneration = state.generation = null;
+            if (state.generation?.mode === "module") {
+                forgetGenerationResume(state.generation);
+                latestGeneration = state.generation = null;
+            }
             activateModuleCandidate(candidate);
             notify("已切换到候选版本 V" + version.number + "，正式模块未更改。");
         } catch (error) {
@@ -1219,24 +1343,58 @@ export default async function mount(root, context) {
     function markGenerationCancelled(task) {
         task.cancelled = true;
         task.reconnecting = false;
-        finishGeneration(task);
+        finishGeneration(task, task.mode === "module" ? "已取消" : undefined);
+    }
+
+    function confirmModuleCancellation(task, key) {
+        if (state.generation !== task) return;
+        const decision = moduleCancelDecision(task, key);
+        if (decision === "ignore") return;
+        if (decision === "cancel") {
+            task.cancelConfirm = null;
+            void stopGeneration(task);
+            return;
+        }
+        const confirmation = { key, expires: Date.now() + 4000 };
+        task.cancelConfirm = confirmation;
+        render();
+        root.querySelector("[data-module-codegen-submit]")?.focus({ preventScroll: true });
+        globalThis.setTimeout(() => {
+            if (state.generation !== task || task.cancelConfirm !== confirmation) return;
+            task.cancelConfirm = null;
+            if (root.isConnected) render();
+        }, 4000);
     }
 
     async function stopGeneration(task) {
         if (task.finishedAt || task.submitting || task.stopping) return;
         task.stopping = true;
+        if (task.buildAfterPlan) {
+            task.buildAfterPlan = false;
+            saveGenerationResume(task);
+        }
         render();
         try {
+            if (task.sessionId) {
+                const result = await request(`/api/codegen/sessions/${encodeURIComponent(task.sessionId)}/cancel-build`, {
+                    method: "POST", action: "stop-codegen", taskId: task.session.buildId, signal: AbortSignal.timeout(8000)
+                });
+                task.cancelAccepted = result.accepted === true;
+                if (!result.accepted && !task.finishedAt) notify("该次构建已结束或正在收尾，未取消。");
+                return;
+            }
             const current = await request(`/api/codegen/tasks/${task.taskId}/cancel`, {
                 method: "POST",
                 action: "stop-codegen",
                 signal: AbortSignal.timeout(8000)
             });
-            if (state.generation === task && (current.status === "CANCELLED" || (task.planning && current.status === "PLANNED"))) {
+            if (state.generation === task && current.status === "CANCELLED") {
                 task.planTaskId = "";
                 task.stage = current.stage;
                 task.events = listOf(current.events);
                 markGenerationCancelled(task);
+            } else if (current.status === "GENERATED" && task.mode === "module" && !task.finishedAt) {
+                notify("已进入本地构建。如需停止，请确认取消当前构建。");
             }
         } catch (error) {
             if (root.isConnected && state.generation === task && !task.finishedAt) {
@@ -1287,7 +1445,22 @@ export default async function mount(root, context) {
                             return;
                         }
                         task.planTaskId = task.taskId;
+                        const version = activePlanVersion();
+                        const continueToBuild = shouldAutoBuildModulePlan(task, version, state);
+                        if (task.previewNotesSnapshot && version?.id === task.planTaskId) {
+                            rememberPreviewNotes(version.id, task.previewNotesSnapshot);
+                        }
                         if (state.modulePrompt === task.submittedDraft) state.modulePrompt = "";
+                        finishGeneration(task);
+                        if (continueToBuild) {
+                            await startPlanBuild(task);
+                            return;
+                        }
+                    } else if (current.status === "NEEDS_CLARIFICATION") {
+                        task.question = current.message;
+                        task.answer = "";
+                        task.plan = [];
+                        task.previewFrame = null;
                         finishGeneration(task);
                     } else if (current.status === "FAILED") {
                         task.error = current.message;
@@ -1300,6 +1473,7 @@ export default async function mount(root, context) {
                         markGenerationCancelled(task);
                     }
                     task.sessionId = current.sessionId;
+                    if (task.sessionId && !task.finishedAt) saveGenerationResume(task);
                 }
                 if (task.sessionId) {
                     const payload = await request(
@@ -1323,7 +1497,9 @@ export default async function mount(root, context) {
                             || (moduleTargetUnchanged && !state.sourceSessionId))) {
                         applySession(payload);
                     }
-                    if (task.session.buildStatus === "FAILED") {
+                    if (task.session.buildStatus === "CANCELLED") {
+                        markGenerationCancelled(task);
+                    } else if (task.session.buildStatus === "FAILED") {
                         finishGeneration(task, task.session.buildMessage || "候选构建失败。", true);
                     } else if (task.session.buildStatus === "READY") {
                         finishGeneration(task, "候选构建完成，可以启动镜像预览。");
@@ -1356,9 +1532,21 @@ export default async function mount(root, context) {
         }, task.reconnecting ? 2000 : 900);
     }
 
-    async function startGeneration(kind, planning) {
-        const prompt = text(kind === "module" ? state.modulePrompt : state.motionPrompt);
+    async function startGeneration(kind, planning, buildAfterPlan = false) {
+        const submittedDraft = kind === "module" ? state.modulePrompt : null;
+        const previewRequest = kind === "module" ? previewNoteRequest(submittedDraft) : null;
+        const prompt = text(previewRequest?.draft ?? state.motionPrompt);
+        if (previewRequest?.excess) {
+            notify("需求和批注合计超过 8,000 字符，请缩短后再提交。", { error: true });
+            render();
+            return;
+        }
         if (!prompt || state.busy || (kind === "module" && state.readingAttachments)) return;
+        if (kind === "module" && !isConcreteModuleRequest(submittedDraft) && !previewRequest.concreteNotes) {
+            notify("请说明要改什么，例如「给列表加搜索」。", { error: true });
+            render();
+            return;
+        }
         const moduleTarget = state.moduleTarget;
         const sourceSessionId = kind === "module" ? state.sourceSessionId : "";
         const attachments = kind === "module" ? state.attachments : [];
@@ -1377,7 +1565,8 @@ export default async function mount(root, context) {
         if (attachments.length && !await confirmAttachments(attachments, settings, modelSource, model || settings?.model)) return;
         if (!root.isConnected || state.mode !== kind || state.busy) return;
         if (kind === "module" && (moduleTarget !== state.moduleTarget
-                || sourceSessionId !== state.sourceSessionId || state.planOperation || activePlanVersion())) return;
+                || sourceSessionId !== state.sourceSessionId || state.planOperation || activePlanVersion()
+                || submittedDraft !== state.modulePrompt || previewNoteRequest(submittedDraft).draft !== prompt)) return;
         if (kind === "module" && (modelSource !== state.modelSource
                 || modelSettingsVersion !== state.modelSettings?.settingsVersion)) {
             notify("模型配置已变更，请重新确认后提交。", { error: true });
@@ -1389,13 +1578,15 @@ export default async function mount(root, context) {
             state.generationView = planning ? "plan" : "build";
         }
         if (attachments.length) state.attachments = [];
-        const repairAttempts = kind === "module" && state.contractRepair ? (state.repairLimit || 3) : 0;
         const task = {
             taskId: globalThis.crypto.randomUUID(),
             mode: kind,
             planning: kind === "module" && planning,
+            buildAfterPlan: kind === "module" && planning && buildAfterPlan,
             prompt,
-            submittedDraft: kind === "module" ? state.modulePrompt : null,
+            submittedDraft,
+            previewNotesSnapshot: previewRequest?.snapshot,
+            originalAttachments: attachments,
             moduleTarget,
             sourceSessionId,
             motionTarget: state.motionTarget,
@@ -1426,7 +1617,7 @@ export default async function mount(root, context) {
                     prompt,
                     ...(kind === "module" ? {
                         ...(sourceSessionId ? { sourceSessionId } : {}),
-                        interactivePreview: true, repairAttempts,
+                        interactivePreview: true,
                         ...(model ? { model } : {}),
                         ...(reasoningEffort ? { reasoningEffort } : {}),
                         ...(attachments.length ? { attachments, attachmentsConfirmed: true } : {}),
@@ -1486,7 +1677,7 @@ export default async function mount(root, context) {
         const task = {
             taskId: globalThis.crypto.randomUUID(),
             mode: "module",
-            prompt: planTask.prompt,
+            prompt: planTask.prompt ?? active.prompt,
             moduleTarget: planTask.moduleTarget,
             sourceSessionId: planTask.sourceSessionId,
             planTaskId: planTask.planTaskId,
@@ -1527,14 +1718,16 @@ export default async function mount(root, context) {
         }
     }
 
-    async function generate(kind, planning = kind === "module") {
+    async function generate(kind, { buildAfterPlan = false } = {}) {
         if (state.busy || (kind === "module" && (!state.planBook || state.planOperation))) return;
 
-        const prompt = text(kind === "module" ? state.modulePrompt : state.motionPrompt);
-        if (!prompt) {
+        const prompt = kind === "module" ? previewNoteRequest(state.modulePrompt).draft : text(state.motionPrompt);
+        if (!prompt && (kind !== "module" || !previewNotes.length)) {
             setStatus("请先输入生成需求。");
             return;
         }
+        const moduleTarget = state.moduleTarget;
+        const sourceSessionId = state.sourceSessionId;
         if (kind === "module") state.moduleSideView = "progress";
         state.status = "正在检查模型配置…";
         render();
@@ -1548,7 +1741,12 @@ export default async function mount(root, context) {
                 return;
             }
             state.status = "";
-            await startGeneration(kind, planning);
+            if (kind === "module" && (state.moduleTarget !== moduleTarget
+                    || state.sourceSessionId !== sourceSessionId)) {
+                render();
+                return;
+            }
+            await startGeneration(kind, kind === "module", buildAfterPlan);
         } catch (error) {
             notify(error.message, { error: true });
             render();
@@ -1616,11 +1814,23 @@ export default async function mount(root, context) {
         state.status = "正在重新构建候选…";
         render();
         try {
-            applySession(await request(
+            const response = await request(
                 `/api/codegen/sessions/${encodeURIComponent(state.session.sessionId)}/rebuild`,
                 { method: "POST", action: "rebuild-codegen" }
-            ), { previewChanged: true });
-            pollSession(state.session.sessionId);
+            );
+            applySession(response, { previewChanged: true });
+            if (state.session.mode === "module") {
+                const task = {
+                    mode: "module", taskId: globalThis.crypto.randomUUID(), planning: false,
+                    moduleTarget: state.moduleTarget, sourceSessionId: state.sourceSessionId,
+                    sessionId: state.session.sessionId, session: state.session, startedAt: Date.now()
+                };
+                latestGeneration = state.generation = task;
+                state.moduleSideView = "progress";
+                saveGenerationResume(task);
+                pollGeneration(task);
+                render();
+            } else pollSession(state.session.sessionId);
         } catch (error) {
             state.busy = false;
             notify(error.message, { error: true });
@@ -1843,7 +2053,10 @@ export default async function mount(root, context) {
             item.append(iconNode, copy);
             item.addEventListener("click", () => {
                 closeModuleMirror();
-                if (state.generation?.mode === "module") latestGeneration = state.generation = null;
+                if (state.generation?.mode === "module") {
+                    forgetGenerationResume(state.generation);
+                    latestGeneration = state.generation = null;
+                }
                 rememberCandidateSelection(sourceSessionId ? { sessionId: sourceSessionId, moduleId: id } : null);
                 state.moduleTarget = id;
                 state.sourceSessionId = sourceSessionId;
@@ -2198,6 +2411,7 @@ export default async function mount(root, context) {
         if (!mirrorViewport?.matches(":modal")) return;
         setPreviewMarking(false);
         previewNoteEdit = null;
+        previewNoteReselectId = null;
         mirrorViewport.close();
         mirrorViewport.setAttribute("open", "");
         syncPreviewAnnotations();
@@ -2225,7 +2439,7 @@ export default async function mount(root, context) {
             mirrorAnnotationUi = viewport ? buildPreviewAnnotationUi() : null;
             if (viewport) {
                 const ui = mirrorAnnotationUi;
-                viewport.append(ui.layer, ui.toolbar, ui.editor);
+                viewport.append(ui.layer, ui.toolbar, ui.dismiss, ui.editor);
                 mirrorResizeObserver?.observe(viewport);
             }
         }
@@ -2269,10 +2483,55 @@ export default async function mount(root, context) {
         try {
             return listOf(JSON.parse(globalThis.sessionStorage.getItem("orderly.preview.notes:" + key)))
                 .filter(({ id, comment, region }) => typeof id === "string" && typeof comment === "string"
-                    && ["x", "y", "width", "height"].every((name) =>
-                        Number.isFinite(region?.[name]) && region[name] >= 0 && region[name] <= 1))
+                    && validPreviewNoteRegion(region))
                 .slice(0, 30);
         } catch { return []; }
+    }
+
+    function currentPreviewNoteBatch() {
+        const source = previewAnnotationSource();
+        if (!source || source !== previewNoteSource) return null;
+        const entry = modulePreviewDraft() ? null : mirror.current;
+        const frame = entry?.frame;
+        return {
+            source, notes: previewNotes, signature: JSON.stringify(previewNotes),
+            basis: { kind: entry?.kind,
+                viewport: frame ? { width: frame.clientWidth, height: frame.clientHeight } : null }
+        };
+    }
+
+    function recordedPreviewNotes(version) {
+        if (!version) return null;
+        try {
+            const saved = JSON.parse(globalThis.sessionStorage.getItem("orderly.preview.plan-notes"));
+            if (saved?.planId === version.id) return saved.snapshot;
+        } catch { /* Storage is optional. */ }
+        return submittedPreviewNotes.get(version.id) ?? null;
+    }
+
+    function rememberPreviewNotes(planId, snapshot) {
+        if (!snapshot) return;
+        submittedPreviewNotes.clear();
+        submittedPreviewNotes.set(planId, snapshot);
+        try {
+            globalThis.sessionStorage.setItem("orderly.preview.plan-notes", JSON.stringify({ planId, snapshot }));
+        } catch { /* The current tab still has the snapshot. */ }
+    }
+
+    function previewNotesChanged(version, batch = currentPreviewNoteBatch()) {
+        if (!batch) return false;
+        const previous = recordedPreviewNotes(version);
+        return previous?.source === batch.source
+            ? previous.signature !== batch.signature : batch.notes.length > 0;
+    }
+
+    function previewNoteRequest(draft, version = null) {
+        const batch = currentPreviewNoteBatch();
+        const changed = previewNotesChanged(version, batch);
+        const notes = changed ? batch.notes : [];
+        const request = preparePreviewAnnotationRequest(draft, notes, batch?.basis, Boolean(version && changed));
+        const snapshot = batch ? { source: batch.source, signature: batch.signature } : recordedPreviewNotes(version);
+        return { ...request, snapshot, concreteNotes: notes.some(({ comment }) => isConcreteModuleRequest(comment)) };
     }
 
     function savePreviewNotes() {
@@ -2286,7 +2545,10 @@ export default async function mount(root, context) {
         previewMarking = enabled;
         previewGesture = null;
         if (!mirrorAnnotationUi) return;
-        const { capture, selection, mode } = mirrorAnnotationUi;
+        const { capture, selection, mode, markingHint } = mirrorAnnotationUi;
+        mode.disabled = state.busy || state.planOperation;
+        markingHint.textContent = "为这条批注拖出新选区";
+        markingHint.hidden = !enabled || !previewNoteReselectId;
         capture.hidden = !enabled;
         selection.hidden = true;
         mode.setAttribute("aria-pressed", String(enabled));
@@ -2302,25 +2564,32 @@ export default async function mount(root, context) {
         layer.style.top = inner.top - outer.top + "px";
         layer.style.width = inner.width + "px";
         layer.style.height = inner.height + "px";
+        if (previewNoteEdit && !mirrorAnnotationUi.editor.hidden) {
+            const { editor } = mirrorAnnotationUi;
+            const position = previewNotePosition(outer, inner, previewNoteEdit.region, editor.offsetWidth, editor.offsetHeight);
+            editor.style.left = position.left + "px";
+            editor.style.top = position.top + "px";
+        }
     }
 
     function syncPreviewAnnotations() {
         if (!mirrorAnnotationUi) return;
         const source = previewAnnotationSource();
-        const { toolbar, layer, editor } = mirrorAnnotationUi;
+        const { toolbar, layer, editor, dismiss } = mirrorAnnotationUi;
         if (source !== previewNoteSource) {
             previewNoteSource = source;
             previewNotes = readPreviewNotes(source);
             previewNoteEdit = null;
+            previewNoteReselectId = null;
             setPreviewMarking(false);
         }
-        const visible = Boolean(source && mirrorViewport.matches(":modal"));
-        toolbar.hidden = layer.hidden = !visible;
-        editor.hidden = !visible || !previewNoteEdit;
-        if (visible) {
-            syncPreviewAnnotationBounds();
-            drawPreviewNotes();
-        }
+        const enlarged = mirrorViewport.matches(":modal");
+        layer.hidden = !source;
+        toolbar.hidden = !source || !enlarged;
+        mirrorAnnotationUi.mode.disabled = state.busy || state.planOperation;
+        editor.hidden = dismiss.hidden = !source || !enlarged || !previewNoteEdit;
+        if (source) syncPreviewAnnotationBounds();
+        drawPreviewNotes();
     }
 
     function placePreviewRegion(node, region) {
@@ -2330,7 +2599,7 @@ export default async function mount(root, context) {
     }
 
     function drawPreviewNotes() {
-        const { marks, append } = mirrorAnnotationUi;
+        const { marks } = mirrorAnnotationUi;
         const rows = previewNotes.map((note, index) => {
             const item = make("div", "module-codegen-ui-preview-note" + (note.region.width ? " is-box" : ""));
             placePreviewRegion(item, note.region);
@@ -2338,23 +2607,141 @@ export default async function mount(root, context) {
             mark.type = "button";
             mark.title = note.comment;
             mark.setAttribute("aria-label", "批注 " + (index + 1) + "：" + note.comment);
-            mark.addEventListener("click", () => editPreviewNote(note));
+            if (note.region.x > .85) mark.classList.add("is-right-edge");
+            if (note.region.y > .85) mark.classList.add("is-bottom-edge");
+            mark.addEventListener("click", () => {
+                openEnlargedPreview();
+                editPreviewNote(note);
+            });
             item.append(mark);
             return item;
         });
         marks.replaceChildren(...rows);
-        append.disabled = !previewNotes.length || state.busy;
-        append.lastElementChild.textContent = "加入生成需求 (" + previewNotes.length + ")";
+        refreshPreviewNoteCards();
+    }
+
+    function buildPreviewNoteCards() {
+        const holder = make("div", "module-codegen-ui-note-shelf");
+        const trigger = button("查看批注 (0)", null, "module-codegen-ui-button is-small module-codegen-ui-note-shelf-trigger");
+        trigger.setAttribute("aria-controls", "module-codegen-note-cards");
+        const flyout = make("div", "module-codegen-ui-note-shelf-flyout");
+        const cards = make("div", "module-codegen-ui-note-shelf-cards");
+        cards.id = "module-codegen-note-cards";
+        cards.setAttribute("aria-label", "预览批注列表");
+        flyout.append(cards);
+        holder.append(trigger, flyout);
+        return holder;
+    }
+
+    function canChangePreviewNotes() {
+        return Boolean(previewNoteSource && previewAnnotationSource() === previewNoteSource && !state.busy && !state.planOperation);
+    }
+
+    function refreshPreviewNoteCards() {
+        const holder = root.querySelector(".module-codegen-ui-note-shelf");
+        if (!holder) return;
+        const trigger = holder.querySelector(".module-codegen-ui-note-shelf-trigger");
+        const cards = holder.querySelector(".module-codegen-ui-note-shelf-cards");
+        const key = JSON.stringify([previewNoteSource, previewNotes, state.busy, state.planOperation]);
+        if (holder.noteRenderKey === key) return;
+        holder.noteRenderKey = key;
+        trigger.lastElementChild.textContent = "查看批注 (" + previewNotes.length + ")";
+        const viewSource = previewNoteSource;
+        const editable = canChangePreviewNotes();
+        const usable = () => editable && viewSource === previewNoteSource && canChangePreviewNotes();
+        const rows = previewNotes.map((note, index) => {
+            const number = String(index + 1);
+            const row = make("article", "module-codegen-ui-note-shelf-card");
+            const numberLabel = make("span", "module-codegen-ui-note-shelf-number", number);
+            const description = button(note.comment, null, "module-codegen-ui-note-shelf-text");
+            description.title = "双击编辑批注 " + number;
+            description.disabled = !editable;
+            const actions = make("div", "module-codegen-ui-note-shelf-actions");
+            const remove = button("×", null, "module-codegen-ui-button is-small");
+            remove.setAttribute("aria-label", "删除批注 " + number);
+            const reselect = button("重新选区", null, "module-codegen-ui-button is-small");
+            reselect.setAttribute("aria-label", "为批注 " + number + " 重新选区");
+            remove.disabled = reselect.disabled = !editable;
+            actions.append(remove, reselect);
+            row.append(numberLabel, description, actions);
+            function beginEditing() {
+                if (!usable() || !description.isConnected) return;
+                const form = make("form", "module-codegen-ui-note-shelf-edit");
+                const input = make("textarea", "module-codegen-ui-input");
+                input.setAttribute("aria-label", "修改批注 " + number);
+                input.value = note.comment;
+                input.maxLength = 500;
+                input.rows = 3;
+                const save = button("确定", null, "module-codegen-ui-button is-small");
+                save.type = "submit";
+                form.append(input, save);
+                description.replaceWith(form);
+                input.focus();
+                input.select();
+                input.addEventListener("keydown", (event) => {
+                    if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
+                        event.preventDefault();
+                        form.replaceWith(description);
+                        description.focus();
+                    } else if (isModuleSubmitKey(event)) {
+                        event.preventDefault();
+                        if (!event.repeat) form.requestSubmit(save);
+                    }
+                });
+                form.addEventListener("submit", (event) => {
+                    event.preventDefault();
+                    const comment = input.value.trim();
+                    if (!usable() || !comment) return;
+                    previewNotes = previewNotes.map((item) => item.id === note.id ? { ...item, comment } : item);
+                    savePreviewNotes();
+                    trigger.focus();
+                    drawPreviewNotes();
+                });
+            }
+            description.addEventListener("dblclick", beginEditing);
+            description.addEventListener("keydown", (event) => {
+                if (event.key === "Enter" && !event.isComposing) {
+                    event.preventDefault();
+                    beginEditing();
+                }
+            });
+            remove.addEventListener("click", () => {
+                if (!usable()) return;
+                previewNotes = previewNotes.filter((item) => item.id !== note.id);
+                savePreviewNotes();
+                trigger.focus();
+                drawPreviewNotes();
+            });
+            reselect.addEventListener("click", () => {
+                if (!usable()) return;
+                openEnlargedPreview();
+                if (!mirrorViewport?.matches(":modal") || !usable()) return;
+                previewNoteEdit = null;
+                syncPreviewAnnotations();
+                previewNoteReselectId = note.id;
+                setPreviewMarking(true);
+                mirrorAnnotationUi.capture.focus({ preventScroll: true });
+            });
+            return row;
+        });
+        cards.replaceChildren(...(rows.length ? rows
+            : [make("p", "module-codegen-ui-empty-small", "当前预览没有批注。可在放大预览中添加。")]));
     }
 
     function editPreviewNote(note) {
         if (!previewNoteSource) return;
+        if (state.busy || state.planOperation || !mirrorViewport?.matches(":modal")) return;
         setPreviewMarking(false);
+        previewNoteReselectId = null;
         previewNoteEdit = note;
-        const { editor, input, remove } = mirrorAnnotationUi;
-        editor.hidden = false;
+        const { editor, input, remove, dismiss, selection } = mirrorAnnotationUi;
+        placePreviewRegion(selection, note.region);
+        selection.hidden = false;
+        selection.classList.toggle("is-point", !note.region.width);
+        editor.hidden = dismiss.hidden = false;
         input.value = note.comment ?? "";
         remove.hidden = !note.id;
+        syncPreviewAnnotationBounds();
         input.focus({ preventScroll: true });
     }
 
@@ -2374,10 +2761,14 @@ export default async function mount(root, context) {
         const mode = button("批注", "file", "module-codegen-ui-button is-small");
         mode.setAttribute("aria-pressed", "false");
         mode.title = "在预览上点击或拖框，添加本地批注";
-        const append = button("加入生成需求 (0)", "check-plain", "module-codegen-ui-button is-small");
-        append.disabled = true;
-        toolbar.append(mode, append);
+        const markingHint = make("span", "module-codegen-ui-empty-small");
+        markingHint.setAttribute("role", "status");
+        markingHint.hidden = true;
+        toolbar.append(mode, markingHint);
 
+        const dismiss = make("div", "module-codegen-ui-preview-note-dismiss");
+        dismiss.hidden = true;
+        dismiss.setAttribute("aria-hidden", "true");
         const editor = make("form", "module-codegen-ui-preview-note-editor");
         editor.hidden = true;
         const label = make("label", "module-codegen-ui-label", "批注内容");
@@ -2387,35 +2778,37 @@ export default async function mount(root, context) {
         input.placeholder = "比如：把这个按钮移到右侧";
         label.append(input);
         const actions = make("div", "module-codegen-ui-inline-actions");
-        const save = button("保存", "check-plain", "module-codegen-ui-button is-small is-primary");
+        const save = button("确定", "check-plain", "module-codegen-ui-button is-small is-primary");
         save.type = "submit";
-        const cancel = button("取消", null, "module-codegen-ui-button is-small");
         const remove = button("删除批注", "trash", "module-codegen-ui-button is-small");
-        actions.append(save, cancel, remove);
+        actions.append(save, remove);
         editor.append(label, actions);
 
         const closeEditor = () => {
             previewNoteEdit = null;
-            editor.hidden = true;
+            editor.hidden = dismiss.hidden = true;
+            selection.hidden = true;
             mode.focus({ preventScroll: true });
         };
         const begin = (region) => {
-            if (region && previewNotes.length < 30) editPreviewNote({ region, comment: "" });
+            if (!region || previewAnnotationSource() !== previewNoteSource || state.busy || state.planOperation) return;
+            if (previewNoteReselectId) {
+                if (!region.width || !region.height) return; // Only a completed drag replaces an existing region.
+                previewNotes = updatePreviewNoteRegion(previewNotes, previewNoteReselectId, region);
+                previewNoteReselectId = null;
+                savePreviewNotes();
+                setPreviewMarking(false);
+                drawPreviewNotes();
+                mode.focus({ preventScroll: true });
+            } else if (previewNotes.length < 30) {
+                editPreviewNote({ region, comment: "" });
+            } else notify("最多保存 30 条预览批注。", { error: true });
         };
         mode.addEventListener("click", () => {
             if (previewNoteEdit) closeEditor();
+            previewNoteReselectId = null;
             setPreviewMarking(!previewMarking);
             if (previewMarking) capture.focus({ preventScroll: true });
-        });
-        append.addEventListener("click", () => {
-            if (!previewNotes.length || state.busy || previewAnnotationSource() !== previewNoteSource) return;
-            const content = "界面批注（坐标从预览左上角起算）：\n" + previewAnnotationText(previewNotes);
-            const draft = state.modulePrompt.trimEnd();
-            state.modulePrompt = draft ? draft + "\n\n" + content : content;
-            closeEnlargedPreview();
-            render();
-            root.querySelector(".module-codegen-ui-module-input textarea")?.focus();
-            notify("批注已加入需求草稿，尚未提交。");
         });
         editor.addEventListener("submit", (event) => {
             event.preventDefault();
@@ -2428,7 +2821,18 @@ export default async function mount(root, context) {
             closeEditor();
             drawPreviewNotes();
         });
-        cancel.addEventListener("click", closeEditor);
+        dismiss.addEventListener("click", closeEditor);
+        editor.addEventListener("focusout", (event) => {
+            if (previewNoteEdit && event.relatedTarget && !editor.contains(event.relatedTarget)) closeEditor();
+        });
+        let composing = false;
+        input.addEventListener("compositionstart", () => { composing = true; });
+        input.addEventListener("compositionend", () => { composing = false; });
+        input.addEventListener("keydown", (event) => {
+            if (composing || !isModuleSubmitKey(event)) return;
+            event.preventDefault();
+            if (!event.repeat) editor.requestSubmit(save);
+        });
         remove.addEventListener("click", () => {
             const id = previewNoteEdit?.id;
             if (!id || previewAnnotationSource() !== previewNoteSource) return;
@@ -2447,6 +2851,7 @@ export default async function mount(root, context) {
             if (previewGesture?.id !== event.pointerId) return;
             const region = previewAnnotationRegion(layer.getBoundingClientRect(), previewGesture.start, point(event));
             if (!region) return;
+            selection.classList.remove("is-point");
             selection.hidden = !region.width;
             placePreviewRegion(selection, region);
         });
@@ -2464,7 +2869,7 @@ export default async function mount(root, context) {
         capture.addEventListener("click", (event) => {
             if (event.detail === 0 && previewMarking) begin({ x: .5, y: .5, width: 0, height: 0 });
         });
-        return { layer, toolbar, editor, capture, marks, mode, selection, append, input, remove };
+        return { layer, toolbar, editor, dismiss, capture, marks, mode, selection, markingHint, input, remove };
     }
 
     function buildPlanHistory() {
@@ -2530,9 +2935,13 @@ export default async function mount(root, context) {
                 if (version.sessionId === currentId) {
                     row.setAttribute("aria-current", "true");
                     row.append(make("span", "module-codegen-ui-version-chip",
-                        version.status === "APPLIED" ? "已应用 · 当前记录" : "当前版本"));
+                        version.status === "APPLIED" ? "已应用 · 当前记录"
+                            : version.selectable ? "当前版本" : "当前记录 · 不可回退"));
                 } else if (version.status === "APPLIED") {
                     row.append(make("span", "module-codegen-ui-version-chip", "已应用"));
+                } else if (!version.selectable) {
+                    row.append(make("span", "module-codegen-ui-version-chip",
+                        candidateBuilding.has(version.buildStatus) ? "重建中" : "不可回退"));
                 } else {
                     const label = currentNumber && version.number < currentNumber ? "回退到此版本" : "切换到此版本";
                     const select = button(label, "route", "module-codegen-ui-button is-small");
@@ -2617,7 +3026,33 @@ export default async function mount(root, context) {
         return panel;
     }
 
-    function buildModulePreviewPanel() {
+    function buildModuleClarification(awaiting) {
+        if (!awaiting) return null;
+        const question = make("div", "module-codegen-ui-clarification");
+        question.dataset.task = awaiting.taskId;
+        const message = make("p", "", awaiting.question);
+        message.id = "module-codegen-clarification-question";
+        message.tabIndex = 0;
+        question.append(message);
+        const cancel = button("取消", null, "module-codegen-ui-button is-small");
+        cancel.addEventListener("click", () => {
+            if (state.generation !== awaiting || state.busy) return;
+            awaiting.dismissedQuestion = true;
+            forgetGenerationResume(awaiting);
+            void request(`/api/codegen/tasks/${encodeURIComponent(awaiting.taskId)}/cancel`, {
+                method: "POST", action: "stop-codegen", signal: AbortSignal.timeout(8000)
+            }).catch(() => { /* The discarded question cannot be answered from the composer. */ });
+            if (awaiting.originalAttachments?.length && !state.attachments.length) {
+                state.attachments = awaiting.originalAttachments;
+            }
+            render();
+            root.querySelector(".module-codegen-ui-module-entry")?.focus();
+        });
+        question.append(cancel);
+        return question;
+    }
+
+    function buildModulePreviewPanel(awaiting) {
         const panel = make("section", "module-codegen-ui-preview-panel");
         const head = make("header", "module-codegen-ui-panel-head");
         head.append(make("strong", "", "预览"));
@@ -2706,6 +3141,8 @@ export default async function mount(root, context) {
         viewport.append(draft, expand, frames, exit);
         body.append(viewport);
         panel.append(head, body, status);
+        const clarification = buildModuleClarification(awaiting);
+        if (clarification) panel.append(clarification);
         return panel;
     }
 
@@ -3084,10 +3521,23 @@ export default async function mount(root, context) {
         }
     }
 
-    async function reviseModulePlan(version) {
+    async function reviseModulePlan(version, { buildAfterPlan = false } = {}) {
         if (state.busy || state.planOperation || activePlanVersion()?.id !== version.id) return;
         if (hasUnsavedPlanComments(version)) {
             notify("请先保存步骤批注。", { error: true });
+            render();
+            return;
+        }
+        const notesChanged = previewNotesChanged(version);
+        const draft = buildAfterPlan && isStartBuildCommand(state.modulePrompt) ? "" : state.modulePrompt;
+        const previewRequest = previewNoteRequest(draft, version);
+        if (previewRequest.excess) {
+            notify("需求和批注合计超过 8,000 字符，请缩短后再提交。", { error: true });
+            render();
+            return;
+        }
+        if (!notesChanged && (text(draft) || !listOf(version.reviews).length) && !isConcreteModuleRequest(draft)) {
+            notify("请说明要改什么，或保存具体的步骤批注。", { error: true });
             render();
             return;
         }
@@ -3098,6 +3548,8 @@ export default async function mount(root, context) {
             sourceSessionId: state.sourceSessionId,
             planning: true,
             prompt: version.prompt || "",
+            buildAfterPlan,
+            previewNotesSnapshot: previewRequest.snapshot,
             submittedDraft: state.modulePrompt,
             stage: "PREPARING",
             startedAt: Date.now(),
@@ -3112,7 +3564,7 @@ export default async function mount(root, context) {
         const path = `/api/codegen/plans/${encodeURIComponent(version.id)}/revise`;
         const options = {
             method: "POST", action: "generate-codegen", taskId: task.taskId,
-            body: planRevisionBody(task.submittedDraft)
+            body: planRevisionBody(previewRequest.draft)
         };
         try {
             try {
@@ -3135,6 +3587,48 @@ export default async function mount(root, context) {
             }
             if (root.isConnected && state.generation === task) render();
         }
+    }
+
+    async function answerModuleQuestion(parent) {
+        const answer = text(parent.answer);
+        if (!answer || state.busy || state.generation !== parent || !parent.question) return;
+        const task = {
+            taskId: globalThis.crypto.randomUUID(), mode: "module", planning: parent.planning,
+            buildAfterPlan: parent.buildAfterPlan === true,
+            previewNotesSnapshot: parent.previewNotesSnapshot,
+            moduleTarget: parent.moduleTarget, sourceSessionId: parent.sourceSessionId, prompt: parent.prompt,
+            submittedDraft: parent.submittedDraft, originalAttachments: parent.originalAttachments,
+            stage: "PREPARING", startedAt: Date.now(), submitting: true
+        };
+        state.busy = true;
+        latestGeneration = state.generation = task;
+        render();
+        const path = `/api/codegen/tasks/${encodeURIComponent(parent.taskId)}/answer`;
+        const submit = () => request(path, {
+            method: "POST", action: "generate-codegen", taskId: task.taskId, body: { answer },
+            signal: AbortSignal.timeout(8000)
+        });
+        try {
+            try { await submit(); } catch (error) {
+                if (!retryableGenerationError(error)) throw error;
+                await submit();
+            }
+        } catch (error) {
+            if (retryableGenerationError(error)) task.reconnecting = true;
+            else {
+                state.busy = false;
+                latestGeneration = state.generation = parent;
+                if (error.status === 409) parent.question = "";
+                notify(error.message, { error: true });
+                render();
+                return;
+            }
+        } finally {
+            task.submitting = false;
+        }
+        saveGenerationResume(task);
+        pollGeneration(task);
+        if (root.isConnected && state.generation === task) render();
     }
 
     async function clearModulePlan(version) {
@@ -3385,7 +3879,7 @@ export default async function mount(root, context) {
         focusClearPlanControl();
     }
 
-    function buildModulePromptPanel() {
+    function buildModulePromptPanel(awaiting) {
         const configured = state.modelSettings?.configured === true;
         const panel = make("section", "module-codegen-ui-module-prompt-panel");
         const head = make("header", "module-codegen-ui-composer-head");
@@ -3394,7 +3888,11 @@ export default async function mount(root, context) {
             make("h2", "", "生成需求"),
             make("span", "", moduleTargetLabel())
         );
-        const badge = modulePromptBadge(configured, moduleGenerationTask(), state.session);
+        const activeTask = moduleGenerationTask();
+        const running = activeTask && !activeTask.finishedAt ? activeTask : null;
+        const cancelKey = moduleCancelIdentity(running);
+        const cancelling = running?.stopping || running?.cancelAccepted || running?.session?.buildCancelling;
+        const badge = modulePromptBadge(configured, activeTask, state.session);
         head.append(title, make("span", `module-codegen-ui-badge${badge.ready ? " is-ready" : ""}`, badge.label));
 
         const body = make("div", "module-codegen-ui-module-prompt-body");
@@ -3406,7 +3904,7 @@ export default async function mount(root, context) {
         const canBuild = !needsReplan && canStartPlannedBuild(task);
         const workflow = make("button", "module-codegen-ui-button is-small module-codegen-ui-module-workflow");
         workflow.type = "button";
-        workflow.disabled = state.busy || state.planOperation || needsReplan;
+        workflow.disabled = state.busy || state.planOperation || needsReplan || Boolean(awaiting);
         workflow.setAttribute("aria-label", building ? "当前为构建，点击切换到计划" : "当前为计划，点击切换到构建");
         for (const [view, label] of [["plan", "计划"], ["build", "构建"]]) {
             const segment = make("span", view === state.generationView ? "is-active" : "", label);
@@ -3420,47 +3918,19 @@ export default async function mount(root, context) {
         });
         const workflowGroup = make("div", "module-codegen-ui-module-workflow-group");
         if (configured && building && !version && !state.busy) {
-            const advice = make("span", "module-codegen-ui-module-workflow-advice", "建议先计划再构建");
+            const advice = make("span", "module-codegen-ui-module-workflow-advice", "将先生成计划，再自动构建");
             advice.id = "module-codegen-workflow-advice";
             workflowGroup.append(advice);
         }
-        if (state.planBook && (version || !state.planBook.activePlanId)) {
+        if (!awaiting && state.planBook && (version || !state.planBook.activePlanId)) {
             workflowGroup.append(buildClearPlanControl(version));
         }
         workflowGroup.append(workflow);
-        options.append(workflowGroup);
-        if (configured && !version) {
-            const repair = make("button", "module-codegen-ui-button is-small",
-                state.contractRepair ? "自动修复：开" : "自动修复：关");
-            repair.type = "button";
-            repair.disabled = state.busy || state.planOperation;
-            repair.title = "开启后，每个可定位的契约或编译错误最多额外调用所选模型 3 次，整单最多 6 次；默认关闭。";
-            repair.setAttribute("aria-pressed", String(Boolean(state.contractRepair)));
-            repair.addEventListener("click", () => {
-                state.contractRepair = !state.contractRepair;
-                render();
-            });
-            options.append(repair);
-            if (state.contractRepair) {
-                const limit = make("select", "module-codegen-ui-button is-small");
-                limit.setAttribute("aria-label", "每个错误的自动修复次数");
-                limit.disabled = state.busy || state.planOperation;
-                for (const count of [1, 2, 3]) {
-                    const option = make("option", "", count + " 次/错误");
-                    option.value = String(count);
-                    limit.append(option);
-                }
-                limit.value = String(state.repairLimit || 3);
-                limit.addEventListener("change", () => {
-                    state.repairLimit = Number(limit.value);
-                });
-                options.append(limit);
-            }
-        }
+        options.append(buildPreviewNoteCards(), workflowGroup);
         const composer = make("div", "module-codegen-ui-module-input");
         const attachment = make("button", "module-codegen-ui-button is-small", "添加附件");
         attachment.type = "button";
-        attachment.disabled = !configured || state.busy || state.planOperation || state.readingAttachments || Boolean(version);
+        attachment.disabled = !configured || state.busy || state.planOperation || state.readingAttachments || Boolean(version || awaiting);
         const picker = make("input", "");
         picker.type = "file";
         picker.accept = ".txt,.md,.json";
@@ -3474,24 +3944,30 @@ export default async function mount(root, context) {
         prompt.classList.add("module-codegen-ui-module-entry");
         if (configured) {
             prompt.setAttribute("aria-label", "需求描述");
-            prompt.maxLength = 8000;
-            prompt.value = state.modulePrompt;
+            prompt.maxLength = MODULE_PROMPT_LIMIT;
+            prompt.value = awaiting ? awaiting.answer : state.modulePrompt;
             prompt.disabled = state.planOperation;
-            prompt.placeholder = version ? "说明希望怎样调整计划" : state.sourceSessionId
+            if (awaiting) {
+                prompt.setAttribute("aria-label", "回答追问");
+                prompt.setAttribute("aria-describedby", "module-codegen-clarification-question");
+            }
+            prompt.placeholder = awaiting ? "输入回答" : version ? "说明希望怎样调整计划" : state.sourceSessionId
                 ? "描述希望在当前候选上修改什么" : "描述模块功能、接口、风险确认和界面要求";
             prompt.addEventListener("input", () => {
-                state.modulePrompt = prompt.value;
+                if (awaiting) awaiting.answer = prompt.value;
+                else state.modulePrompt = prompt.value;
                 generateButton.lastElementChild.textContent = buttonLabel();
                 generateButton.disabled = submitDisabled();
                 const clearButton = workflowGroup.querySelector(".module-codegen-ui-clear-plan > button");
                 if (clearButton) clearButton.disabled = clearPlanDisabled(version);
             });
+            let composing = false;
+            prompt.addEventListener("compositionstart", () => { composing = true; });
+            prompt.addEventListener("compositionend", () => { composing = false; });
             prompt.addEventListener("keydown", (event) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229
-                        && isStartBuildCommand(prompt.value)) {
-                    event.preventDefault();
-                    if (!generateButton.disabled) generateButton.click();
-                }
+                if (composing || !isModuleSubmitKey(event)) return;
+                event.preventDefault();
+                if (!running && !event.repeat && !generateButton.disabled) generateButton.click();
             });
         } else {
             prompt.setAttribute("aria-label", "DeepSeek API Key");
@@ -3502,21 +3978,43 @@ export default async function mount(root, context) {
             });
         }
         const buttonLabel = () => {
+            if (running) {
+                if (cancelling) return "取消中…";
+                if (cancelKey && running.cancelConfirm?.key === cancelKey && Date.now() < running.cancelConfirm.expires) return "确认？";
+                return running.planning ? "取消计划" : "取消构建";
+            }
+            if (awaiting) return "回答";
             if (!configured) return "接入";
             if (needsReplan) return "重新计划";
             if (building) return "开始构建";
             return version ? "修改计划" : "生成计划";
         };
-        const submitDisabled = () => state.busy || state.planOperation || state.readingAttachments
-            || (configured && (!state.planBook || state.planReadError || (building && version && !canBuild)));
+        const submitDisabled = () => running
+            ? !cancelKey || Boolean(cancelling)
+            : awaiting ? !text(awaiting.answer) || state.busy || state.planOperation
+            : state.busy || state.planOperation || state.readingAttachments
+            || (configured && (state.modulePrompt.length > MODULE_PROMPT_LIMIT
+                || !state.planBook || state.planReadError || (building && version && !canBuild && !previewNotesChanged(version))));
         const generateButton = button(buttonLabel(), "spark", "module-codegen-ui-button is-primary");
         generateButton.disabled = submitDisabled();
+        generateButton.dataset.moduleCodegenSubmit = "";
+        generateButton.addEventListener("keydown", (event) => {
+            if (running && event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+        });
         if (workflowGroup.querySelector("#module-codegen-workflow-advice")) {
             generateButton.setAttribute("aria-describedby", "module-codegen-workflow-advice");
         }
-        generateButton.addEventListener("click", () => {
-            if (!configured) {
+        generateButton.addEventListener("click", (event) => {
+            if (running) {
+                if (event.detail > 1) return;
+                confirmModuleCancellation(running, cancelKey);
+            } else if (awaiting) {
+                void answerModuleQuestion(awaiting);
+            } else if (!configured) {
                 void connectModuleModel(prompt);
+            } else if (version && previewNotesChanged(version)) {
+                void reviseModulePlan(version, { buildAfterPlan: !needsReplan
+                    && (building || isStartBuildCommand(state.modulePrompt)) });
             } else if (isStartBuildCommand(state.modulePrompt)) {
                 if (!canBuild || hasUnsavedPlanComments(version)) {
                     notify(needsReplan ? "请先重新计划，再开始构建。" : "请先生成可用的计划并保存批注，再开始构建。", { error: true });
@@ -3535,7 +4033,7 @@ export default async function mount(root, context) {
             } else if (version && !building) {
                 void reviseModulePlan(version);
             } else if (!version) {
-                void generate("module", !building);
+                void generate("module", { buildAfterPlan: building });
             }
         });
         composer.append(attachment, picker, prompt, generateButton);
@@ -3607,53 +4105,80 @@ export default async function mount(root, context) {
         const controls = make("div", "module-codegen-ui-report-controls");
         const session = task ? task.session : state.session;
         const progress = generationProgress(task, session);
-        if (task && !task.finishedAt && !task.sessionId && (task.planning || task.stage !== "VALIDATING")) {
-            const stop = make("button", "module-codegen-ui-button is-small", task.stopping ? "正在停止…" : "停止生成");
-            stop.type = "button";
-            stop.disabled = Boolean(task.submitting || task.stopping);
-            stop.addEventListener("click", () => stopGeneration(task));
-            controls.append(stop);
-        }
         if (task?.error || task?.reconnecting || task?.noCandidate || session?.buildStatus === "FAILED") {
             controls.append(make("p", "module-codegen-ui-generation-message", task?.message || progress.message));
         }
         if (session?.buildStatus === "BUILDING" && session.buildMessage?.startsWith("自动修复：")) {
             controls.append(make("p", "module-codegen-ui-generation-message", session.buildMessage));
         }
-        const repairPaused = task?.session?.buildStatus === "FAILED"
-            && task.session.buildMessage?.includes("自动修复暂停：");
+        const repairState = moduleRepairStatus(session);
+        const repairPaused = repairState === "PAUSED";
+        const repairExpired = repairState === "EXPIRED";
+        if (repairExpired) controls.append(make("p", "module-codegen-ui-generation-message",
+            "本次修复上下文已失效，请修改提示词后重新生成。"));
         if (repairPaused) {
             const retry = make("button", "module-codegen-ui-button is-small", "再试一次");
             retry.type = "button";
             retry.title = "使用所选模型追加一次修复请求，可能产生额外用量。";
             retry.disabled = state.busy;
             retry.addEventListener("click", async () => {
-                if (state.busy || state.generation !== task || !task.sessionId) return;
+                if (state.busy || state.planOperation || !session?.sessionId) return;
+                const previous = state.generation;
+                const resumed = task || {
+                    mode: "module", taskId: globalThis.crypto.randomUUID(),
+                    moduleTarget: state.moduleTarget, sourceSessionId: state.sourceSessionId,
+                    sessionId: session.sessionId, startedAt: Date.now(), planning: false
+                };
                 state.busy = true;
                 render();
+                const sessionPath = `/api/codegen/sessions/${encodeURIComponent(session.sessionId)}`;
+                const trackRetry = (response) => {
+                    resumed.session = normalizeCodegenSession(response);
+                    resumed.error = "";
+                    resumed.message = "";
+                    resumed.finishedAt = null;
+                    resumed.cancelAccepted = false;
+                    resumed.cancelled = false;
+                    resumed.cancelConfirm = null;
+                    resumed.startingBuild = false;
+                    latestGeneration = state.generation = resumed;
+                    saveGenerationResume(resumed);
+                    if (state.mode === "module" && (!state.sourceSessionId
+                            || state.session?.sessionId === session.sessionId)) applySession(response);
+                    pollGeneration(resumed);
+                };
                 try {
-                    const response = await request(`/api/codegen/sessions/${encodeURIComponent(task.sessionId)}/repair`, {
+                    const response = await request(sessionPath + "/repair", {
                         method: "POST", action: "retry-codegen-repair", signal: AbortSignal.timeout(8000)
                     });
-                    if (!root.isConnected || state.generation !== task) return;
-                    task.session = normalizeCodegenSession(response);
-                    task.error = "";
-                    task.message = "";
-                    task.finishedAt = null;
-                    task.startingBuild = false;
-                    if (state.mode === task.mode && !state.sourceSessionId) applySession(response);
-                    saveGenerationResume(task);
-                    pollGeneration(task);
+                    if (!root.isConnected || state.generation !== previous) return;
+                    trackRetry(response);
                 } catch (error) {
-                    state.busy = false;
-                    notify(error.message, { error: true });
+                    if (!root.isConnected || state.generation !== previous) return;
+                    // A timed-out POST might already have been accepted. Only read its state; never replay it.
+                    let tracked = false;
+                    try {
+                        const response = await request(sessionPath, { signal: AbortSignal.timeout(3000) });
+                        if (!root.isConnected || state.generation !== previous) return;
+                        if (candidateBuilding.has(response.buildStatus) || response.buildStatus === "READY") {
+                            trackRetry(response);
+                            tracked = true;
+                        } else {
+                            if (task) task.session = normalizeCodegenSession(response);
+                            if (state.session?.sessionId === session.sessionId) applySession(response);
+                        }
+                    } catch { /* Keep the displayed error if the host is unreachable. */ }
+                    if (!tracked) {
+                        state.busy = false;
+                        notify(error.message, { error: true });
+                    }
                 } finally {
-                    if (root.isConnected && state.generation === task) render();
+                    if (root.isConnected) render();
                 }
             });
             controls.append(retry);
         }
-        if (task?.error?.includes("自动修复未通过") || repairPaused) {
+        if (task?.error?.includes("自动修复未通过") || repairPaused || repairExpired) {
             const revise = make("button", "module-codegen-ui-button is-small", "修改提示词");
             revise.type = "button";
             revise.addEventListener("click", () => {
@@ -3677,8 +4202,8 @@ export default async function mount(root, context) {
                 jump.disabled = true;
                 try {
                     const location = await request("/api/codegen/sessions/"
-                        + encodeURIComponent(task.sessionId) + "/repair-location");
-                    if (!controls.isConnected || state.generation !== task) return;
+                        + encodeURIComponent(session.sessionId) + "/repair-location");
+                    if (!controls.isConnected) return;
                     const detail = make("details", "");
                     detail.open = true;
                     const position = Number.isSafeInteger(location.line)
@@ -3839,7 +4364,9 @@ export default async function mount(root, context) {
         const left = make("section", "module-codegen-ui-module-left");
         left.append(make("h2", "module-codegen-ui-module-heading", "模块信息"),
             buildModuleTargetPanel(), buildInterfacePanel());
-        workspace.append(left, buildModulePreviewPanel(), buildModulePromptPanel(), buildModuleSidePanel());
+        const task = moduleGenerationTask();
+        const awaiting = task?.question && !task.dismissedQuestion ? task : null;
+        workspace.append(left, buildModulePreviewPanel(awaiting), buildModulePromptPanel(awaiting), buildModuleSidePanel());
         return workspace;
     }
 
@@ -5268,8 +5795,50 @@ export default async function mount(root, context) {
         const limitLabel = field("生成器单次输出上限（token）", outputLimit);
         const limitHelp = make("p", "module-codegen-ui-empty-small",
             "留空时 DeepSeek 每次最多输出 262,144 token，自定义模式使用模型服务的默认值。仅应用于模块与动效生成。");
+        const repairPerError = make("input", "module-codegen-ui-input");
+        const repairTotal = make("input", "module-codegen-ui-input");
+        for (const [input, max] of [[repairPerError, 3], [repairTotal, 6]]) {
+            input.type = "number";
+            input.min = "1";
+            input.max = String(max);
+            input.step = "1";
+            input.required = true;
+            input.disabled = true;
+        }
+        const repairSave = make("button", "module-codegen-ui-button", "保存自动修复次数");
+        repairSave.type = "button";
+        repairSave.disabled = true;
+        const repairNotice = make("p", "module-codegen-ui-empty-small",
+            "自动修复始终开启，可能产生额外模型用量。达到任一上限后暂停。");
+        repairNotice.setAttribute("role", "status");
+        function showRepairSettings(settings) {
+            repairPerError.value = String(settings.perError);
+            repairTotal.value = String(settings.total);
+            repairPerError.disabled = repairTotal.disabled = repairSave.disabled = false;
+        }
+        repairSave.addEventListener("click", async () => {
+            if (!repairPerError.reportValidity() || !repairTotal.reportValidity()) return;
+            repairSave.disabled = true;
+            error.textContent = "";
+            try {
+                const saved = await request("/api/codegen/repair-settings", {
+                    method: "PUT", action: "save-codegen-repair-settings",
+                    body: { perError: repairPerError.valueAsNumber, total: repairTotal.valueAsNumber }
+                });
+                showRepairSettings(saved);
+                notify("自动修复次数已保存。");
+            } catch (failure) {
+                error.textContent = failure.message;
+            } finally {
+                repairSave.disabled = false;
+            }
+        });
         body.append(title, statusLabel, limitLabel, limitHelp, saveOutputLimit,
-            field("API 来源", source), globalSettings, provider, error, done);
+            field("每个错误最多自动修复次数", repairPerError), field("整单最多自动修复次数", repairTotal),
+            repairNotice, repairSave, field("API 来源", source), globalSettings, provider, error, done);
+        void request("/api/codegen/repair-settings").then(showRepairSettings).catch((failure) => {
+            if (dialog.isConnected) repairNotice.textContent = "读取自动修复设置失败：" + failure.message;
+        });
         dialog.append(body);
         dialog.addEventListener("close", () => {
             apiKey.value = "";
@@ -5409,7 +5978,7 @@ export default async function mount(root, context) {
             for (const [index, next] of [...nextWorkspace.children].entries()) {
                 const old = previousWorkspace.children[index];
                 if (next.classList.contains("module-codegen-ui-preview-panel")) {
-                    const [head, body, status] = next.children;
+                    const [head, body, status, clarification] = next.children;
                     const viewport = old.querySelector(".module-codegen-ui-preview-viewport");
                     old.children[0].replaceWith(head);
                     const nextViewport = body.firstElementChild;
@@ -5417,6 +5986,13 @@ export default async function mount(root, context) {
                     viewport.querySelector(".module-codegen-ui-preview-expand").disabled =
                         nextViewport.querySelector(".module-codegen-ui-preview-expand").disabled;
                     old.children[2].replaceWith(status);
+                    const oldClarification = old.children[3];
+                    if (!clarification) oldClarification?.remove();
+                    else if (!oldClarification) old.append(clarification);
+                    else if (oldClarification.querySelector("p").textContent !== clarification.querySelector("p").textContent
+                            || oldClarification.dataset.task !== clarification.dataset.task) {
+                        oldClarification.replaceWith(clarification);
+                    }
                 } else if (next.classList.contains("module-codegen-ui-module-side")) {
                     refreshModuleSidePanel(old, next);
                 } else {
@@ -5503,6 +6079,16 @@ export default async function mount(root, context) {
     if (state.generation && !state.generation.finishedAt) {
         if (state.mode === "module" && state.sourceSessionId && !state.session) {
             void restoreSession({ mode: "module", sourceSessionId: state.sourceSessionId });
+        }
+        if (state.mode === "module" && !state.sourceSessionId) {
+            void request("/api/codegen/sessions").then((sessions) => {
+                if (!root.isConnected || state.mode !== "module") return;
+                const known = new Set(state.moduleSessions.map((entry) => entry.sessionId));
+                state.moduleSessions = normalizeCodegenSessions([
+                    ...state.moduleSessions, ...listOf(sessions).filter((entry) => !known.has(entry.sessionId))
+                ]).filter((entry) => entry.mode === "module");
+                render();
+            }).catch(() => { /* The current session can still be restored by ID. */ });
         }
         pollGeneration(state.generation);
     } else {

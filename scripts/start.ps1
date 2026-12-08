@@ -364,6 +364,17 @@ function Read-RuntimeManifest {
     }
 }
 
+# 候选构建和框架构建共用同一套 Maven 选项；即使 SkipBuild 也要传给宿主。
+function Get-CodegenMavenJavaArguments {
+    param([string]$Repository, [bool]$UseMavenOffline)
+    if (-not [string]::IsNullOrWhiteSpace($Repository)) {
+        "-Dorderly.codegen.maven-repository=$Repository"
+    }
+    if ($UseMavenOffline) {
+        "-Dorderly.codegen.maven-offline=true"
+    }
+}
+
 function Invoke-BackgroundStart {
     param(
         [Parameter(Mandatory = $true)][string]$JavaExecutable,
@@ -411,7 +422,7 @@ function Invoke-BackgroundStart {
         $env:ORDERLY_AI_IPC_TOKEN = New-IpcToken
         $env:ORDERLY_AI_PORT = [string]$aiPort
 
-        $javaArguments = @(
+        $javaArguments = @(Get-CodegenMavenJavaArguments -Repository $Repository -UseMavenOffline $UseMavenOffline) + @(
             "-Dorderly.modules-dir=$ModulesDirectory",
             "-Dorderly.module-source-dir=$repoRoot\Module",
             "-Dorderly.themes-dir=$ThemesDirectory",
@@ -606,6 +617,13 @@ if (-not [string]::IsNullOrWhiteSpace($RuntimeManifest)) {
     $runtime = Read-RuntimeManifest $RuntimeManifest
 }
 
+if ($MavenOffline -and [string]::IsNullOrWhiteSpace($MavenRepository)) {
+    $MavenRepository = Join-Path $repoRoot "maven-repository"
+}
+if (-not [string]::IsNullOrWhiteSpace($MavenRepository)) {
+    $MavenRepository = [System.IO.Path]::GetFullPath($MavenRepository)
+}
+
 # 源码模式先按内容指纹判断是否需要构建；运行包模式只校验清单中的 JAR。
 if (-not $SkipBuild -and $null -eq $runtime) {
     $buildArguments = @{
@@ -614,9 +632,6 @@ if (-not $SkipBuild -and $null -eq $runtime) {
     }
     if ($Offline -or $MavenOffline) {
         $buildArguments.Offline = $true
-    }
-    if ($MavenOffline -and [string]::IsNullOrWhiteSpace($MavenRepository)) {
-        $MavenRepository = Join-Path $repoRoot "maven-repository"
     }
     if (-not [string]::IsNullOrWhiteSpace($MavenRepository)) {
         $buildArguments.MavenRepository = $MavenRepository
@@ -740,7 +755,7 @@ try {
     $previousErrorActionPreference = $ErrorActionPreference
     try {
         $ErrorActionPreference = "Continue"
-        $hostArguments = @(
+        $hostArguments = @(Get-CodegenMavenJavaArguments -Repository $MavenRepository -UseMavenOffline ($Offline -or $MavenOffline)) + @(
             "-Dorderly.modules-dir=$modulesRoot",
             "-Dorderly.themes-dir=$themesRoot",
             "-Dorderly.ai-service.url=$aiBaseUrl",

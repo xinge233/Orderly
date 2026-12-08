@@ -158,6 +158,8 @@
 
 .module-codegen-ui-layout.is-module-workspace > .module-codegen-ui-preview-panel {
     grid-area: preview;
+    position: relative;
+    isolation: isolate;
 }
 
 .module-codegen-ui-layout.is-module-workspace > .module-codegen-ui-module-prompt-panel {
@@ -3105,8 +3107,9 @@ button.module-codegen-ui-plan-number,
     inset-block-start: var(--space-2);
     inset-inline-end: var(--space-2);
     display: inline-flex;
-    background: color-mix(in srgb, var(--color-surface) 72%, transparent);
-    backdrop-filter: blur(6px);
+    border: 1px solid var(--color-focus);
+    background: var(--color-surface);
+    box-shadow: var(--shadow-card);
 }
 
 .module-codegen-ui-preview-viewport:modal > .module-codegen-ui-preview-exit:hover {
@@ -3249,6 +3252,7 @@ button.module-codegen-ui-plan-number,
 
 .module-codegen-ui-preview-note-toolbar {
     inset-block-start: var(--space-2);
+    border-color: var(--color-focus);
     display: flex;
     align-items: center;
     gap: var(--space-1);
@@ -3262,10 +3266,27 @@ button.module-codegen-ui-plan-number,
 }
 
 .module-codegen-ui-preview-note-editor {
-    inset-block-end: var(--space-2);
-    width: min(22rem, calc(100% - var(--space-4)));
-    max-height: calc(100% - 4rem);
+    z-index: 7;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: var(--space-2);
+    box-sizing: border-box;
+    width: min(25rem, calc(100% - 20px));
+    max-height: calc(100% - 20px);
     overflow-y: auto;
+    border-color: var(--color-focus);
+}
+
+.module-codegen-ui-preview-note-editor .module-codegen-ui-inline-actions {
+    display: grid;
+    gap: var(--space-1);
+}
+
+.module-codegen-ui-preview-note-dismiss {
+    position: absolute;
+    inset: 0;
+    z-index: 6;
 }
 
 .module-codegen-ui-preview-note-editor textarea {
@@ -3277,6 +3298,7 @@ button.module-codegen-ui-plan-number,
 .module-codegen-ui-preview-annotations[hidden],
 .module-codegen-ui-preview-note-toolbar[hidden],
 .module-codegen-ui-preview-note-editor[hidden],
+.module-codegen-ui-preview-note-dismiss[hidden],
 .module-codegen-ui-preview-note-capture[hidden],
 .module-codegen-ui-preview-note-selection[hidden],
 .module-codegen-ui-preview-note-editor button[hidden] {
@@ -3497,3 +3519,106 @@ button.module-codegen-ui-plan-number,
     overflow-wrap: anywhere;
     user-select: text;
 }
+
+.module-codegen-ui-preview-panel > .module-codegen-ui-clarification {
+    position: absolute;
+    z-index: 2;
+    inset-inline: var(--space-3);
+    inset-block-end: var(--space-3);
+    box-sizing: border-box;
+    max-block-size: min(10rem, 68%);
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+    box-shadow: var(--shadow-card);
+}
+
+.module-codegen-ui-clarification p {
+    align-self: stretch;
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    overscroll-behavior: contain;
+}
+
+.module-codegen-ui-clarification > button { flex: none; }
+
+/* Separate preview notes: the hover bridge keeps the list open while the pointer moves up. */
+.module-codegen-ui-module-prompt-panel:has(.module-codegen-ui-note-shelf:is(:hover, :focus-within)) {
+    position: relative; z-index: 9; overflow: visible;
+}
+.module-codegen-ui-note-shelf { position: relative; flex: 0 0 auto; }
+.module-codegen-ui-note-shelf-flyout {
+    position: absolute;
+    z-index: 10;
+    inset-inline-start: 0;
+    inset-block-end: 100%;
+    inline-size: min(23rem, 61vw);
+    padding-block-end: var(--space-1);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translateY(var(--space-1));
+    transition: opacity 140ms ease, transform 140ms ease, visibility 140ms;
+}
+.module-codegen-ui-note-shelf:is(:hover, :focus-within) > .module-codegen-ui-note-shelf-flyout {
+    opacity: 1; visibility: visible; pointer-events: auto; transform: none;
+}
+.module-codegen-ui-note-shelf-cards {
+    display: grid;
+    gap: var(--space-2);
+    padding: var(--space-2);
+    overflow: auto;
+    max-block-size: min(38dvh, 22rem);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+    box-shadow: var(--shadow-card);
+}
+.module-codegen-ui-note-shelf-card {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: var(--space-2);
+    align-items: start;
+    padding: var(--space-2);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-md);
+    background: var(--color-surface-muted);
+}
+.module-codegen-ui-note-shelf-number { font-variant-numeric: tabular-nums; font-weight: 700; }
+.module-codegen-ui-note-shelf-text {
+    border: 0;
+    padding: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    cursor: text;
+}
+.module-codegen-ui-note-shelf-actions { display: grid; justify-items: end; gap: var(--space-1); }
+.module-codegen-ui-note-shelf-edit { display: grid; min-inline-size: 0; gap: var(--space-1); }
+.module-codegen-ui-note-shelf-edit textarea { inline-size: 100%; box-sizing: border-box; }
+.module-codegen-ui-preview-note-pin { transform: none; }
+.module-codegen-ui-preview-note-pin.is-right-edge { translate: -100% 0; }
+.module-codegen-ui-preview-note-pin.is-bottom-edge { translate: 0 -100%; }
+.module-codegen-ui-preview-note-pin.is-right-edge.is-bottom-edge { translate: -100% -100%; }
+.module-codegen-ui-preview-note-selection.is-point {
+    min-inline-size: .65rem;
+    min-block-size: .65rem;
+    border-radius: 50%;
+    transform: translate(-50%, -50%);
+}
+@media (max-width: 760px) {
+    .module-codegen-ui-note-shelf-flyout { inset-inline-start: auto; inset-inline-end: 0; }
+}
+[data-motion="none"] .module-codegen-ui-note-shelf-flyout { transition: none; }

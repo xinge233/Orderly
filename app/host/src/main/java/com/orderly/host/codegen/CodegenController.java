@@ -102,6 +102,27 @@ public class CodegenController {
         return service.clearPlan(request);
     }
 
+    @GetMapping("/repair-settings")
+    public ResponseEntity<CodegenService.RepairSettings> repairSettings() {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.repairSettings());
+    }
+
+    @PutMapping("/repair-settings")
+    public CodegenService.RepairSettings saveRepairSettings(
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action,
+            @RequestBody JsonNode settings
+    ) {
+        requireAction(action, "save-codegen-repair-settings");
+        JsonNode perError = settings.path("perError");
+        JsonNode total = settings.path("total");
+        if (!settings.isObject() || settings.size() != 2 || !perError.isIntegralNumber() || !perError.canConvertToInt()
+                || !total.isIntegralNumber() || !total.canConvertToInt()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "CODEGEN_REPAIR_SETTINGS_INVALID",
+                    "自动修复次数必须为整数");
+        }
+        return service.saveRepairSettings(new CodegenService.RepairSettings(perError.intValue(), total.intValue()));
+    }
+
     @GetMapping("/sessions")
     public List<CodegenService.SessionSummary> sessions() {
         return service.sessions();
@@ -163,6 +184,17 @@ public class CodegenController {
         return taskId;
     }
 
+    @PostMapping("/tasks/{parentId}/answer")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public CodegenService.GenerationTaskView answerQuestion(
+            @PathVariable String parentId,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action,
+            @RequestHeader(name = "X-Orderly-Task-Id", defaultValue = "") String suppliedTaskId,
+            @RequestBody JsonNode body) {
+        requireAction(action, "generate-codegen");
+        return service.answerQuestion(parseTaskId(suppliedTaskId), parentId, body);
+    }
+
     @GetMapping("/tasks/{taskId}")
     public CodegenService.GenerationTaskView generationTask(@PathVariable String taskId) {
         return service.generationTask(taskId);
@@ -189,6 +221,15 @@ public class CodegenController {
     ) {
         requireAction(action, "retry-codegen-repair");
         return service.retryRepair(sessionId);
+    }
+
+    @PostMapping("/sessions/{sessionId}/cancel-build")
+    public java.util.Map<String, Boolean> cancelBuild(
+            @PathVariable String sessionId,
+            @RequestHeader(name = "X-Orderly-Action", defaultValue = "") String action,
+            @RequestHeader(name = "X-Orderly-Task-Id", defaultValue = "") String buildId) {
+        requireAction(action, "stop-codegen");
+        return java.util.Map.of("accepted", service.cancelBuild(sessionId, parseTaskId(buildId)));
     }
 
     @PostMapping("/sessions/{sessionId}/rebuild")

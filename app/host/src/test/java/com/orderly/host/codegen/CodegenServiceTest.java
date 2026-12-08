@@ -472,6 +472,64 @@ class CodegenServiceTest {
         }
     }
 
+    @Test
+    void rejectsUnrelatedCodegenInputBeforeCallingTheModel() throws Exception {
+        var context = contextWithTheme();
+        var runner = mock(CodegenProposalRunner.class);
+        var service = service(context, runner, mock(CodegenPreviewService.class));
+        try {
+            for (String prompt : List.of("1", "１。", "嗯", "测试", "优化一下")) {
+                var req = moduleRequest("", null, prompt);
+                assertThatThrownBy(() -> service.startPlan(UUID.randomUUID(), req))
+                        .isInstanceOf(ApiException.class).hasMessageContaining("请说明要改什么");
+                assertThatThrownBy(() -> service.startGeneration(UUID.randomUUID(), req))
+                        .isInstanceOf(ApiException.class).hasMessageContaining("请说明要改什么");
+            }
+            verify(runner, never()).propose(any(), any(), any(), any(), any());
+            assertThat(service.planHistory().versions()).isEmpty();
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void clarificationDoesNotSavePlanOrCandidateUntilAnswer() throws Exception {
+        var context = contextWithTheme();
+        var runner = mock(CodegenProposalRunner.class);
+        when(runner.propose(any(), any(), any(), any(), any())).thenAnswer(call -> {
+            Map<String, Object> payload = call.getArgument(0);
+            assertThat(payload).containsEntry("prompt", "加搜索");
+            if (!payload.containsKey("clarifications")) {
+                return context.mapper().createObjectNode().put("question", "按什么字段搜索？");
+            }
+            var history = context.mapper().valueToTree(payload.get("clarifications"));
+            assertThat(history.path(0).path("question").asText()).isEqualTo("按什么字段搜索？");
+            assertThat(history.path(0).path("answer").asText()).isEqualTo("名称");
+            return context.mapper().valueToTree(Map.of("plan",
+                    List.of(new CodegenService.PlanItem("搜索", "按名称筛选"))));
+        });
+        var service = service(context, runner, mock(CodegenPreviewService.class));
+        UUID first = UUID.randomUUID();
+        UUID answer = UUID.randomUUID();
+        try {
+            service.startPlan(first, moduleRequest("", null, "加搜索"));
+            var question = awaitGeneration(service, first);
+            assertThat(question.status()).isEqualTo(CodegenService.GenerationStatus.NEEDS_CLARIFICATION);
+            assertThat(question.message()).isEqualTo("按什么字段搜索？");
+            assertThat(question.plan()).isEmpty();
+            assertThat(question.sessionId()).isEmpty();
+            assertThat(service.planHistory().versions()).isEmpty();
+            assertThat(service.sessions()).isEmpty();
+            var body = context.mapper().createObjectNode().put("answer", "名称");
+            service.answerQuestion(answer, first.toString(), body);
+            assertThat(awaitGeneration(service, answer).status()).isEqualTo(CodegenService.GenerationStatus.PLANNED);
+            assertThat(service.planHistory().activePlanId()).isEqualTo(answer.toString());
+            assertThat(service.planHistory().versions()).hasSize(1);
+        } finally {
+            service.shutdown();
+        }
+    }
+
     private CodegenService.GenerationTaskView awaitGeneration(CodegenService service, UUID id)
             throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
@@ -970,7 +1028,7 @@ class CodegenServiceTest {
                     1, sessionId, "module", "module", "", moduleId, moduleId, "edit", "candidate",
                     "GENERATED", List.of(), Map.of(), "",
                     new CodegenService.BuildState("READY", "", "", "", ""),
-                    new CodegenService.PreviewState("READY", "", ""), "", "", "", ""));
+                    new CodegenService.PreviewState("READY", "", ""), "", "", "", "", null));
             Path live = Files.createDirectories(context.moduleSource().resolve(moduleId));
             Files.writeString(live.resolve("pom.xml"), "newer formal version");
 
@@ -1411,9 +1469,10 @@ class CodegenServiceTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"0, 1, false, false", "3, 4, false, false", "3, 2, true, false", "3, 2, false, true"})
+    @CsvSource({"0, 1, false, false, false", "3, 4, false, false, false", "3, 2, true, false, false",
+            "3, 2, false, true, false", "-1, 2, false, false, false", "3, 4, false, false, true"})
     void repairsOrLimitsTheSameContractError(int limit, int expectedCalls, boolean corrected,
-                                            boolean interrupted) throws Exception {
+                                            boolean interrupted, boolean cancelRetry) throws Exception {
         TestContext context = contextWithTheme();
         String id = "module_candidate";
         String relative = "src/main/resources/orderly-modules/" + id + ".json";
@@ -1439,10 +1498,21 @@ class CodegenServiceTest {
         Files.writeString(source.resolve("src/main/resources/orderly-ui/module.js"),
                 "export default async function mount(root, context) {}");
         var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var repairing = new CountDownLatch(1);
+        var interruptedRepair = new CountDownLatch(1);
         CodegenProposalRunner runner = mock(CodegenProposalRunner.class);
         when(runner.propose(any(), any(), any(), any(), any())).thenAnswer(invocation -> {
             int call = calls.incrementAndGet();
             Map<String, Object> payload = invocation.getArgument(0);
+            if (cancelRetry && call > expectedCalls) {
+                repairing.countDown();
+                try {
+                    new CountDownLatch(1).await(8, TimeUnit.SECONDS);
+                } catch (InterruptedException error) {
+                    interruptedRepair.countDown();
+                    Thread.currentThread().interrupt();
+                }
+            }
             if (call > 1) {
                 assertThat((Map<?, ?>) payload.get("files")).hasSize(1);
                 assertThat(payload.get("repairTarget").toString()).contains(relative, "JSON_SYNTAX");
@@ -1462,9 +1532,10 @@ class CodegenServiceTest {
         });
         CodegenService service = service(context, runner, mock(CodegenPreviewService.class));
         try {
+            if (limit < 0) service.saveRepairSettings(new CodegenService.RepairSettings(3, 1));
             var request = new CodegenService.GenerateRequest("module", "update candidate", id, "", "paper",
                     List.of(), List.of(), List.of(), List.of(), null, null, List.of(), false, null,
-                    false, null, null, limit);
+                    limit < 0, null, null, limit < 0 ? null : limit);
             if (corrected) {
                 var generated = service.generate(request);
                 assertThat(generated.interfaces()).containsKey("queries");
@@ -1487,15 +1558,38 @@ class CodegenServiceTest {
             } else {
                 var paused = service.session(view.sessionId());
                 assertThat(paused.buildStatus()).isEqualTo("FAILED");
-                String count = interrupted ? "当前错误 1/3 次" : "当前错误 3/3 次";
-                int lineNumber = interrupted ? 2 : 5;
+                assertThat(paused.repairState()).isEqualTo("PAUSED");
+                String count = interrupted || limit < 0 ? "当前错误 1/3 次" : "当前错误 3/3 次";
+                int lineNumber = interrupted ? 2 : expectedCalls + 1;
+                if (limit < 0) {
+                    assertThat(paused.buildMessage()).contains("整单自动 1/1 次");
+                    CodegenService reopened = service(context, runner, mock(CodegenPreviewService.class));
+                    try {
+                        assertThat(reopened.repairSettings()).isEqualTo(new CodegenService.RepairSettings(3, 1));
+                        assertThat(reopened.session(view.sessionId()).repairState()).isEqualTo("EXPIRED");
+                        assertThat(calls.get()).isEqualTo(expectedCalls);
+                    } finally {
+                        reopened.shutdown();
+                    }
+                }
                 assertThat(paused.buildMessage()).contains(relative, "JSON_SYNTAX", count, "契约 JSON 无效");
                 if (interrupted) assertThat(paused.buildMessage()).contains("模型请求中断", "RemoteProtocolError");
                 var location = service.repairLocation(view.sessionId());
                 assertThat(location.path()).isEqualTo(relative);
                 assertThat(location.line()).isEqualTo(lineNumber);
                 assertThat(location.lines()).anyMatch(line -> line.line() == lineNumber && line.content().contains("BROKEN"));
-                service.retryRepair(view.sessionId());
+                var retry = service.retryRepair(view.sessionId());
+                if (cancelRetry) {
+                    assertThat(repairing.await(5, TimeUnit.SECONDS)).isTrue();
+                    assertThat(service.cancelBuild(view.sessionId(), UUID.randomUUID())).isFalse();
+                    UUID buildId = UUID.fromString(retry.buildId());
+                    assertThat(service.cancelBuild(view.sessionId(), buildId)).isTrue();
+                    assertThat(interruptedRepair.await(5, TimeUnit.SECONDS)).isTrue();
+                    assertThat(awaitBuildStatus(service, view.sessionId(), "CANCELLED").repairState()).isEqualTo("NONE");
+                    assertThat(service.cancelBuild(view.sessionId(), buildId)).isFalse();
+                    assertThat(Files.readString(source.resolve(relative))).isEqualTo("{}");
+                    return;
+                }
                 for (int round = 0; round < 150 && !"FAILED".equals(service.session(view.sessionId()).buildStatus()); round++) {
                     Thread.sleep(20);
                 }
@@ -1510,6 +1604,43 @@ class CodegenServiceTest {
         } finally {
             service.shutdown();
         }
+    }
+
+    @Test
+    void candidateMavenUsesConfiguredOfflineRepositoryInsteadOfLegacyCache() throws Exception {
+        Path legacy = Files.createDirectory(tempDir.resolve(".m2-repository"));
+        Path configured = Files.createDirectory(tempDir.resolve("verified offline repository"));
+        Path pom = tempDir.resolve("candidate/pom.xml");
+        assertThat(CodegenService.candidateMavenCommand("mvn", pom, tempDir,
+                configured.toString(), true)).containsExactly(
+                "mvn", "-q", "-f", pom.toString(), "-DskipTests", "-o",
+                "-Dmaven.repo.local=" + configured, "package");
+        assertThat(CodegenService.candidateMavenCommand("mvn", pom, tempDir, "", false))
+                .contains("-Dmaven.repo.local=" + legacy).doesNotContain("-o");
+        assertThatThrownBy(() -> CodegenService.candidateMavenCommand("mvn", pom, tempDir,
+                "not-present", true)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("未回退到默认仓库");
+    }
+
+    @Test
+    void separatesMavenDependencyFailuresFromCompilerDiagnostics() {
+        assertThat(CodegenService.isMavenDependencyFailure("[ERROR] Could not resolve dependencies")).isTrue();
+        assertThat(CodegenService.isMavenDependencyFailure("[ERROR] Non-resolvable parent POM")).isTrue();
+        assertThat(CodegenService.isMavenDependencyFailure("[ERROR] Compilation failure: cannot find symbol")).isFalse();
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
+    void compilerDiagnosticAcceptsMavenWindowsSlashBeforeDrive() throws Exception {
+        Path source = tempDir.resolve("src/main/java/Example.java");
+        Files.createDirectories(source.getParent());
+        Files.writeString(source, "class Example {}");
+        var diagnostic = CodegenService.candidateCompileFailure(tempDir, "[ERROR] /"
+                + source.toString().replace('\\', '/') + ":[1,7] cannot find symbol");
+        assertThat(diagnostic).isNotNull();
+        assertThat(diagnostic.diagnostic.path()).isEqualTo("src/main/java/Example.java");
+        assertThat(diagnostic.diagnostic.line()).isEqualTo(1);
+        assertThat(diagnostic.diagnostic.column()).isEqualTo(7);
     }
 
     @Test
@@ -1584,6 +1715,42 @@ class CodegenServiceTest {
         assertThat(CodegenCssVariables.newUnresolved("",
                 "/* --ghost: 1ms; */ .new { animation-duration: var(--ghost); }",
                 known, known)).isEqualTo("--ghost");
+    }
+
+    @Test
+    void backfillsCandidateNumbersAndKeepsThemAcrossFailedRebuildAndRestart() throws Exception {
+        TestContext context = contextWithTheme();
+        Path records = context.runtime().dataRoot().resolve("codegen/sessions");
+        Files.createDirectories(records);
+        for (int number = 1; number <= 2; number++) {
+            String id = "legacy-" + number;
+            String time = "2026-12-06T00:00:0" + number + "Z";
+            var old = new CodegenService.CodegenSession(1, id, "module", "", "paper", "module_demo",
+                    "module_demo", "test", "summary", "GENERATED", List.of(), Map.of(), "",
+                    new CodegenService.BuildState("READY", "", "", time, time),
+                    new CodegenService.PreviewState("STOPPED", "", ""), "", "", time, time, null);
+            context.mapper().writeValue(records.resolve(id + ".json").toFile(), old);
+        }
+        var runner = mock(CodegenProposalRunner.class);
+        CodegenService first = service(context, runner, mock(CodegenPreviewService.class));
+        try {
+            assertThat(first.session("legacy-1").candidateNumber()).isEqualTo(1);
+            assertThat(first.session("legacy-2").candidateNumber()).isEqualTo(2);
+        } finally {
+            first.shutdown();
+        }
+        Path path = records.resolve("legacy-1.json");
+        var failed = (com.fasterxml.jackson.databind.node.ObjectNode) context.mapper().readTree(path.toFile());
+        ((com.fasterxml.jackson.databind.node.ObjectNode) failed.path("build")).put("status", "FAILED");
+        context.mapper().writeValue(path.toFile(), failed);
+        CodegenService restarted = service(context, runner, mock(CodegenPreviewService.class));
+        try {
+            assertThat(restarted.session("legacy-1").buildStatus()).isEqualTo("FAILED");
+            assertThat(restarted.session("legacy-1").candidateNumber()).isEqualTo(1);
+            assertThat(restarted.session("legacy-2").candidateNumber()).isEqualTo(2);
+        } finally {
+            restarted.shutdown();
+        }
     }
 
     private TestContext contextWithTheme(boolean includeTokens) throws Exception {

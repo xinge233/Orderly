@@ -169,6 +169,7 @@
 | `docs/agents/testing/README.md` | AI 测试上下文、默认命令、证据要求和读取边界 |
 | `docs/agents/testing/records/YYYY-MM.md` | AI 按月维护的测试结果与未验证项 |
 | `docs/repo-map.md` | 仓库入口、职责、读取路由、忽略目录与验证命令索引 |
+| `docs/prompts/README.md` | 运行时提示词统一索引、各组件资源与对应离线验证 |
 | `ai/src/orderly_ai/prompts/系统记忆.md` | 随程序发布的只读 AI 共用提示词与记忆优先级 |
 | `ai/src/orderly_ai/prompts/归序功能说明.md` | 随版本发布的 AI 产品说明与使用入口 |
 | `Module/AGENTS.md` | 模块开发唯一技术规范与操作指南 |

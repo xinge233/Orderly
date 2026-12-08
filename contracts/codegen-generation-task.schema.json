@@ -19,7 +19,7 @@
         "properties": {
           "sequence": { "type": "integer", "minimum": 1, "maximum": 5 },
           "stage": { "enum": ["PREPARING", "WAITING_FOR_MODEL", "MODEL_OUTPUT", "VALIDATING"] },
-          "status": { "enum": ["RUNNING", "PLANNED", "GENERATED", "NO_CANDIDATE", "FAILED", "CANCELLED"] },
+          "status": { "enum": ["RUNNING", "PLANNED", "GENERATED", "NO_CANDIDATE", "NEEDS_CLARIFICATION", "FAILED", "CANCELLED"] },
           "at": { "type": "string", "format": "date-time" }
         }
       }
@@ -39,7 +39,7 @@
     },
     "taskId": { "type": "string", "format": "uuid" },
     "mode": { "enum": ["module", "motion"] },
-    "status": { "enum": ["RUNNING", "PLANNED", "GENERATED", "NO_CANDIDATE", "FAILED", "CANCELLED"] },
+    "status": { "enum": ["RUNNING", "PLANNED", "GENERATED", "NO_CANDIDATE", "NEEDS_CLARIFICATION", "FAILED", "CANCELLED"] },
     "stage": { "enum": ["PREPARING", "WAITING_FOR_MODEL", "MODEL_OUTPUT", "VALIDATING"] },
     "startedAt": { "type": "string", "format": "date-time" },
     "sessionId": { "type": "string" },
@@ -109,7 +109,7 @@
       "else": { "properties": { "sessionId": { "const": "" } } }
     },
     {
-      "if": { "properties": { "status": { "enum": ["FAILED", "NO_CANDIDATE"] } } },
+      "if": { "properties": { "status": { "enum": ["FAILED", "NO_CANDIDATE", "NEEDS_CLARIFICATION"] } } },
       "then": { "properties": { "message": { "minLength": 1 } } },
       "else": { "properties": { "message": { "const": "" } } }
     },
@@ -118,7 +118,12 @@
       "then": { "properties": { "stage": { "const": "VALIDATING" } } }
     },
     {
-      "if": { "properties": { "status": { "const": "CANCELLED" } } },
+      "if": { "properties": { "status": { "const": "NEEDS_CLARIFICATION" } } },
+      "then": { "properties": { "mode": { "const": "module" }, "stage": { "const": "VALIDATING" },
+        "plan": { "maxItems": 0 }, "previewFrames": { "maxItems": 0 }, "message": { "maxLength": 500 } } }
+    },
+    {
+      "if": { "properties": { "status": { "const": "CANCELLED" }, "mode": { "const": "motion" } } },
       "then": { "properties": { "stage": { "enum": ["PREPARING", "WAITING_FOR_MODEL", "MODEL_OUTPUT"] } } }
     }
   ]
