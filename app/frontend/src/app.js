@@ -3273,6 +3273,21 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
                             <div class="chronicle-dial__half chronicle-dial__half--lower" aria-hidden="true"></div>
                             <div class="chronicle-dial__ring" aria-hidden="true"></div>
                             <div class="chronicle-dial__scan" aria-hidden="true"></div>
+                            <svg class="chronicle-dial__blueprint" viewBox="0 0 1000 1000" hidden aria-hidden="true">
+                                <circle class="chronicle-blueprint-hit" cx="500" cy="500" r="236" />
+                                <g class="chronicle-blueprint-ink" fill="none">
+                                    <circle cx="500" cy="500" r="236" stroke-width="1.4" />
+                                    <circle cx="500" cy="500" r="202" stroke-dasharray="3 8" />
+                                    <path d="M170 500h660M500 170v660M333 333l334 334M667 333L333 667" stroke-dasharray="3 6" />
+                                    <path d="M264 256v-31h472v31M264 238h472m-472 6 11-12m450 12 11-12M755 264h30v472h-30m17-472v472m-6-461 12-11m-12 472 12-11" />
+                                    <path d="M293 306h-15v15m429-15h15v15M293 694h-15v-15m429 15h15v-15" stroke-width="2" />
+                                    <g fill="currentColor" stroke="none">
+                                        <text x="500" y="221" text-anchor="middle">⌀ 472 · ORDERLY PLATE</text>
+                                        <text x="809" y="503" transform="rotate(90 809 503)" text-anchor="middle">Y / 472</text>
+                                        <text x="280" y="716">X / 264 · Y / 736</text>
+                                    </g>
+                                </g>
+                            </svg>
                             <h1 id="overview-title">从这里开始</h1>
                         </div>
                         <div class="chronicle-scale" aria-hidden="true">圣堂星盘</div>
