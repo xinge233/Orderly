@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { funkierryBlueprint, funkierrySeal } from "../src/chronicle-funkierry-plate.js";
+import { funkierryBlueprint, funkierryRim, funkierrySeal } from "../src/chronicle-funkierry-plate.js";
 
 const app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
 const css = readFileSync(new URL("../../../themes/living-chronicle/funkierry-plate.css", import.meta.url), "utf8");
@@ -26,10 +26,19 @@ test("one scan clock moves both reveal masks without changing the original disc 
     assert.match(css, /88%, 100% \{ --chronicle-scan-y: 98\.5%; \}/);
     assert.match(css, /\[data-motion="gentle"\]/);
     assert.match(chart, /<mask id="chronicle-blueprint-mask" maskUnits="userSpaceOnUse"[^>]+><rect class="chronicle-blueprint-strip"[^>]+height="118"/);
-    assert.match(chart, /<g class="chronicle-blueprint-paper" mask="url\(#chronicle-blueprint-mask\)" clip-path="url\(#chronicle-blueprint-circle\)"/);
-    assert.match(chart, /id="chronicle-blueprint-grid" width="40" height="40"/);
+    assert.match(chart, /<g class="chronicle-blueprint-paper" mask="url\(#chronicle-blueprint-mask\)"><g clip-path="url\(#chronicle-blueprint-circle\)"/);
+    const grid = id => chart.match(new RegExp('id="' + id + '" width="(\\d+)" height="(\\d+)"[^>]*><circle cx="([\\d.]+)" cy="([\\d.]+)" r="([\\d.]+)"([^>]*)'))?.slice(1);
+    const originalGrid = grid("chronicle-friks-halftone");
+    const draftGrid = grid("chronicle-blueprint-grid");
+    assert.ok(originalGrid && draftGrid);
+    assert.deepEqual(draftGrid.slice(0, 5), originalGrid.slice(0, 5));
+    assert.match(draftGrid[5], /fill="none" stroke="var\(--chronicle-blueprint-ink\)"/);
+    assert.match(funkierryRim, /translate\(1\.6 1\.1\)/);
+    assert.match(funkierryRim, /stroke-dasharray="2 6"/);
+    assert.equal(funkierryRim.match(/<path\b/g).length, 3);
     assert.match(funkierrySeal, /translate\(408 340\) scale\(1\.4\)/);
-    assert.match(funkierrySeal, /stroke:var\(--chronicle-blueprint-ink\)/);
+    assert.match(funkierrySeal, /stroke:var\(--chronicle-blueprint-ink\);stroke-width:1\.15/);
+    assert.doesNotMatch(funkierrySeal, /fill:var\(--chronicle-blueprint-ink\)/);
     assert.doesNotMatch(css, /gradient\(/);
     assert.match(css, /animation-timing-function: cubic-bezier\(\.6,0,\.3,1\)/);
     assert.match(css, /chronicle-funkierry-scan-clock 2\.12s linear infinite/);
