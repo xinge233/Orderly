@@ -49,6 +49,11 @@
             pointer-events: none;
         }
 
+        /* Keep the centered heading from occluding the small SVG hit box. */
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] h1 {
+            pointer-events: none;
+        }
+
         .chronicle-blueprint-hit {
             fill: transparent;
             pointer-events: fill;
@@ -63,7 +68,7 @@
             transition: opacity var(--duration-normal) var(--ease-out);
         }
 
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:has(.chronicle-blueprint-hit:hover, h1:hover) .chronicle-blueprint-ink {
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:has(.chronicle-blueprint-hit:hover) .chronicle-blueprint-ink {
             opacity: 0.83;
         }
 
@@ -71,7 +76,7 @@
             transition: opacity var(--duration-normal) var(--ease-out);
         }
 
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:has(.chronicle-blueprint-hit:hover, h1:hover) .chronicle-dial__half::before {
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:has(.chronicle-blueprint-hit:hover) .chronicle-dial__half::before {
             opacity: 0.19;
         }
     }

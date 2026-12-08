@@ -3274,7 +3274,7 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
                             <div class="chronicle-dial__ring" aria-hidden="true"></div>
                             <div class="chronicle-dial__scan" aria-hidden="true"></div>
                             <svg class="chronicle-dial__blueprint" viewBox="0 0 1000 1000" hidden aria-hidden="true">
-                                <circle class="chronicle-blueprint-hit" cx="500" cy="500" r="236" />
+                                <rect class="chronicle-blueprint-hit" x="417" y="389" width="166" height="166" />
                                 <g class="chronicle-blueprint-ink" fill="none">
                                     <circle cx="500" cy="500" r="236" stroke-width="1.4" />
                                     <circle cx="500" cy="500" r="202" stroke-dasharray="3 8" />
