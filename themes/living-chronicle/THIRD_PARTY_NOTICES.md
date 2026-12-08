@@ -30,3 +30,8 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+## 视觉参考
+
+图纸查看、分层装配与局部视差参考 [Funkierry / the-masses-travels](https://github.com/Funkierry/the-masses-travels) 的视觉表现，使用归序现有图层独立实现。未纳入该项目的源码、游戏素材、字体或运行依赖。

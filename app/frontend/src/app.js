@@ -3297,8 +3297,40 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
                 </section>
             `;
             workspace = main.querySelector(".chronicle-workspace");
+            const stage = workspace.querySelector(".chronicle-dial");
+            const finePointer = window.matchMedia("(min-width: 1100px) and (min-height: 720px) and (hover: hover) and (pointer: fine)");
+            let dialFrame = 0;
+            let dialX = 0;
+            let dialY = 0;
+            const resetDialParallax = () => {
+                if (dialFrame) window.cancelAnimationFrame(dialFrame);
+                dialFrame = 0;
+                stage.style.removeProperty("--chronicle-pointer-x");
+                stage.style.removeProperty("--chronicle-pointer-y");
+            };
+            stage.addEventListener("pointerleave", resetDialParallax);
+            stage.addEventListener("pointermove", (event) => {
+                if (event.pointerType !== "mouse" || !finePointer.matches || !stage.hasAttribute("data-idle")
+                    || document.documentElement.dataset.motion !== "gentle") {
+                    resetDialParallax();
+                    return;
+                }
+                dialX = event.clientX;
+                dialY = event.clientY;
+                if (dialFrame) return;
+                dialFrame = window.requestAnimationFrame(() => {
+                    dialFrame = 0;
+                    if (!stage.isConnected || !stage.hasAttribute("data-idle")) return;
+                    const rect = stage.getBoundingClientRect();
+                    if (!rect.width || !rect.height) return;
+                    const x = Math.max(-1, Math.min(1, (dialX - rect.left) * 2 / rect.width - 1));
+                    const y = Math.max(-1, Math.min(1, (dialY - rect.top) * 2 / rect.height - 1));
+                    stage.style.setProperty("--chronicle-pointer-x", (x * 10).toFixed(2) + "px");
+                    stage.style.setProperty("--chronicle-pointer-y", (y * 7).toFixed(2) + "px");
+                });
+            });
             aiDialog?.setWorkspace({
-                stage: workspace.querySelector(".chronicle-dial"),
+                stage,
                 slot: workspace.querySelector(".chronicle-composer-slot")
             }, { animate: transferBall, focus: true });
         }

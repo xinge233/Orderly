@@ -107,6 +107,21 @@
         100% { opacity: 0.8; scale: 1; }
     }
 
+    @media (min-width: 1100px) and (min-height: 720px) and (hover: hover) and (pointer: fine) {
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not([data-assemble]) .chronicle-dial__half::after,
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not([data-assemble])::after {
+            transition: translate var(--duration-normal) var(--ease-out);
+        }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:hover:not([data-assemble]) .chronicle-dial__half::after {
+            translate: var(--chronicle-pointer-x, 0px) var(--chronicle-pointer-y, 0px);
+        }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:hover:not([data-assemble])::after {
+            translate: calc(var(--chronicle-pointer-x, 0px) * -0.38) calc(var(--chronicle-pointer-y, 0px) * -0.38);
+        }
+    }
+
     @keyframes living-chronicle-split {
         0% { transform: translateX(0); }
         82.5% {
