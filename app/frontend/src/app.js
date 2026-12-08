@@ -3295,13 +3295,25 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
             // Orderly mounts those behaviors on the dial and uses its existing hit box.
             const finePointer = window.matchMedia("(min-width: 1100px) and (min-height: 720px) and (hover: hover) and (pointer: fine)");
             let scanTimer = 0;
+            let scanTailTimer = 0;
             let pointerFrame = 0;
             let pendingParallax = null;
             const homeScan = (on) => {
                 clearTimeout(scanTimer);
                 if (!stage.isConnected) return;
-                if (on) stage.classList.add("home-scan");
-                else scanTimer = window.setTimeout(() => stage.classList.remove("home-scan"), 260);
+                if (on) {
+                    clearTimeout(scanTailTimer);
+                    stage.classList.add("home-scan");
+                    stage.classList.remove("home-scan-tail");
+                } else {
+                    scanTimer = window.setTimeout(() => {
+                        if (!stage.classList.contains("home-scan")) return;
+                        // Keep the scan clock alive until the paper and annotations finish fading.
+                        stage.classList.add("home-scan-tail");
+                        stage.classList.remove("home-scan");
+                        scanTailTimer = window.setTimeout(() => stage.classList.remove("home-scan-tail"), 340);
+                    }, 260);
+                }
             };
             stage.addEventListener("pointerover", (event) => {
                 if (event.target.closest("[data-scan]")) homeScan(true);

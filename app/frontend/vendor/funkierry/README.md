@@ -6,4 +6,4 @@
 
 - 四份 TypeScript 文件保留上游原样。当前仅从原 homePlate 函数提取构造线、尺寸框和标注；上游底盘和装饰未挂载。
 - 在仓库根执行 node app/frontend/vendor/funkierry/render.mjs（Node 24）可离线重建图纸 SVG。只平移坐标，不改线条几何。
-- 260 ms 悬停退出、1.8 s 扫描及 FriksD 元素的视差系数取自上游 main.ts、graphic.css、style.css；扫描关键帧保留，命名限定在主题内。常态、入场和悬停共用归序的同一个 FriksD 圆盘。
+- 悬停退出的 260 ms 延迟、扫描线配色和 FriksD 元素的视差系数源自上游 main.ts、graphic.css、style.css。扫描关键帧由归序改为单一时钟，同时驱动纸色遮罩、标注尾迹和扫描线。常态、入场和悬停共用归序的同一个 FriksD 圆盘。
