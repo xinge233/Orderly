@@ -3274,9 +3274,11 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
                             <div class="chronicle-dial__half chronicle-dial__half--upper" aria-hidden="true"></div>
                             <div class="chronicle-dial__half chronicle-dial__half--lower" aria-hidden="true"></div>
                             <div class="chronicle-dial__ring" aria-hidden="true"></div>
-                            ${chronicleStarChart}
-                            <div class="chronicle-reference" aria-hidden="true">
-                                ${funkierryBlueprint}<i class="plate-scanline"></i>
+                            <div class="chronicle-dial-art" aria-hidden="true">
+                                ${chronicleStarChart}
+                                <div class="chronicle-reference">
+                                    ${funkierryBlueprint}<i class="plate-scanline"></i>
+                                </div>
                             </div>
                             <svg class="chronicle-reference-hit" viewBox="0 0 1000 1000" aria-hidden="true">
                                 <rect class="chronicle-blueprint-hit" data-scan x="417" y="389" width="166" height="166" />
@@ -3311,15 +3313,22 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
             stage.addEventListener("pointermove", (event) => {
                 if (event.pointerType !== "mouse" || !finePointer.matches || !stage.hasAttribute("data-idle")
                     || document.documentElement.dataset.motion !== "gentle") return;
-                const x = event.clientX / innerWidth - .5, y = event.clientY / innerHeight - .5;
-                pendingParallax = { x, y };
+                pendingParallax = { x: event.clientX, y: event.clientY };
                 if (pointerFrame) return;
                 pointerFrame = requestAnimationFrame(() => {
                     pointerFrame = 0;
-                    if (!pendingParallax || !stage.isConnected) return;
-                    stage.style.setProperty("--mx", pendingParallax.x.toFixed(3));
-                    stage.style.setProperty("--my", pendingParallax.y.toFixed(3));
+                    const pointer = pendingParallax;
                     pendingParallax = null;
+                    if (!pointer || !stage.isConnected || !finePointer.matches || !stage.hasAttribute("data-idle")
+                        || document.documentElement.dataset.motion !== "gentle") return;
+                    // Measure the stationary hit area, not the art that it moves.
+                    const { left, top, width, height } = stage.getBoundingClientRect();
+                    if (!width || !height) return;
+                    const x = (pointer.x - left) / width * 2 - 1;
+                    const y = (pointer.y - top) / height * 2 - 1;
+                    const length = Math.max(1, Math.hypot(x, y));
+                    stage.style.setProperty("--mx", String(x / length));
+                    stage.style.setProperty("--my", String(y / length));
                 });
             });
             stage.addEventListener("pointerleave", () => {

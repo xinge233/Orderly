@@ -58,3 +58,14 @@ test("one scan clock moves both reveal masks without changing the original disc 
     assert.match(app, /addEventListener\("animationcancel", finishScan\)/);
     assert.doesNotMatch(app, /home-scan-tail/);
 });
+
+
+test("parallax moves the shared art instead of its input or hover target", () => {
+    assert.match(app, /class="chronicle-dial-art"[\s\S]*\$\{chronicleStarChart\}[\s\S]*\$\{funkierryBlueprint\}[\s\S]*<\/div>\s*<\/div>\s*<svg class="chronicle-reference-hit"/);
+    assert.match(app, /const \{ left, top, width, height \} = stage\.getBoundingClientRect\(\)/);
+    assert.match(app, /const length = Math\.max\(1, Math\.hypot\(x, y\)\)/);
+    assert.match(css, /\.chronicle-dial-art\s*\{[^}]*--chronicle-depth: 4px/);
+    assert.match(css, /\.chronicle-friks-spin-b\)\s*\{[^}]*--chronicle-depth: -2px/);
+    assert.match(css, /\.chronicle-depth-bird\)\s*\{[^}]*--chronicle-depth: 3px/);
+    assert.match(css, /transition: translate \.3s ease-out/);
+});

@@ -17,17 +17,26 @@
 @layer orderly.theme {
     html[data-theme="living-chronicle"] :is(.chronicle-reference, .chronicle-reference-hit, .chronicle-blueprint-paper) { display: none; }
 
-    @media (min-width: 1100px) and (min-height: 720px) {
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:hover .chronicle-depth-card { --d: .98; }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:hover .chronicle-depth-bird { --d: 1.2; }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:hover .chronicle-depth-halo { --d: .5; }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] :is(.chronicle-depth-card, .chronicle-depth-bird, .chronicle-depth-halo) {
-            translate: calc(var(--mx, 0)*var(--d, 0)*-34px) calc(var(--my, 0)*var(--d, 0)*-22px);
-            transition: translate .7s cubic-bezier(.19,1,.22,1);
-        }
+    html[data-theme="living-chronicle"] .chronicle-dial-art {
+        position: absolute; inset: 0; pointer-events: none;
     }
 
     @media (min-width: 1100px) and (min-height: 720px) and (hover: hover) and (pointer: fine) {
+        /* Art and scan move together; the hit rectangle and title are siblings. */
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-dial-art {
+            --chronicle-depth: 4px;
+        }
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] :is(.chronicle-friks-spin-a, .chronicle-friks-spin-b) {
+            --chronicle-depth: -2px;
+        }
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] :is(.chronicle-depth-card, .chronicle-depth-bird) {
+            --chronicle-depth: 3px;
+        }
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] :is(.chronicle-dial-art, .chronicle-friks-spin-a, .chronicle-friks-spin-b, .chronicle-depth-card, .chronicle-depth-bird) {
+            translate: calc(var(--mx, 0) * var(--chronicle-depth)) calc(var(--my, 0) * var(--chronicle-depth));
+            transition: translate .3s ease-out;
+        }
+
         /* One clock drives the scanline, annotation tail and the mask painted on the original disc. */
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan {
             animation: chronicle-funkierry-scanline 2.12s linear 1 both,

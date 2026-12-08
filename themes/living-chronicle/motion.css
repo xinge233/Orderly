@@ -99,7 +99,7 @@
             pointer-events: none;
         }
 
-        html[data-theme="living-chronicle"] .chronicle-dial:has(> .chronicle-dial__original) :is(.chronicle-dial__half, .chronicle-dial__ring, .chronicle-dial__scan) { display: none; }
+        html[data-theme="living-chronicle"] .chronicle-dial:has(> .chronicle-dial-art > .chronicle-dial__original) :is(.chronicle-dial__half, .chronicle-dial__ring, .chronicle-dial__scan) { display: none; }
         html[data-theme="living-chronicle"] .chronicle-dial:has(.chronicle-dial__original)::before,
         html[data-theme="living-chronicle"] .chronicle-dial:has(.chronicle-dial__original)::after {
             background-image: none;
