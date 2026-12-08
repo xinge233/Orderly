@@ -10,7 +10,8 @@
   "styles": [
     "tokens.css",
     "motion.css",
-    "workspace.css"
+    "workspace.css",
+    "funkierry-plate.css"
   ],
   "aiIconAssets": {
     "spark": "assets/ai/icons/spark.png",

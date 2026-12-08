@@ -34,7 +34,7 @@ SOFTWARE.
 
 ## 视觉参考
 
-图纸查看、分层装配与局部视差参考 [Funkierry / the-masses-travels](https://github.com/Funkierry/the-masses-travels) 的视觉表现，使用归序现有图层独立实现。未纳入该项目的源码、游戏素材、字体或运行依赖。
+新版图纸查看、分层装配和鼠标视差自 [Funkierry / the-masses-travels](https://github.com/Funkierry/the-masses-travels) 直接移植，经作者同意并保留出处。原图版生成器与具体适配见 app/frontend/vendor/funkierry/README.md。未引入游戏素材、音频或 Three.js。
 
 
 桌面星盘的三片拆合、黄金矩形与螺线、扫描、缓转、羽兽、印章及准星继承自上述 MIT 项目 [原版星盘](https://github.com/FriksD/masses-travels-codex-theme/blob/main/runtime/assets/sanctum-light.svg)（资源 Git blob 29371f7615a69422761ea8e5242630c3b3e5c663）。归序调整了命名、图层透明度和暂停方式；没有引入 Codex 启动器、注入器或第三方游戏素材。

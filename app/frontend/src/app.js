@@ -1,4 +1,5 @@
 import { chronicleStarChart } from "./chronicle-star-chart.js";
+import { funkierryHomePlate } from "./chronicle-funkierry-plate.js";
 /**
  * 框架级前端外壳。
  *
@@ -3274,33 +3275,12 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
                             <div class="chronicle-dial__half chronicle-dial__half--lower" aria-hidden="true"></div>
                             <div class="chronicle-dial__ring" aria-hidden="true"></div>
                             ${chronicleStarChart}
-                            <svg class="chronicle-dial__trace" viewBox="0 0 1000 1000" aria-hidden="true">
-                                <circle cx="500" cy="500" r="392" pathLength="1" />
-                                <circle cx="500" cy="500" r="236" pathLength="1" />
-                            </svg>
-                            <div class="chronicle-dial__scan" aria-hidden="true"></div>
-                            <svg class="chronicle-dial__blueprint" viewBox="0 0 1000 1000" hidden aria-hidden="true">
-                                <rect class="chronicle-blueprint-hit" x="417" y="389" width="166" height="166" />
-                                <defs>
-                                    <linearGradient id="chronicle-blueprint-beam-color">
-                                        <stop offset="0" stop-color="currentColor" stop-opacity="0" />
-                                        <stop offset=".5" stop-color="currentColor" stop-opacity=".85" />
-                                        <stop offset="1" stop-color="currentColor" stop-opacity="0" />
-                                    </linearGradient>
-                                </defs>
-                                <path class="chronicle-blueprint-beam" d="M264 278h472" stroke="url(#chronicle-blueprint-beam-color)" />
-                                <g class="chronicle-blueprint-ink" fill="none">
-                                    <circle cx="500" cy="500" r="236" stroke-width="1.4" />
-                                    <circle cx="500" cy="500" r="202" stroke-dasharray="3 8" />
-                                    <path d="M170 500h660M500 170v660M333 333l334 334M667 333L333 667" stroke-dasharray="3 6" />
-                                    <path d="M264 256v-31h472v31M264 238h472m-472 6 11-12m450 12 11-12M755 264h30v472h-30m17-472v472m-6-461 12-11m-12 472 12-11" />
-                                    <path d="M293 306h-15v15m429-15h15v15M293 694h-15v-15m429 15h15v-15" stroke-width="2" />
-                                    <g fill="currentColor" stroke="none">
-                                        <text x="500" y="221" text-anchor="middle">⌀ 472 · ORDERLY PLATE</text>
-                                        <text x="809" y="503" transform="rotate(90 809 503)" text-anchor="middle">Y / 472</text>
-                                        <text x="280" y="716">X / 264 · Y / 736</text>
-                                    </g>
-                                </g>
+                            ${chronicleStarChart}
+                            <div class="chronicle-reference" aria-hidden="true">
+                                <div class="home-plate plate-host">${funkierryHomePlate}<i class="plate-scanline"></i></div>
+                            </div>
+                            <svg class="chronicle-reference-hit" viewBox="0 0 1000 1000" aria-hidden="true">
+                                <rect class="chronicle-blueprint-hit" data-scan x="417" y="389" width="166" height="166" />
                             </svg>
                             <h1 id="overview-title">从这里开始</h1>
                         </div>
@@ -3312,36 +3292,45 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
             `;
             workspace = main.querySelector(".chronicle-workspace");
             const stage = workspace.querySelector(".chronicle-dial");
+            // Funkierry main.ts: homeScan, pointer events and the deferred parallax update.
+            // Orderly mounts those behaviors on the dial and uses its existing hit box.
             const finePointer = window.matchMedia("(min-width: 1100px) and (min-height: 720px) and (hover: hover) and (pointer: fine)");
-            let dialFrame = 0;
-            let dialX = 0;
-            let dialY = 0;
-            const resetDialParallax = () => {
-                if (dialFrame) window.cancelAnimationFrame(dialFrame);
-                dialFrame = 0;
-                stage.style.removeProperty("--chronicle-pointer-x");
-                stage.style.removeProperty("--chronicle-pointer-y");
+            let scanTimer = 0;
+            let pointerFrame = 0;
+            let pendingParallax = null;
+            const homeScan = (on) => {
+                clearTimeout(scanTimer);
+                if (!stage.isConnected) return;
+                if (on) stage.classList.add("home-scan");
+                else scanTimer = window.setTimeout(() => stage.classList.remove("home-scan"), 260);
             };
-            stage.addEventListener("pointerleave", resetDialParallax);
+            stage.addEventListener("pointerover", (event) => {
+                if (event.target.closest("[data-scan]")) homeScan(true);
+            });
+            stage.addEventListener("pointerout", (event) => {
+                const t = event.target.closest("[data-scan]");
+                if (t && !t.contains(event.relatedTarget)) homeScan(false);
+            });
             stage.addEventListener("pointermove", (event) => {
                 if (event.pointerType !== "mouse" || !finePointer.matches || !stage.hasAttribute("data-idle")
-                    || document.documentElement.dataset.motion !== "gentle") {
-                    resetDialParallax();
-                    return;
-                }
-                dialX = event.clientX;
-                dialY = event.clientY;
-                if (dialFrame) return;
-                dialFrame = window.requestAnimationFrame(() => {
-                    dialFrame = 0;
-                    if (!stage.isConnected || !stage.hasAttribute("data-idle")) return;
-                    const rect = stage.getBoundingClientRect();
-                    if (!rect.width || !rect.height) return;
-                    const x = Math.max(-1, Math.min(1, (dialX - rect.left) * 2 / rect.width - 1));
-                    const y = Math.max(-1, Math.min(1, (dialY - rect.top) * 2 / rect.height - 1));
-                    stage.style.setProperty("--chronicle-pointer-x", (x * 10).toFixed(2) + "px");
-                    stage.style.setProperty("--chronicle-pointer-y", (y * 7).toFixed(2) + "px");
+                    || document.documentElement.dataset.motion !== "gentle") return;
+                const x = event.clientX / innerWidth - .5, y = event.clientY / innerHeight - .5;
+                pendingParallax = { x, y };
+                if (pointerFrame) return;
+                pointerFrame = requestAnimationFrame(() => {
+                    pointerFrame = 0;
+                    if (!pendingParallax || !stage.isConnected) return;
+                    stage.style.setProperty("--mx", pendingParallax.x.toFixed(3));
+                    stage.style.setProperty("--my", pendingParallax.y.toFixed(3));
+                    pendingParallax = null;
                 });
+            });
+            stage.addEventListener("pointerleave", () => {
+                if (pointerFrame) cancelAnimationFrame(pointerFrame);
+                pointerFrame = 0;
+                pendingParallax = null;
+                stage.style.removeProperty("--mx");
+                stage.style.removeProperty("--my");
             });
             aiDialog?.setWorkspace({
                 stage,

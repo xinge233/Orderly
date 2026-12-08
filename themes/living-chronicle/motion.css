@@ -36,51 +36,6 @@
         display: none;
     }
 
-    /* Optional inspection is confined to the disc, not the text entry or side rails. */
-    @media (min-width: 1100px) and (min-height: 720px) and (hover: hover) and (pointer: fine) {
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-dial__blueprint {
-            display: block;
-            position: absolute;
-            inset: 0;
-            z-index: 2;
-            width: 100%;
-            height: 100%;
-            overflow: visible;
-            pointer-events: none;
-        }
-
-        /* Keep the centered heading from occluding the small SVG hit box. */
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] h1 {
-            pointer-events: none;
-        }
-
-        .chronicle-blueprint-hit {
-            fill: transparent;
-            pointer-events: fill;
-        }
-
-        .chronicle-blueprint-ink {
-            color: var(--color-accent);
-            stroke: currentColor;
-            opacity: 0;
-            font: 600 10px var(--font-mono, monospace);
-            letter-spacing: 1.2px;
-            transition: opacity var(--duration-normal) var(--ease-out);
-        }
-
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:has(.chronicle-blueprint-hit:hover) .chronicle-blueprint-ink {
-            opacity: 0.83;
-        }
-
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-dial__half::before {
-            transition: opacity var(--duration-normal) var(--ease-out);
-        }
-
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:has(.chronicle-blueprint-hit:hover) .chronicle-dial__half::before {
-            opacity: 0.19;
-        }
-    }
-
     @media (min-width: 1100px) and (min-height: 720px) {
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-dial__half::after {
             animation: living-chronicle-assembly-detail calc(2.05 * var(--duration-slow)) var(--ease-out) both;
@@ -98,45 +53,8 @@
 
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble]::after {
             animation: living-chronicle-ring calc(11 * var(--chronicle-scan-duration)) linear infinite,
-                living-chronicle-assembly-halo calc(2.7 * var(--duration-slow)) var(--ease-out) both;
+                living-chronicle-assembly-halo 1.8s var(--ease-out) both;
         }
-    }
-
-    html[data-theme="living-chronicle"] .chronicle-dial__trace {
-        display: none;
-    }
-
-    @media (min-width: 1100px) and (min-height: 720px) {
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-dial__trace {
-            display: block;
-            position: absolute;
-            inset: 0;
-            width: 100%;
-            height: 100%;
-            z-index: 2;
-            pointer-events: none;
-            fill: none;
-            stroke: var(--color-accent);
-            stroke-width: 1.5;
-        }
-
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-dial__trace circle {
-            stroke-dasharray: 1;
-            transform-origin: center;
-            rotate: -90deg;
-            animation: living-chronicle-ink-trace calc(2.4 * var(--duration-slow)) var(--ease-out) both;
-        }
-
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-dial__trace circle + circle {
-            animation-delay: calc(0.2 * var(--duration-slow));
-        }
-    }
-
-    @keyframes living-chronicle-ink-trace {
-        0% { opacity: 0; stroke-dashoffset: 1; }
-        14% { opacity: 0.67; }
-        64% { opacity: 0.56; stroke-dashoffset: 0; }
-        100% { opacity: 0; stroke-dashoffset: 0; }
     }
 
     @keyframes living-chronicle-assembly-register {
@@ -188,64 +106,26 @@
         }
 
         html[data-theme="living-chronicle"] .chronicle-dial__original :is(.chronicle-friks-split-a, .chronicle-friks-split-b, .chronicle-friks-split-c, .chronicle-friks-scan, .chronicle-friks-cuts, .chronicle-friks-reticle) { display: none; }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not(:has(.chronicle-blueprint-hit:hover)) :is(.chronicle-friks-split-a, .chronicle-friks-split-b, .chronicle-friks-split-c, .chronicle-friks-scan, .chronicle-friks-cuts, .chronicle-friks-reticle) { display: inline; }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-original-still { display: none; }
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] :is(.chronicle-friks-split-a, .chronicle-friks-split-b, .chronicle-friks-split-c, .chronicle-friks-scan, .chronicle-friks-cuts, .chronicle-friks-reticle) { display: inline; }
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-original-still { display: none; }
 
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-spin-a{transform-origin:500px 500px;animation:chronicle-friks-spin 240s linear infinite reverse}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-spin-b{transform-origin:500px 500px;animation:chronicle-friks-spin 150s linear infinite}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-halo{transform-origin:500px 280px;animation:chronicle-friks-sway 9s ease-in-out infinite alternate}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-d1{animation:chronicle-friks-drift 8s ease-in-out infinite alternate}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-d2{animation:chronicle-friks-drift 11s ease-in-out -3s infinite alternate-reverse}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-d3{animation:chronicle-friks-drift 7s ease-in-out -5s infinite alternate}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-d4{animation:chronicle-friks-drift 10s ease-in-out -2s infinite alternate}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-stamp-e{transform-origin:170px 400px;animation:chronicle-friks-stamp 20s cubic-bezier(.2,1.4,.4,1) infinite}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-split-a{animation:chronicle-friks-split-a 20s cubic-bezier(.7,0,.2,1) infinite}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-split-b{animation:chronicle-friks-split-b 20s cubic-bezier(.7,0,.2,1) infinite}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-split-c{animation:chronicle-friks-split-c 20s cubic-bezier(.7,0,.2,1) infinite}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-golden{animation:chronicle-friks-golden 20s ease-in-out infinite}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-cuts{animation:chronicle-friks-cuts 20s ease-in-out infinite}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-scan{animation:chronicle-friks-scan 20s linear infinite}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-reticle{animation:chronicle-friks-hunt 16s steps(1) infinite}
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-reticle-box{transform-origin:0 0;animation:chronicle-friks-lock 4s ease-out infinite}
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-friks-spin-a{transform-origin:500px 500px;animation:chronicle-friks-spin 240s linear infinite reverse}
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-friks-spin-b{transform-origin:500px 500px;animation:chronicle-friks-spin 150s linear infinite}
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-friks-halo{transform-origin:500px 280px;animation:chronicle-friks-sway 9s ease-in-out infinite alternate}
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-friks-d1{animation:chronicle-friks-drift 8s ease-in-out infinite alternate}
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-friks-d2{animation:chronicle-friks-drift 11s ease-in-out -3s infinite alternate-reverse}
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-friks-d3{animation:chronicle-friks-drift 7s ease-in-out -5s infinite alternate}
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-friks-d4{animation:chronicle-friks-drift 10s ease-in-out -2s infinite alternate}
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-friks-stamp-e{transform-origin:170px 400px;animation:chronicle-friks-stamp 20s cubic-bezier(.2,1.4,.4,1) infinite}
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-friks-split-a{animation:chronicle-friks-split-a 20s cubic-bezier(.7,0,.2,1) infinite}
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-friks-split-b{animation:chronicle-friks-split-b 20s cubic-bezier(.7,0,.2,1) infinite}
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-friks-split-c{animation:chronicle-friks-split-c 20s cubic-bezier(.7,0,.2,1) infinite}
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-friks-golden{animation:chronicle-friks-golden 20s ease-in-out infinite}
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-friks-cuts{animation:chronicle-friks-cuts 20s ease-in-out infinite}
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-friks-scan{animation:chronicle-friks-scan 20s linear infinite}
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-friks-reticle{animation:chronicle-friks-hunt 16s steps(1) infinite}
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-friks-reticle-box{transform-origin:0 0;animation:chronicle-friks-lock 4s ease-out infinite}
 
-        /* Each depth wrapper translates without interrupting the imported SVG transforms. */
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not([data-assemble]) :is(.chronicle-depth-card, .chronicle-depth-bird, .chronicle-depth-halo) {
-            transition: translate var(--duration-normal) var(--ease-out);
-        }
-
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:hover:not([data-assemble]) .chronicle-depth-card {
-            translate: calc(var(--chronicle-pointer-x, 0px) * 0.70) calc(var(--chronicle-pointer-y, 0px) * 0.70);
-        }
-
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:hover:not([data-assemble]) .chronicle-depth-bird {
-            translate: var(--chronicle-pointer-x, 0px) var(--chronicle-pointer-y, 0px);
-        }
-
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:hover:not([data-assemble]) .chronicle-depth-halo {
-            translate: calc(var(--chronicle-pointer-x, 0px) * -0.38) calc(var(--chronicle-pointer-y, 0px) * -0.38);
-        }
-
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-spin-a {
-            animation: chronicle-friks-spin 240s linear infinite reverse,
-                living-chronicle-assembly-register calc(1.7 * var(--duration-slow)) var(--ease-out) both;
-        }
-
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble]:not(:has(.chronicle-blueprint-hit:hover)) .chronicle-friks-spin-b {
-            animation: chronicle-friks-spin 150s linear infinite,
-                living-chronicle-assembly-detail calc(2.05 * var(--duration-slow)) var(--ease-out) both;
-        }
-
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-depth-card {
-            animation: living-chronicle-assembly-detail calc(2.15 * var(--duration-slow)) var(--ease-out) both;
-        }
-
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-depth-bird {
-            animation: living-chronicle-assembly-detail calc(2.35 * var(--duration-slow)) var(--ease-out) both;
-        }
-
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle][data-assemble] .chronicle-depth-halo {
-            animation: living-chronicle-assembly-detail calc(2.6 * var(--duration-slow)) var(--ease-out) both;
-        }
     }
 
     @keyframes chronicle-friks-spin{to{transform:rotate(360deg)}}
@@ -260,76 +140,6 @@
     @keyframes chronicle-friks-scan{0%,58%{transform:translateX(-40px);opacity:0}60%{opacity:.9}78%{transform:translateX(1040px);opacity:.9}80%,100%{transform:translateX(1040px);opacity:0}}
     @keyframes chronicle-friks-hunt{0%{transform:translate(560px,380px)}25%{transform:translate(372px,606px)}50%{transform:translate(650px,640px)}75%{transform:translate(430px,412px)}}
     @keyframes chronicle-friks-lock{0%{transform:scale(1.6);opacity:.2}18%{transform:scale(1);opacity:1}100%{transform:scale(1);opacity:1}}
-
-    @media (min-width: 1100px) and (min-height: 720px) and (hover: hover) and (pointer: fine) {
-        html[data-theme="living-chronicle"] .chronicle-original-fill {
-            transition: fill-opacity var(--duration-normal) var(--ease-out);
-        }
-
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:has(.chronicle-blueprint-hit:hover) .chronicle-original-fill {
-            fill-opacity: 0.23;
-        }
-
-        html[data-theme="living-chronicle"] .chronicle-blueprint-beam {
-            opacity: 0;
-            color: var(--color-accent);
-            stroke-width: 2;
-        }
-
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:has(.chronicle-blueprint-hit:hover) .chronicle-blueprint-beam {
-            animation: living-chronicle-blueprint-peek calc(1.45 * var(--duration-slow)) var(--ease-out) both;
-        }
-
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:has(.chronicle-blueprint-hit:hover) .chronicle-blueprint-ink > :last-child {
-            animation: living-chronicle-blueprint-labels var(--duration-normal) var(--ease-out) both var(--duration-fast);
-        }
-    }
-
-    @keyframes living-chronicle-blueprint-peek {
-        0% { opacity: 0; translate: 0 0; }
-        15%, 66% { opacity: 0.78; }
-        100% { opacity: 0; translate: 0 444px; }
-    }
-
-    @keyframes living-chronicle-blueprint-labels {
-        from { opacity: 0; }
-        to { opacity: 1; }
-    }
-
-    html[data-theme="living-chronicle"] .chronicle-friks-golden { opacity: 0.22; }
-
-    @media (min-width: 1100px) and (min-height: 720px) {
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-exchange-pulse {
-            position: fixed;
-            z-index: 54;
-            width: 80px;
-            aspect-ratio: 1;
-            box-sizing: border-box;
-            border: 2px solid transparent;
-            border-inline-color: var(--color-accent);
-            border-radius: 50%;
-            pointer-events: none;
-            translate: -50% -50%;
-            animation: living-chronicle-exchange-out var(--duration-slow) var(--ease-out) both;
-        }
-
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-exchange-pulse[data-direction="in"] {
-            animation-name: living-chronicle-exchange-in;
-        }
-    }
-
-    @keyframes living-chronicle-exchange-out {
-        0% { opacity: 0; transform: rotate(-18deg) scale(0.72); }
-        22% { opacity: 0.8; }
-        100% { opacity: 0; transform: rotate(42deg) scale(1.24); }
-    }
-
-    @keyframes living-chronicle-exchange-in {
-        0% { opacity: 0; transform: rotate(44deg) scale(1.32); }
-        28% { opacity: 0.82; }
-        75% { border-color: var(--color-accent); }
-        100% { opacity: 0; transform: rotate(-14deg) scale(0.78); }
-    }
 
     @keyframes living-chronicle-split {
         0% { transform: translateX(0); }
