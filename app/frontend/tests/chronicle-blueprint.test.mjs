@@ -115,3 +115,15 @@ test("the chronicle composer distinguishes credential entry from task entry and 
     assert.match(app, /<h1 id="overview-title" class="sr-only">归序工作台/);
     assert.match(workspace, /#ai-composer-input \{[^}]*field-sizing: content/);
 });
+
+test("FriksD bird drift reaches SVG use instances without replacing parallax", () => {
+    const motion = readFileSync(new URL("../../../themes/living-chronicle/motion.css", import.meta.url), "utf8");
+    assert.match(motion, /\[data-motion="gentle"\] \.chronicle-dial\[data-idle\] \{\s*--chronicle-bird-drift: chronicle-friks-drift;/);
+    const groups = [...motion.matchAll(/^    \.chronicle-friks-d([1-4])\{animation:var\(--chronicle-bird-drift, none\) ([^}]+)\}/gm)];
+    assert.deepEqual(groups.map((match) => match[2]), [
+        "8s ease-in-out infinite alternate", "11s ease-in-out -3s infinite alternate-reverse",
+        "7s ease-in-out -5s infinite alternate", "10s ease-in-out -2s infinite alternate"
+    ]);
+    assert.match(motion, /@keyframes chronicle-friks-drift\{from\{transform:translate\(-5px,4px\)\}to\{transform:translate\(7px,-6px\)\}\}/);
+    assert.equal((chronicleStarChart.match(/chronicle-depth-bird/g) ?? []).length, 8);
+});
