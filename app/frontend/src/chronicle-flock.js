@@ -12,8 +12,20 @@ const poses = {
 const tail = "M77 0L95-7M79 1L97-4M81 1L97-1M81 2L96 2M82 3L95 5";
 
 // Layer back to front. Overlap and size vary between close and distant birds.
-// The last field indexes the flight schedule independently of paint order.
+// The last field indexes the reveal schedule independently of paint order.
 const layout = [
+    ["14", "raised",    52, 78, .61,  -4, 12],
+    ["57", "arched",    31, 91, .52,   8, 13],
+    ["54", "arched",   102, 61, .58,  -1, 14],
+    ["21", "diagonal", 152, 86, .70,   5, 15],
+    ["36", "glide",    211, 56, .62,   2, 16],
+    ["42", "down",     274, 96, .78,  -4, 17],
+    ["29", "raised",   330, 67, .64,   4, 18],
+    ["53", "arched",   471, 89, .71,  -5, 19],
+    ["16", "glide",    516, 80, .60,   5, 20],
+    ["22", "deep",      87, 104, .73, -6, 21],
+    ["44", "down",     197, 113, .82,  3, 22],
+    ["52", "diagonal", 491, 116, .75,  2, 23],
     ["11", "glide",    366, 72, .69,   1, 3],
     ["33", "raised",   254, 76, .74,   6, 0],
     ["38", "glide",    300, 83, .82,  -3, 1],
@@ -27,8 +39,8 @@ const layout = [
     ["45", "down",     326, 111, 1.02,  2, 10],
     ["50", "deep",     432, 110, .96,   7, 11]
 ];
-const starts = [0, 150, 274, 372, 448, 512, 569, 620, 665, 709, 754, 803];
-const duration = 1370;
+const starts = [0, 137, 266, 387, 501, 608, 709, 804, 895, 982, 1066, 1147, 1225, 1301, 1375, 1447, 1517, 1585, 1651, 1715, 1777, 1837, 1895, 1951];
+const duration = 2800;
 const firstDelay = 300;
 
 export function chronicleFlockTiming() {
@@ -41,7 +53,7 @@ export function chronicleFlockGap(random = Math.random) {
 
 const art = layout.map(([number, pose, x, y, scale, tilt, order]) => {
     const [outline, detail] = poses[pose];
-    return '<g class="chronicle-flock-bird" data-flight-order="' + order + '"><g transform="translate(' +
+    return '<g class="chronicle-flock-bird" data-reveal-order="' + order + '"><g transform="translate(' +
         x + ' ' + y + ') rotate(' + tilt + ') scale(' + scale + ')"><path class="chronicle-flock-outline" d="' +
         outline + '"/><path class="chronicle-flock-ribs" d="' + detail +
         '"/><path class="chronicle-flock-tail" d="' + tail +
@@ -89,17 +101,12 @@ export function bindChronicleFlock(workspace, dial, slot) {
         started = true;
         layer.dataset.flockPlaying = "";
         const timing = chronicleFlockTiming();
-        animations = birds.map((bird) => {
-            const i = Number(bird.dataset.flightOrder);
-            const rise = 6 + (i % 4) * 2;
-            const glide = 78 + (i % 5) * 9;
-            return bird.animate([
-                { transform: "translate(28px, " + rise + "px)", opacity: 0, offset: 0 },
-                { transform: "translate(12px, 2px)", opacity: 1, offset: .15 },
-                { transform: "translate(-" + Math.round(glide * .45) + "px, -" + Math.round(rise * .4) + "px)", opacity: 1, offset: .88 },
-                { transform: "translate(-" + Math.round(glide * .67) + "px, -" + rise + "px)", opacity: 0, offset: 1 }
-            ], { ...timing[i], fill: "both", easing: "linear" });
-        });
+        animations = birds.map((bird) => bird.animate([
+            { opacity: 0, offset: 0 },
+            { opacity: 1, offset: .10 },
+            { opacity: 1, offset: .91 },
+            { opacity: 0, offset: 1 }
+        ], { ...timing[Number(bird.dataset.revealOrder)], fill: "both", easing: "linear" }));
         const wave = animations;
         void Promise.allSettled(wave.map((animation) => animation.finished)).then(() => {
             if (disposed || animations !== wave) return;
