@@ -230,6 +230,7 @@
 
     html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-composer__form:has(.chronicle-composer-entry:not([hidden])) {
         width: var(--chronicle-entry-width, min(100%, 212px));
+        background-color: var(--chronicle-entry-paper, rgba(247, 249, 251, .38));
     }
 
     /* The real field stays keyboard-focusable, so Tab expands straight into it. */
