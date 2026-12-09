@@ -67,10 +67,11 @@ test("parallax moves the shared art instead of its input or hover target", () =>
     assert.match(app, /workspace\.addEventListener\("pointermove"/);
     assert.match(app, /\(pointer\.x \/ window\.innerWidth - 0\.5\)\.toFixed\(3\)/);
     assert.match(app, /\(pointer\.y \/ window\.innerHeight - 0\.5\)\.toFixed\(3\)/);
-    assert.match(css, /\.chronicle-dial-art\s*\{[^}]*\* -13px[^}]*\* -8px[^}]*translate \.8s ease-out/);
-    assert.match(css, /\.chronicle-depth-bird\s*\{[^}]*\* -23px[^}]*\* -28px[^}]*translate \.9s ease-out/);
-    assert.match(css, /\.chronicle-archive\s*\{[^}]*\* -8px/);
-    assert.match(css, /\.chronicle-scale\s*\{[^}]*\* -10px/);
+    assert.match(css, /\.chronicle-dial-art\s*\{[^}]*\* -6px[^}]*\* -6px[^}]*translate \.8s ease-out/);
+    assert.match(css, /\.chronicle-depth-bird, \.chronicle-depth-card\)\s*\{[^}]*\* -22px[^}]*\* -22px[^}]*translate \.9s ease-out/);
+    assert.match(css, /\.chronicle-archive\s*\{[^}]*\* -12px/);
+    assert.match(css, /\.chronicle-depth-halo\)\s*\{[^}]*\* -6px[^}]*\* -6px/);
+    assert.match(css, /\.chronicle-scale\s*\{[^}]*\* -12px/);
 });
 
 test("artwork and motion stay active across viewport sizes", () => {
