@@ -1507,6 +1507,8 @@ export default async function mount(root, context) {
         }
     }
 
+    let recycleEntryToFocus = context.recycleEntryId;
+
     function renderTrash() {
         activeDrag?.cancel();
         const headerNode = browserHeader();
@@ -1529,6 +1531,10 @@ export default async function mount(root, context) {
                 make("small", "", formatTime(entry.deletedAt))
             );
             const restore = button("恢复", "undo", "fs-ui-button--secondary");
+            if (entry.id === recycleEntryToFocus) {
+                recycleEntryToFocus = "";
+                requestAnimationFrame(() => restore.focus());
+            }
             restore.addEventListener("click", () => restoreTrash(entry, restore));
             item.append(copy, restore);
             list.append(item);
@@ -2145,7 +2151,11 @@ export default async function mount(root, context) {
             loadShortcuts(),
             loadAiRiskLevel()
         ]);
-        await restoreLastLocation();
+        if (recycleEntryToFocus) {
+            await loadTrash();
+        } else {
+            await restoreLastLocation();
+        }
     } catch (error) {
         fail(error);
     }

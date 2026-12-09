@@ -306,6 +306,10 @@ export class OrderlyApi {
         return this.request("/api/file-volumes", options);
     }
 
+    getRecycleBinUsage() {
+        return this.request("/api/system/recycle-bin/usage");
+    }
+
     openFileVolume(volumeId, options = {}) {
         return this.request(`/api/file-volumes/${encodeURIComponent(volumeId)}/open`, {
             ...options,

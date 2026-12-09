@@ -2,6 +2,7 @@ import { bindChronicleNodeField } from "./chronicle-node-field.js";
 import { bindChronicleReticle } from "./chronicle-reticle.js";
 import { chronicleStarChart } from "./chronicle-star-chart.js";
 import { funkierryBlueprint } from "./chronicle-funkierry-plate.js";
+import { renderRecycleBin } from "./history-recycle.js";
 /**
  * 框架级前端外壳。
  *
@@ -129,7 +130,8 @@ const NAV_SECTIONS = Object.freeze([
     }
 ]);
 
-const HISTORY_VIEWS = new Set(["timeline", "summary"]);
+const HISTORY_VIEWS = new Set(["timeline", "summary", "recycle"]);
+const historyRecycle = { payload: null, error: "", loading: false, volume: "", expanded: false };
 const HISTORY_EVENT_LIMIT = 30;
 const HISTORY_REFRESH_DELAY_MS = 240;
 
@@ -1672,6 +1674,7 @@ function bindHistoryViewRail() {
             state.historyRunLimit = HISTORY_EVENT_LIMIT;
             state.historyHasNewEvents = false;
             updateHistoryView();
+            if (view === "recycle") void loadHistoryRecycle();
         });
     });
 }
@@ -1693,6 +1696,8 @@ function updateHistoryView() {
     });
     const content = document.querySelector("#history-content");
     content.setAttribute("aria-labelledby", `history-view-${state.historyView}`);
+    const recycle = state.historyView === "recycle";
+    rail.closest(".history-surface").classList.toggle("history-surface--recycle", recycle);
     const search = document.querySelector("#history-search");
     search.placeholder = state.historyView === "timeline"
         ? "搜索事件消息、模块或动作"
@@ -1708,6 +1713,7 @@ function updateHistoryView() {
     renderHistoryIssues();
     renderHistorySyncStatus();
     renderHistoryContent();
+    if (recycle && !historyRecycle.payload && !historyRecycle.error) void loadHistoryRecycle();
 }
 
 /**
@@ -2775,7 +2781,7 @@ function syncAiModuleActivity(button, moduleId) {
  * @param {string} view 视图名
  * @param {{focusView?: boolean}} options 焦点配置
  */
-async function navigate(view, { focusView = false } = {}) {
+async function navigate(view, { focusView = false, recycleEntryId = "" } = {}) {
     const isCurrent = navigationSequencer.begin();
     const previousView = state.activeView;
     state.activeView = view;
@@ -2813,7 +2819,7 @@ async function navigate(view, { focusView = false } = {}) {
         if (view === "history") {
             await loadHistory({ isCurrent });
         } else if (selectedModule) {
-            await mountModule(selectedModule, isCurrent);
+            await mountModule(selectedModule, isCurrent, recycleEntryId);
         } else if (buildSource) {
             renderModuleBuildView(buildSource);
         } else {
@@ -2883,7 +2889,7 @@ function renderLoadError(error) {
  * @param {() => boolean} isCurrent 当前导航令牌是否仍然有效
  * @returns {Promise<void>}
  */
-async function mountModule(module, isCurrent = () => true) {
+async function mountModule(module, isCurrent = () => true, recycleEntryId = "") {
     const ui = state.moduleUi[module.moduleId];
     if (!ui) {
         if (isCurrent()) {
@@ -2919,6 +2925,7 @@ async function mountModule(module, isCurrent = () => true) {
         const baseContext = {
             module,
             ui,
+            recycleEntryId,
             moduleCatalog: state.modules.map((entry) => ({ ...entry })),
             themeCatalog: state.themes.map((entry) => ({ ...entry })),
             listMotionScopes: () => [...document.querySelectorAll("[data-motion-scope]")]
@@ -4322,7 +4329,7 @@ function mountHistory(main) {
     rail.dataset.motionScope = "history-view";
     rail.setAttribute("role", "group");
     rail.setAttribute("aria-label", "历史记录视图");
-    [["timeline", "事件时间线"], ["summary", "运行摘要"]].forEach(([view, label]) => {
+    [["timeline", "事件时间线"], ["summary", "运行摘要"], ["recycle", "回收站占用"]].forEach(([view, label]) => {
         const button = element("button", "", label);
         button.type = "button";
         button.id = `history-view-${view}`;
@@ -4484,7 +4491,9 @@ function renderHistoryContent() {
     if (!content) return;
     const count = document.querySelector("#history-count");
     content.replaceChildren();
-    if (state.historyView === "summary") {
+    if (state.historyView === "recycle") {
+        renderHistoryRecycle(content);
+    } else if (state.historyView === "summary") {
         const runs = filterHistoryRuns(state.historyRuns, state.historyFilters);
         const visible = runs.slice(0, state.historyRunLimit);
         count.textContent = `${visible.length} / ${runs.length} 次执行`;
@@ -4495,6 +4504,55 @@ function renderHistoryContent() {
         count.textContent = `${visible.length} / ${events.length} 条事件`;
         renderHistoryEvents(content, visible, events.length);
     }
+}
+
+async function loadHistoryRecycle() {
+    if (historyRecycle.loading) return;
+    historyRecycle.loading = true;
+    historyRecycle.error = "";
+    if (state.activeView === "history" && state.historyView === "recycle") renderHistoryContent();
+    try {
+        historyRecycle.payload = await api.getRecycleBinUsage();
+        if (!historyRecycle.payload.volumes.some((volume) => volume.id === historyRecycle.volume)) {
+            historyRecycle.volume = "";
+        }
+    } catch (error) {
+        historyRecycle.error = error.message || "无法读取回收站占用";
+    } finally {
+        historyRecycle.loading = false;
+        if (state.activeView === "history" && state.historyView === "recycle") renderHistoryContent();
+    }
+}
+
+function renderHistoryRecycle(content) {
+    const actionId = "fs.restore";
+    const module = state.modules.find((candidate) =>
+        isModuleVisible(candidate) && candidate.actions?.some((action) => action.id === actionId));
+    renderRecycleBin(content, historyRecycle, {
+        refresh: loadHistoryRecycle,
+        redraw: renderHistoryContent,
+        jump: module && state.moduleUi[module.moduleId] ? (entry) => {
+            historyRecycle.payload = null;
+            return navigate(moduleNavigationItem(module).id, { recycleEntryId: entry.id });
+        } : null,
+        restore: module ? async (entry, button) => {
+            if (!window.confirm(`确认将“${entry.name}”恢复到原位置？`)) return;
+            button.disabled = true;
+            try {
+                const result = await api.executeModuleAction(module.moduleId, actionId, { trashId: entry.id }, true, {
+                    headers: { "X-Orderly-Action": "confirm-file-browser-action" }
+                });
+                if (result.status !== "COMPLETED") {
+                    throw new Error(result.failureReason || result.steps?.[0]?.message || "恢复失败");
+                }
+                toast("已恢复到原位置");
+                if (state.activeView === "history" && state.historyView === "recycle") await loadHistoryRecycle();
+            } catch (error) {
+                toast(error.message, { error: true });
+                button.disabled = false;
+            }
+        } : null
+    }, element);
 }
 
 function bindHistoryControls() {

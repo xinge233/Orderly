@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orderly.local/contracts/recycle-bin-usage.schema.json",
+  "title": "Local project recycle bin usage",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["volumes", "entries"],
+  "properties": {
+    "volumes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "label", "thresholdBytes", "measuredBytes", "complete"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "label": { "type": "string", "minLength": 1 },
+          "thresholdBytes": { "type": ["integer", "null"], "minimum": 0 },
+          "measuredBytes": { "type": "integer", "minimum": 0 },
+          "complete": { "type": "boolean" }
+        }
+      }
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "volumeId", "name", "removedAt", "bytes", "directory"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "volumeId": { "type": "string", "minLength": 1 },
+          "name": { "type": "string" },
+          "removedAt": { "type": "string", "format": "date-time" },
+          "bytes": { "type": ["integer", "null"], "minimum": 0 },
+          "directory": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}

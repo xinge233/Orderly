@@ -36,6 +36,7 @@ import com.orderly.host.runtime.LocalVolumeService;
 import com.orderly.host.runtime.ModuleRelationAnalysisService;
 import com.orderly.host.runtime.ModuleSummaryService;
 import com.orderly.host.runtime.WorkspaceRuntime;
+import com.orderly.host.runtime.TrashUsage;
 import com.orderly.kernel.AuthorizedFileRoot;
 import com.orderly.host.system.BuildSettingsService;
 import com.orderly.host.system.HostShutdownService;
@@ -1001,6 +1002,23 @@ public class OrderlyController {
     @PostMapping("/ai/plans/{planId}/confirm")
     public ExecutionRecord confirmAiPlan(@PathVariable String planId) {
         return aiInterpret.confirmPlan(planId);
+    }
+
+    /** 返回项目回收站的本机只读占用。 */
+    @GetMapping("/system/recycle-bin/usage")
+    public TrashUsage recycleBinUsage() {
+        TrashUsage usage = runtime.trashUsage();
+        Map<String, TrashUsage.Volume> volumes = new java.util.LinkedHashMap<>();
+        for (LocalVolumeService.LocalVolume disk : localVolumes.list()) {
+            volumes.put(disk.driveLetter(), new TrashUsage.Volume(disk.driveLetter(), disk.displayName(),
+                    TrashUsage.defaultThreshold(disk.totalSpace()), 0, true));
+        }
+        for (TrashUsage.Volume volume : usage.volumes()) {
+            TrashUsage.Volume disk = volumes.get(volume.id());
+            volumes.put(volume.id(), disk == null ? volume : new TrashUsage.Volume(volume.id(),
+                    disk.label(), disk.thresholdBytes(), volume.measuredBytes(), volume.complete()));
+        }
+        return new TrashUsage(List.copyOf(volumes.values()), usage.entries());
     }
 
     /** 列出持久化执行记录摘要。 */

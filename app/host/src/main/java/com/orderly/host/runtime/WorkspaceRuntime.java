@@ -28,10 +28,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Instant;
@@ -1226,6 +1228,66 @@ public class WorkspaceRuntime implements ModuleRuntime {
                 .sorted(Comparator.comparing(TrashEntry::deletedAt).reversed())
                 .map(this::publicTrashEntry)
                 .toList();
+    }
+
+    /** Measures registered entries without following links or exposing local paths. */
+    public TrashUsage trashUsage() {
+        Map<String, TrashUsage.Volume> volumes = new LinkedHashMap<>();
+        List<TrashUsage.Entry> entries = new ArrayList<>();
+        for (StoredTrashEntry saved : readTrashManifest()) {
+            TrashEntry entry = saved.entry();
+            String id = entry.storedPath().startsWith("volume-id:")
+                    ? entry.storedPath().split("/", 2)[0] : "unavailable";
+            String label = "不可用磁盘";
+            Long threshold = null;
+            Long bytes = null;
+            boolean directory = false;
+            try {
+                Path stored = restoreStoredPath(entry.storedPath());
+                id = stored.getRoot().toString().replace("\\", "");
+                label = id;
+                threshold = TrashUsage.defaultThreshold(Files.getFileStore(stored.getRoot()).getTotalSpace());
+                validateTrashPath(stored);
+                directory = Files.isDirectory(stored, LinkOption.NOFOLLOW_LINKS);
+                bytes = measureTrashEntry(stored);
+            } catch (IOException | IllegalArgumentException | IllegalStateException ignored) {
+                // Missing, offline or inaccessible entries remain visible with an unknown size.
+            }
+            TrashUsage.Volume previous = volumes.get(id);
+            if (previous != null && threshold == null) {
+                threshold = previous.thresholdBytes();
+            }
+            long measured = (previous == null ? 0 : previous.measuredBytes()) + (bytes == null ? 0 : bytes);
+            boolean complete = bytes != null && (previous == null || previous.complete());
+            volumes.put(id, new TrashUsage.Volume(id, label, threshold, measured, complete));
+            entries.add(new TrashUsage.Entry(entry.id(), id, entry.name(), entry.deletedAt(), bytes, directory));
+        }
+        return new TrashUsage(List.copyOf(volumes.values()), List.copyOf(entries));
+    }
+
+    private static long measureTrashEntry(Path stored) throws IOException {
+        class Counter extends SimpleFileVisitor<Path> {
+            private long bytes;
+
+            @Override
+            public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) throws IOException {
+                if (!directory.equals(directory.toRealPath())) {
+                    throw new IOException("回收站目录包含重解析点");
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path path, BasicFileAttributes attributes) {
+                if (attributes.isRegularFile()) {
+                    bytes += attributes.size();
+                }
+                return FileVisitResult.CONTINUE;
+            }
+        }
+        Counter counter = new Counter();
+        Files.walkFileTree(stored, counter);
+        return counter.bytes;
     }
 
     /**

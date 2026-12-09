@@ -206,7 +206,7 @@ test("frontend gates plan surfaces with host state and keeps history independent
         "function renderSystemSettings"
     );
 
-    assert.match(app, /const HISTORY_VIEWS = new Set\(\["timeline", "summary"\]\);/);
+    assert.match(app, /const HISTORY_VIEWS = new Set\(\["timeline", "summary", "recycle"\]\);/);
     assert.match(applyFeature, /document\.documentElement\.dataset\.planning/);
     assert.doesNotMatch(applyFeature, /#ai-dock|aiDialog/);
     assert.doesNotMatch(app, /aiDialog\?\.setEnabled/);
