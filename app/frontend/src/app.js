@@ -3310,7 +3310,8 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
             // Leaving never cancels a sweep and returning while it runs never queues one.
             stage.addEventListener("animationend", finishScan);
             stage.addEventListener("animationcancel", finishScan);
-            stage.addEventListener("pointermove", (event) => {
+            const viewport = workspace.querySelector(".chronicle-stage");
+            viewport.addEventListener("pointermove", (event) => {
                 if (event.pointerType !== "mouse" || !finePointer.matches || !stage.hasAttribute("data-idle")
                     || document.documentElement.dataset.motion !== "gentle") return;
                 pendingParallax = { x: event.clientX, y: event.clientY };
@@ -3322,7 +3323,7 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
                     if (!pointer || !stage.isConnected || !finePointer.matches || !stage.hasAttribute("data-idle")
                         || document.documentElement.dataset.motion !== "gentle") return;
                     // Measure the stationary hit area, not the art that it moves.
-                    const { left, top, width, height } = stage.getBoundingClientRect();
+                    const { left, top, width, height } = viewport.getBoundingClientRect();
                     if (!width || !height) return;
                     const x = (pointer.x - left) / width * 2 - 1;
                     const y = (pointer.y - top) / height * 2 - 1;
@@ -3331,7 +3332,7 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
                     stage.style.setProperty("--my", String(y / length));
                 });
             });
-            stage.addEventListener("pointerleave", () => {
+            viewport.addEventListener("pointerleave", () => {
                 if (pointerFrame) cancelAnimationFrame(pointerFrame);
                 pointerFrame = 0;
                 pendingParallax = null;
