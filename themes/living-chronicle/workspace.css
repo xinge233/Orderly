@@ -15,8 +15,8 @@
 
     /* Keep the shared artwork outside reading surfaces. Pilot on the file manager only. */
     html[data-theme="living-chronicle"] .main-content:has(> [data-module-view="module_fs"]) {
-        --chronicle-module-edge-wash: color-mix(in srgb, var(--color-canvas) 80%, transparent);
-        --chronicle-module-center-wash: color-mix(in srgb, var(--color-canvas) 90%, transparent);
+        --chronicle-module-edge-wash: color-mix(in srgb, var(--color-canvas) 74%, transparent);
+        --chronicle-module-center-wash: color-mix(in srgb, var(--color-canvas) 86%, transparent);
         background:
             radial-gradient(circle, var(--grid-line) 0.65px, transparent 1px) 0 0 / 20px 20px,
             linear-gradient(90deg,
