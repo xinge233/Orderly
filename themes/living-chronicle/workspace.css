@@ -282,6 +282,11 @@
             max-width: none;
         }
 
+        /* Pull only the input row into the first viewport; leave the stage geometry intact. */
+        html[data-theme="living-chronicle"] .chronicle-composer-slot {
+            margin-top: -92px;
+        }
+
         html[data-theme="living-chronicle"] .chronicle-workspace {
             --chronicle-hero-height: calc(100svh - 2 * var(--space-4));
             --chronicle-dial-size: min(68vw, calc(var(--chronicle-hero-height) - 20px), 1080px);
@@ -425,6 +430,12 @@
     }
 
 
+    @media (min-width: 821px) and (max-height: 510px) {
+        html[data-theme="living-chronicle"] .chronicle-composer-slot {
+            margin-top: min(8px, calc(36svh - 175px));
+        }
+    }
+
     @media (max-width: 820px) {
         html[data-theme="living-chronicle"] .chronicle-workspace {
             --chronicle-dial-size: min(100%, 57svh, 520px);
@@ -446,7 +457,7 @@
         }
 
         html[data-theme="living-chronicle"] .chronicle-composer-slot {
-            margin-top: 0;
+            margin-top: min(0px, calc(43svh - 230px));
         }
     }
 }
