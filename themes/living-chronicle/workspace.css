@@ -283,7 +283,7 @@
         }
 
         html[data-theme="living-chronicle"] .chronicle-workspace {
-            --chronicle-hero-height: min(77svh, 740px);
+            --chronicle-hero-height: calc(100svh - 2 * var(--space-4));
             --chronicle-dial-size: min(68vw, calc(var(--chronicle-hero-height) - 20px), 1080px);
             padding-bottom: 0;
         }
