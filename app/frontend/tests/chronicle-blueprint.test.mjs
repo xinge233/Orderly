@@ -67,11 +67,14 @@ test("parallax moves the shared art instead of its input or hover target", () =>
     assert.match(app, /workspace\.addEventListener\("pointermove"/);
     assert.match(app, /\(pointer\.x \/ window\.innerWidth - 0\.5\)\.toFixed\(3\)/);
     assert.match(app, /\(pointer\.y \/ window\.innerHeight - 0\.5\)\.toFixed\(3\)/);
-    assert.match(css, /\.chronicle-dial-art\s*\{[^}]*\* -6px[^}]*\* -6px[^}]*translate \.8s ease-out/);
-    assert.match(css, /\.chronicle-depth-bird, \.chronicle-depth-card\)\s*\{[^}]*\* -22px[^}]*\* -22px[^}]*translate \.9s ease-out/);
-    assert.match(css, /\.chronicle-archive\s*\{[^}]*\* -12px/);
-    assert.match(css, /\.chronicle-depth-halo\)\s*\{[^}]*\* -6px[^}]*\* -6px/);
-    assert.match(css, /\.chronicle-scale\s*\{[^}]*\* -12px/);
+    assert.match(css, /\.chronicle-dial-art\s*\{[^}]*\* -14px[^}]*\* -10px[^}]*translate \.42s ease-out/);
+    // Bare selectors are required inside cloned SVG use trees.
+    assert.match(css, /^\s*\.chronicle-depth-card\s*\{/m);
+    assert.match(css, /^\s*\.chronicle-depth-bird\s*\{/m);
+    assert.match(css, /\.chronicle-depth-card\s*\{[^}]*min\(100px, 14vmin\)[^}]*min\(68px, 9vmin\)/);
+    assert.match(css, /\.chronicle-depth-bird\s*\{[^}]*min\(144px, 18vmin\)[^}]*min\(94px, 12vmin\)/);
+    assert.match(css, /\.chronicle-depth-halo\)\s*\{[^}]*\* -34px[^}]*\* -24px/);
+    assert.match(css, /\.chronicle-archive, \.chronicle-scale\)\s*\{[^}]*\* -24px/);
 });
 
 test("artwork and motion stay active across viewport sizes", () => {

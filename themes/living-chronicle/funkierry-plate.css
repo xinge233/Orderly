@@ -22,29 +22,31 @@
     }
 
     @media (hover: hover) and (pointer: fine) {
-        /* Rear: disc and scan share one plane. The title and hit target stay fixed. */
+        /* Rear plane: keep the disc, seal and scan registered. */
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-dial-art {
-            translate: calc(var(--mx, 0) * -6px) calc(var(--my, 0) * -6px);
-            transition: translate .8s ease-out;
+            --chronicle-layer-x: var(--mx, 0);
+            --chronicle-layer-y: var(--my, 0);
+            translate: calc(var(--mx, 0) * -14px) calc(var(--my, 0) * -10px);
+            transition: translate .42s ease-out;
         }
-        /* Middle: the side scales and the plate's rings/halo recede less. */
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-workspace:has(.chronicle-dial[data-idle]) .chronicle-archive {
-            translate: calc(var(--mx, 0) * -12px) calc(var(--my, 0) * -12px);
-            transition: translate .9s ease-out;
+        /* The ring/halo shift relative to the plate; side scales move less. */
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-workspace:has(.chronicle-dial[data-idle]) :is(.chronicle-archive, .chronicle-scale) {
+            translate: calc(var(--mx, 0) * -24px) calc(var(--my, 0) * -18px);
+            transition: translate .46s ease-out;
         }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-workspace:has(.chronicle-dial[data-idle]) .chronicle-scale {
-            translate: calc(var(--mx, 0) * -12px) calc(var(--my, 0) * -12px);
-            transition: translate .9s ease-out;
+        :is(.chronicle-friks-spin-a, .chronicle-friks-spin-b, .chronicle-depth-halo) {
+            translate: calc(var(--chronicle-layer-x, 0) * -34px) calc(var(--chronicle-layer-y, 0) * -24px);
+            transition: translate .46s ease-out;
         }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] :is(.chronicle-friks-spin-a, .chronicle-friks-spin-b, .chronicle-depth-halo) {
-            translate: calc(var(--mx, 0) * -6px) calc(var(--my, 0) * -6px);
-            transition: translate .9s ease-out;
+        /* Simple selectors match the SVG use instances as well as their template.
+           Only the shared artwork provides the input variables. */
+        .chronicle-depth-card {
+            translate: calc(var(--chronicle-layer-x, 0) * -1 * min(100px, 14vmin)) calc(var(--chronicle-layer-y, 0) * -1 * min(68px, 9vmin));
+            transition: translate .50s ease-out;
         }
-        /* Front: cards and birds add their travel to the rear plane without
-           overriding their own drift, rotation, or three-piece split transforms. */
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] :is(.chronicle-depth-bird, .chronicle-depth-card) {
-            translate: calc(var(--mx, 0) * -22px) calc(var(--my, 0) * -22px);
-            transition: translate .9s ease-out;
+        .chronicle-depth-bird {
+            translate: calc(var(--chronicle-layer-x, 0) * -1 * min(144px, 18vmin)) calc(var(--chronicle-layer-y, 0) * -1 * min(94px, 12vmin));
+            transition: translate .56s ease-out;
         }
 
         /* One clock drives the scanline, annotation tail and the mask painted on the original disc. */
