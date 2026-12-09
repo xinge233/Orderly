@@ -3285,7 +3285,7 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
                             <svg class="chronicle-reference-hit" viewBox="0 0 1000 1000" aria-hidden="true">
                                 <rect class="chronicle-blueprint-hit" data-scan x="417" y="389" width="166" height="166" />
                             </svg>
-                            <h1 id="overview-title">从这里开始</h1>
+                            <h1 id="overview-title" class="sr-only">归序工作台</h1>
                         </div>
                         <div class="chronicle-scale" aria-hidden="true">圣堂星盘</div>
                     </div>

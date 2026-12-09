@@ -109,6 +109,9 @@ test("the chronicle composer distinguishes credential entry from task entry and 
     assert.match(reticle, /"pointerleave", leave/);
     assert.match(workspace, /\.chronicle-composer-slot \{[^}]*548px/);
     assert.match(workspace, /grid-template-areas: "mark input send";[^}]*min-height: 48px/);
-    assert.match(workspace, /:focus-within\) \.ai-composer__form \{[^}]*\.96/);
+    assert.match(workspace, /chronicle-composer-slot:is\(\[data-composer-near\], :focus-within\)/);
+    assert.match(workspace, /:not\(:placeholder-shown\)/);
+    assert.match(workspace, /--chronicle-entry-width: 100%/);
+    assert.match(app, /<h1 id="overview-title" class="sr-only">归序工作台/);
     assert.match(workspace, /#ai-composer-input \{[^}]*field-sizing: content/);
 });

@@ -185,14 +185,17 @@
 
     html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-composer__form {
         box-sizing: border-box;
+        position: relative;
+        width: 100%;
+        margin-inline: auto;
         grid-template-columns: 16px minmax(0, 1fr) 72px;
         grid-template-areas: "mark input send";
         gap: 11px;
         min-height: 48px;
         padding: 4px 5px 4px 12px;
-        border: 1px solid rgba(80, 104, 145, .42);
+        border: 1px solid var(--chronicle-entry-accent, rgba(80, 104, 145, .42));
         border-radius: 3px;
-        background-color: rgba(247, 249, 251, .26);
+        background-color: var(--chronicle-entry-paper, rgba(247, 249, 251, .26));
     }
     html[data-theme="living-chronicle"] .ai-dock[data-workspace] .chronicle-composer-mark {
         grid-area: mark;
@@ -219,29 +222,62 @@
         opacity: 1;
     }
     html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-send-button {
-        border: 1px solid rgba(49, 85, 184, .34);
+        border: 1px solid var(--chronicle-entry-button, rgba(49, 85, 184, .34));
         border-radius: 2px;
-        background-color: rgba(49, 85, 184, .12);
-        color: #2b4b9b;
+        background-color: var(--chronicle-entry-button, rgba(49, 85, 184, .12));
+        color: var(--chronicle-entry-contrast, #2b4b9b);
     }
 
-    html[data-theme="living-chronicle"] :is([data-composer-near], .chronicle-composer-slot:focus-within) .ai-composer__form {
-        border-color: #3a5bc2;
-        background-color: rgba(247, 249, 251, .96);
-        box-shadow: 0 3px 12px #2b477216;
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-composer__form:has(.chronicle-composer-entry:not([hidden])) {
+        width: var(--chronicle-entry-width, min(100%, 212px));
     }
-    html[data-theme="living-chronicle"] :is([data-composer-near], .chronicle-composer-slot:focus-within) .ai-send-button {
-        border-color: #3155b8;
-        background-color: #3155b8;
-        color: #fff;
+
+    /* The real field stays keyboard-focusable, so Tab expands straight into it. */
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-composer__form:has(.chronicle-composer-entry:not([hidden])) > :is(
+        .chronicle-composer-mark, .ai-inline-api-key, #ai-composer-input, .ai-send-button
+    ) {
+        opacity: var(--chronicle-field-opacity, 0);
+        pointer-events: var(--chronicle-field-pointer, none);
     }
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] .chronicle-composer-entry:not([hidden]) {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        padding: 0 12px;
+        border: 0;
+        border-radius: 2px;
+        background: transparent;
+        color: #354b75;
+        font: 600 16px/1 var(--font-display);
+        letter-spacing: .14em;
+        visibility: var(--chronicle-entry-visibility, visible);
+        cursor: pointer;
+    }
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] .chronicle-composer-meta {
+        visibility: var(--chronicle-meta-visibility, hidden);
+    }
+    html[data-theme="living-chronicle"] .chronicle-composer-slot:is([data-composer-near], :focus-within),
+    html[data-theme="living-chronicle"] .chronicle-composer-slot:has(
+        :is(#ai-composer-input, #ai-inline-api-key):not([hidden]):is(:not(:placeholder-shown), [aria-busy="true"])
+    ) {
+        --chronicle-entry-width: 100%;
+        --chronicle-field-opacity: 1;
+        --chronicle-field-pointer: auto;
+        --chronicle-entry-visibility: hidden;
+        --chronicle-meta-visibility: visible;
+        --chronicle-entry-accent: #3a5bc2;
+        --chronicle-entry-paper: rgba(247, 249, 251, .96);
+        --chronicle-entry-button: #3155b8;
+        --chronicle-entry-contrast: #fff;
+    }
+
     @media (hover: none), (pointer: coarse) {
         html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-composer__form {
             background-color: rgba(247, 249, 251, .96);
         }
     }
     html[data-theme="living-chronicle"][data-motion="gentle"] .ai-dock[data-workspace] :is(.ai-composer__form, .ai-send-button) {
-        transition: background-color .18s, border-color .18s, color .18s;
+        transition: width .22s cubic-bezier(.2, .75, .3, 1), background-color .18s, border-color .18s, color .18s;
     }
 
     html[data-theme="living-chronicle"] .ai-dock[data-workspace] .chronicle-result:not([hidden]) {

@@ -618,6 +618,7 @@ export function mountAiDialog({
     const workspaceComposerMeta = dock.querySelector("#chronicle-composer-meta");
     const workspaceComposerStatus = dock.querySelector("#chronicle-composer-status");
     const workspaceComposerMark = dock.querySelector(".chronicle-composer-mark");
+    const workspaceComposerEntry = dock.querySelector("#chronicle-composer-entry");
     let workspace = null;
     let workspaceComposing = false;
     let workspaceFlight = null;
@@ -1167,6 +1168,7 @@ export function mountAiDialog({
                 : dialog.settings.mode === "CUSTOM" ? "模型已接入" : "DeepSeek 已接入";
         }
         if (workspaceComposerMark) workspaceComposerMark.toggleAttribute("hidden", !workspace);
+        if (workspaceComposerEntry) workspaceComposerEntry.hidden = !workspace;
         if (workspaceResult) {
             workspaceResult.hidden = !workspace || planOpen || !(
                 dialog.plan || dialog.question || dialog.query || dialog.execution || dialog.error
@@ -3751,6 +3753,10 @@ export function mountAiDialog({
         dialog.popoverTimer = null;
     });
     nodes.progress.addEventListener("focusout", hideProgressPopover);
+    workspaceComposerEntry?.addEventListener("click", () => {
+        const input = dialog.settings.configured ? nodes.composerInput : nodes.inlineKey;
+        input.focus({ preventScroll: true });
+    });
     nodes.composerForm.addEventListener("submit", onComposerSubmit);
     nodes.composerInput.addEventListener("keydown", onComposerKeyDown);
     nodes.composerInput.addEventListener("input", syncWorkspaceDial);
