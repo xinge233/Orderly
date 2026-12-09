@@ -1,15 +1,10 @@
-/* Funkierry's construction sheet and scanline paint; Orderly's moving strip. See THIRD_PARTY_NOTICES.md. */
+/* Funkierry-style construction sheet over the existing FriksD disc. See THIRD_PARTY_NOTICES.md. */
 @property --chronicle-scan-y {
     syntax: "<percentage>";
     inherits: true;
-    initial-value: 24%;
+    initial-value: 8%;
 }
 @property --chronicle-scan-ink {
-    syntax: "<number>";
-    inherits: true;
-    initial-value: 0;
-}
-@property --chronicle-scan-time {
     syntax: "<number>";
     inherits: true;
     initial-value: 0;
@@ -40,39 +35,31 @@
             transition: translate .8s ease-out;
         }
 
-        /* One clock drives the scanline, annotation tail and the mask painted on the original disc. */
+        /* The entire sheet is revealed; only the line travels, once per entry. */
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan {
-            animation: chronicle-funkierry-scanline 2.12s linear 1 both,
-                       chronicle-funkierry-scan-clock 2.12s linear 1 both;
+            animation: chronicle-funkierry-scanline 1.8s linear 1 both,
+                       chronicle-funkierry-scan-clock 1.8s linear 1 both;
         }
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-reference {
             display: block; position: absolute; inset: 0; z-index: 2; pointer-events: none;
             --pl-accent: #3a5bc2;
             opacity: 0; visibility: hidden;
-            transition: opacity .32s, visibility 0s linear .32s;
+            transition: opacity .35s, visibility 0s linear .35s;
         }
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan .chronicle-reference {
             opacity: 1; visibility: visible; transition-delay: 0s;
         }
         html[data-theme="living-chronicle"] .chronicle-dial {
-            --chronicle-blueprint-paper: #b4c5de;
+            --chronicle-blueprint-paper: #c6d0d2;
             --chronicle-blueprint-ink: #1d2c6a;
         }
         html[data-theme="living-chronicle"] .chronicle-reference .pl-construct {
             position: absolute; inset: 0; width: 100%; height: 100%;
         }
-        html[data-theme="living-chronicle"] .chronicle-construction-lines {
-            /* The 11.8% trailing band equals one quarter of the 47.2%-wide disc. */
-            clip-path: inset(max(0%, calc(var(--chronicle-scan-y) - 11.8%)) 0 calc(100% - var(--chronicle-scan-y)) 0) view-box;
-        }
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-blueprint-paper {
-            display: inline; opacity: 0; transition: opacity .32s;
+            display: inline; opacity: 0; transition: opacity .6s;
         }
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan .chronicle-blueprint-paper { opacity: 1; }
-        html[data-theme="living-chronicle"] .chronicle-blueprint-strip {
-            transform-box: view-box;
-            transform: translateY(var(--chronicle-scan-y));
-        }
         html[data-theme="living-chronicle"] .chronicle-reference .plate-scanline {
             position: absolute; left: 12%; right: 6%; top: var(--chronicle-scan-y); height: 2px;
             background: #3a5bc2;
@@ -86,27 +73,15 @@
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-blueprint-hit { fill: transparent; pointer-events: fill; }
     }
 
-    /* Label baselines at 350, 492 and 862 in the aligned viewBox; invert the
-       upstream scan easing to obtain their arrival times on the same clock. */
-    html[data-theme="living-chronicle"] .chronicle-construction-labels text[y="320"] { --label-hit: 26.808; }
-    html[data-theme="living-chronicle"] .chronicle-construction-labels text[y="462"] { --label-hit: 35.576; }
-    html[data-theme="living-chronicle"] .chronicle-construction-labels text[y="832"] { --label-hit: 55.041; }
-    html[data-theme="living-chronicle"] .chronicle-construction-labels text {
-        --label-age: calc(var(--chronicle-scan-time) - var(--label-hit, 101));
-        opacity: clamp(0, min(calc(var(--label-age) / 1.5), calc((14 - var(--label-age)) / 7)), 1);
-    }
-
     @keyframes chronicle-funkierry-scanline {
         0% {
-            --chronicle-scan-y: 24%;
+            --chronicle-scan-y: 8%;
             animation-timing-function: cubic-bezier(.6,0,.3,1);
         }
-        88%, 100% { --chronicle-scan-y: 98.5%; }
+        100% { --chronicle-scan-y: 88%; }
     }
     @keyframes chronicle-funkierry-scan-clock {
-        0% { --chronicle-scan-time: 0; --chronicle-scan-ink: 0; }
-        100% { --chronicle-scan-time: 100; }
-        9%, 75% { --chronicle-scan-ink: .9; }
-        88%, 100% { --chronicle-scan-ink: 0; }
+        0%, 100% { --chronicle-scan-ink: 0; }
+        15%, 85% { --chronicle-scan-ink: .9; }
     }
 }
