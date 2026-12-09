@@ -3,7 +3,20 @@
 const targetSelector = 'button:not(:disabled), a[href], [role="button"], input[type="range"], select';
 const nativeSelector = 'input:not([type="range"]), textarea, [contenteditable], [role="textbox"]';
 
+// Funkierry click ripple from the offline reference; only namespaced for Orderly.
+function spawnReferenceRipple(i,t,e){const n="NACTIEVSOKRL"[Math.floor(Math.random()*12)],s=document.createElement("div");s.className="chronicle-click-ripple",s.style.left=`${t}px`,s.style.top=`${e}px`,s.innerHTML=`<i></i><i></i><b>${n}</b><span>${String(Math.round(t)).padStart(4,"0")} · ${String(Math.round(e)).padStart(4,"0")}</span>`,i.append(s),setTimeout(()=>s.remove(),1500)}
+
 export function bindChronicleReticle(workspace, finePointer) {
+    const rippleLayer = document.createElement("div");
+    rippleLayer.className = "chronicle-click-ripples";
+    rippleLayer.setAttribute("aria-hidden", "true");
+    workspace.append(rippleLayer);
+    workspace.addEventListener("click", (event) => {
+        if (!event.detail || event.button !== 0
+            || document.documentElement.dataset.motion !== "gentle"
+            || event.target.closest("button,[data-action]")) return;
+        spawnReferenceRipple(rippleLayer, event.clientX, event.clientY);
+    });
     const el = document.createElement("div");
     el.className = "chronicle-reticle";
     el.setAttribute("aria-hidden", "true");

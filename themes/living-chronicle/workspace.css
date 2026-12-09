@@ -497,4 +497,16 @@
             margin-top: min(0px, calc(43svh - 230px));
         }
     }
+
+    /* Original reference ripple: two marks, random letter, coordinate label. */
+    .chronicle-click-ripples{--cobalt:#3a5bc2;--ink:#22282b;--serif:"Bodoni MT","Bodoni 72",Didot,Georgia,serif;--mono:Consolas,"Cascadia Mono",monospace;position:fixed;inset:0;z-index:380;pointer-events:none}
+    .chronicle-click-ripple{position:absolute;width:0;height:0}
+    .chronicle-click-ripple i:first-child{position:absolute;left:-34px;top:-34px;width:68px;height:68px;border:1px solid var(--cobalt);border-radius:50%;animation:chronicle-click-rip 1.3s cubic-bezier(.2,.8,.3,1) forwards}
+    .chronicle-click-ripple i:nth-child(2){position:absolute;left:-12px;top:-12px;width:24px;height:24px;background:linear-gradient(var(--ink),var(--ink)) 50% 0/1px 100% no-repeat,linear-gradient(var(--ink),var(--ink)) 0 50%/100% 1px no-repeat;animation:chronicle-click-fade-out 1.2s forwards}
+    .chronicle-click-ripple b{position:absolute;left:18px;top:-58px;font:400 54px/1 var(--serif);color:var(--ink);animation:chronicle-click-rip-letter 1.4s cubic-bezier(.19,1,.22,1) forwards}
+    .chronicle-click-ripple span{position:absolute;left:18px;top:6px;font:8px var(--mono);letter-spacing:1px;color:var(--ink);white-space:nowrap;animation:chronicle-click-fade-out 1.4s forwards}
+    @keyframes chronicle-click-rip{0%{scale:.2;opacity:1}to{scale:2.2;opacity:0}}
+    @keyframes chronicle-click-rip-letter{0%{opacity:0;filter:blur(8px);scale:1.8}25%{opacity:.85;filter:blur(.6px);scale:1}to{opacity:0;filter:blur(4px);translate:20px 0}}
+    @keyframes chronicle-click-fade-out{0%,40%{opacity:1}to{opacity:0}}
+    html:not([data-theme="living-chronicle"][data-motion="gentle"]) .chronicle-click-ripples { display: none; }
 }
