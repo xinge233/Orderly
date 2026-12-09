@@ -87,24 +87,23 @@
         }
     }
 
-    html[data-theme="living-chronicle"] .chronicle-dial__original { display: none; }
+    /* Every viewport uses the same art; only the animated pieces are desktop-only. */
+    html[data-theme="living-chronicle"] .chronicle-dial__original {
+        position: absolute;
+        display: block;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-dial:has(> .chronicle-dial-art > .chronicle-dial__original) :is(.chronicle-dial__half, .chronicle-dial__ring, .chronicle-dial__scan) { display: none; }
+    html[data-theme="living-chronicle"] .chronicle-dial:has(.chronicle-dial__original)::before,
+    html[data-theme="living-chronicle"] .chronicle-dial:has(.chronicle-dial__original)::after {
+        background-image: none;
+    }
 
     @media (min-width: 1100px) and (min-height: 720px) {
-        html[data-theme="living-chronicle"] .chronicle-dial__original {
-            position: absolute;
-            display: block;
-            inset: 0;
-            width: 100%;
-            height: 100%;
-            pointer-events: none;
-        }
-
-        html[data-theme="living-chronicle"] .chronicle-dial:has(> .chronicle-dial-art > .chronicle-dial__original) :is(.chronicle-dial__half, .chronicle-dial__ring, .chronicle-dial__scan) { display: none; }
-        html[data-theme="living-chronicle"] .chronicle-dial:has(.chronicle-dial__original)::before,
-        html[data-theme="living-chronicle"] .chronicle-dial:has(.chronicle-dial__original)::after {
-            background-image: none;
-        }
-
         html[data-theme="living-chronicle"] .chronicle-dial__original :is(.chronicle-friks-split-a, .chronicle-friks-split-b, .chronicle-friks-split-c, .chronicle-friks-scan, .chronicle-friks-cuts, .chronicle-friks-reticle) { display: none; }
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] :is(.chronicle-friks-split-a, .chronicle-friks-split-b, .chronicle-friks-split-c, .chronicle-friks-scan, .chronicle-friks-cuts, .chronicle-friks-reticle) { display: inline; }
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-original-still { display: none; }

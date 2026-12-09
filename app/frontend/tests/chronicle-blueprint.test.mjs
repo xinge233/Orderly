@@ -71,3 +71,14 @@ test("parallax moves the shared art instead of its input or hover target", () =>
     assert.match(css, /\.chronicle-depth-bird\)\s*\{[^}]*--chronicle-depth: 3px/);
     assert.match(css, /transition: translate \.3s ease-out/);
 });
+
+test("all viewport sizes render the same SVG, with desktop-only split animation", () => {
+    const motion = readFileSync(new URL("../../../themes/living-chronicle/motion.css", import.meta.url), "utf8");
+    const artwork = motion.slice(motion.indexOf("/* Every viewport uses the same art"));
+    const boundary = artwork.indexOf("@media");
+    assert.ok(boundary > 0);
+    const base = artwork.slice(0, boundary);
+    assert.match(base, /\.chronicle-dial__original\s*\{[^}]*display:\s*block/);
+    assert.match(base, /:has\(> \.chronicle-dial-art > \.chronicle-dial__original\) :is\(\.chronicle-dial__half[^}]*display:\s*none/);
+    assert.match(artwork.slice(boundary), /^@media \(min-width: 1100px\) and \(min-height: 720px\)[\s\S]*\.chronicle-original-still \{ display: none; \}/);
+});
