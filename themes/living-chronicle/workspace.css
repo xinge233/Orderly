@@ -70,9 +70,10 @@
         margin-top: var(--space-3);
     }
 
-    /* An inert upper-band overlay, painted before the dial without adding a grid item. */
+    /* Paint the inert flock in front of the isolated dial, below the composer. */
     .chronicle-flock {
         position: absolute;
+        z-index: 1;
         top: 2%;
         left: 0;
         width: 67%;
