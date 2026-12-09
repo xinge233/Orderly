@@ -13,6 +13,20 @@
         background: var(--color-canvas);
     }
 
+    /* Keep the shared artwork outside reading surfaces. Pilot on the file manager only. */
+    html[data-theme="living-chronicle"] .main-content:has(> [data-module-view="module_fs"]) {
+        --chronicle-module-edge-wash: color-mix(in srgb, var(--color-canvas) 80%, transparent);
+        --chronicle-module-center-wash: color-mix(in srgb, var(--color-canvas) 90%, transparent);
+        background:
+            radial-gradient(circle, var(--grid-line) 0.65px, transparent 1px) 0 0 / 20px 20px,
+            linear-gradient(90deg,
+                var(--chronicle-module-edge-wash) 0 18%,
+                var(--chronicle-module-center-wash) 46% 62%,
+                var(--chronicle-module-edge-wash) 100%),
+            url("assets/chronicle/sanctum-backdrop.webp") left top / max(100%, 178svh) auto no-repeat,
+            var(--color-canvas);
+    }
+
     html[data-theme="living-chronicle"] .chronicle-workspace {
         --chronicle-dial-size: min(68vw, 64svh, 720px);
         --chronicle-backdrop-wash: color-mix(in srgb, var(--color-canvas) 52%, transparent);
