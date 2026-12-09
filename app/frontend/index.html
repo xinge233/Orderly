@@ -142,7 +142,18 @@
                 <ul id="ai-chat-attachment-list" aria-label="待发送附件"></ul>
                 <p id="ai-chat-attachment-status" role="status"></p>
             </div>
+            <div class="chronicle-composer-meta" id="chronicle-composer-meta" hidden>
+                <span aria-hidden="true">01 / ORDERLY INPUT</span>
+                <span id="chronicle-composer-status"></span>
+            </div>
             <form class="ai-composer__form" id="ai-composer-form">
+                <svg class="chronicle-composer-mark" width="16" height="16" viewBox="0 0 24 24"
+                     fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" hidden>
+                    <g data-chronicle-key-mark><rect x="5" y="10" width="14" height="10" rx="2"/>
+                        <path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v2"/></g>
+                    <g data-chronicle-task-mark><circle cx="12" cy="12" r="6"/>
+                        <path d="M12 2v6m0 8v6M2 12h6m8 0h6"/></g>
+                </svg>
                 <input
                     class="ai-inline-api-key"
                     id="ai-inline-api-key"

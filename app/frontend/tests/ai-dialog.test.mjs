@@ -739,8 +739,8 @@ test("AI outside clicks close the composer and panel without resetting the draft
 
     assert.match(surfaces, /const composerOpen = dialog\.composerOpen;/);
     assert.match(surfaces, /const busy = dialog\.busy === true;/);
-    assert.match(surfaces, /nodes\.composerInput\.disabled = busy \|\| memoryPending \|\| \(!configured && !workspace\);/);
-    assert.match(surfaces, /nodes\.composerInput\.hidden = !configured && !workspace;/);
+    assert.match(surfaces, /nodes\.composerInput\.disabled = busy \|\| memoryPending \|\| !configured;/);
+    assert.match(surfaces, /nodes\.composerInput\.hidden = !configured;/);
     assert.match(surfaces, /nodes\.inlineKey\.disabled = busy \|\| configured;/);
     assert.match(surfaces, /nodes\.composerSend\.disabled = busy \|\| memoryPending \|\| attachments\.pending\(\);/);
     assert.match(outside, /setState\(\{ composerOpen: false, panelOpen: false \}\)/);

@@ -97,3 +97,15 @@ test("artwork and motion stay active across viewport sizes", () => {
     assert.doesNotMatch(syncDial, /document.hidden|hasFocus/);
     assert.doesNotMatch(dialog, /"visibilitychange", syncWorkspaceDial/);
 });
+
+test("the chronicle composer distinguishes credential entry from task entry and keeps its row fixed", () => {
+    const dialog = readFileSync(new URL("../src/ai-dialog.js", import.meta.url), "utf8");
+    const workspace = readFileSync(new URL("../../../themes/living-chronicle/workspace.css", import.meta.url), "utf8");
+    assert.match(dialog, /nodes\.inlineKey\.hidden = configured;\s+nodes\.composerInput\.hidden = !configured/);
+    assert.match(app, /hasAttribute\("data-composer-near"\) \? 80 : 56/);
+    assert.match(app, /"pointerleave", resetComposerProximity/);
+    assert.match(workspace, /\.chronicle-composer-slot \{[^}]*548px/);
+    assert.match(workspace, /grid-template-areas: "mark input send";[^}]*min-height: 48px/);
+    assert.match(workspace, /:focus-within\) \.ai-composer__form \{[^}]*\.96/);
+    assert.match(workspace, /#ai-composer-input \{[^}]*field-sizing: content/);
+});

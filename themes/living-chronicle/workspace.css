@@ -123,9 +123,9 @@
 
     html[data-theme="living-chronicle"] .chronicle-composer-slot {
         position: relative;
-        width: min(100%, 640px);
-        min-height: 72px;
-        margin: -12px auto 0;
+        z-index: 2;
+        width: min(100%, 548px);
+        margin: 8px auto 0;
     }
 
     html[data-theme="living-chronicle"] .chronicle-planning:not(:empty) {
@@ -150,36 +150,98 @@
     html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-composer {
         position: relative;
         width: 100%;
-        border: 1px solid var(--color-line-strong);
-        border-radius: 2px;
-        background: var(--color-surface-raised);
-        box-shadow: 0 12px 32px color-mix(in srgb, var(--color-text) 12%, transparent);
+        border: 0;
+        background: transparent;
+        box-shadow: none;
     }
 
-    html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-composer:focus-within {
-        border-color: var(--color-focus);
-        outline: 2px solid color-mix(in srgb, var(--color-focus) 45%, transparent);
-        outline-offset: 2px;
+    html[data-theme="living-chronicle"] .chronicle-composer-meta:not([hidden]) {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        min-height: 25px;
+        padding-inline: 2px;
+        color: #465c82;
+        font: 11px/1.3 "Microsoft YaHei UI", sans-serif;
+    }
+    html[data-theme="living-chronicle"] .chronicle-composer-meta > :first-child {
+        font: 10px Consolas, monospace;
+        letter-spacing: .16em;
+    }
+    html[data-theme="living-chronicle"] .chronicle-composer-meta > :last-child::before {
+        display: inline-block;
+        width: 5px;
+        height: 5px;
+        margin-inline-end: 6px;
+        border: 1px solid #7388ab;
+        content: "";
+        transform: rotate(45deg);
+    }
+    html[data-theme="living-chronicle"] [data-ai-configured="true"] .chronicle-composer-meta > :last-child::before {
+        border-color: #3659c0;
+        background: #3659c0;
     }
 
     html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-composer__form {
-        grid-template-columns: minmax(0, 1fr) auto;
-        grid-template-areas: "input send";
-        padding: var(--space-2) var(--space-3);
+        box-sizing: border-box;
+        grid-template-columns: 16px minmax(0, 1fr) 72px;
+        grid-template-areas: "mark input send";
+        gap: 11px;
+        min-height: 48px;
+        padding: 4px 5px 4px 12px;
+        border: 1px solid rgba(80, 104, 145, .42);
+        border-radius: 3px;
+        background-color: rgba(247, 249, 251, .26);
     }
-
-    html[data-theme="living-chronicle"] .ai-dock[data-workspace][data-ai-configured="false"] .ai-composer__form {
-        grid-template-areas: "input input" "key send";
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] .chronicle-composer-mark {
+        grid-area: mark;
+        color: #536b9b;
     }
-
-    html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-inline-api-key {
-        grid-area: key;
-        border: 1px solid var(--color-line);
-        padding-inline: var(--space-2);
+    html[data-theme="living-chronicle"] [data-ai-configured="true"] [data-chronicle-key-mark],
+    html[data-theme="living-chronicle"] [data-ai-configured="false"] [data-chronicle-task-mark] {
+        display: none;
     }
-
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] :is(.ai-inline-api-key, #ai-composer-input) {
+        grid-area: input;
+        min-height: 22px;
+        padding: 0;
+        font: 14px/22px "Microsoft YaHei UI", "Segoe UI", sans-serif;
+        color: #26334d;
+        background: transparent;
+    }
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] #ai-composer-input {
+        field-sizing: content;
+        max-height: 100px;
+    }
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] :is(.ai-inline-api-key, #ai-composer-input)::placeholder {
+        color: #566783;
+        opacity: 1;
+    }
     html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-send-button {
+        border: 1px solid rgba(49, 85, 184, .34);
         border-radius: 2px;
+        background-color: rgba(49, 85, 184, .12);
+        color: #2b4b9b;
+    }
+
+    html[data-theme="living-chronicle"] :is([data-composer-near], .chronicle-composer-slot:focus-within) .ai-composer__form {
+        border-color: #3a5bc2;
+        background-color: rgba(247, 249, 251, .96);
+        box-shadow: 0 3px 12px #2b477216;
+    }
+    html[data-theme="living-chronicle"] :is([data-composer-near], .chronicle-composer-slot:focus-within) .ai-send-button {
+        border-color: #3155b8;
+        background-color: #3155b8;
+        color: #fff;
+    }
+    @media (hover: none), (pointer: coarse) {
+        html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-composer__form {
+            background-color: rgba(247, 249, 251, .96);
+        }
+    }
+    html[data-theme="living-chronicle"][data-motion="gentle"] .ai-dock[data-workspace] :is(.ai-composer__form, .ai-send-button) {
+        transition: background-color .18s, border-color .18s, color .18s;
     }
 
     html[data-theme="living-chronicle"] .ai-dock[data-workspace] .chronicle-result:not([hidden]) {
@@ -221,7 +283,7 @@
         }
 
         html[data-theme="living-chronicle"] .chronicle-workspace {
-            --chronicle-hero-height: calc(100svh - 2 * var(--space-4));
+            --chronicle-hero-height: min(77svh, 740px);
             --chronicle-dial-size: min(68vw, calc(var(--chronicle-hero-height) - 20px), 1080px);
             padding-bottom: 0;
         }
@@ -360,10 +422,6 @@
             z-index: 3;
         }
 
-        html[data-theme="living-chronicle"] .chronicle-composer-slot {
-            z-index: 2;
-            margin-top: calc(-0.24 * var(--chronicle-hero-height));
-        }
     }
 
 

@@ -3299,8 +3299,18 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
             const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
             bindChronicleReticle(workspace, finePointer);
             bindChronicleNodeField(workspace.querySelector(".chronicle-stage"), finePointer);
+            const composerSlot = workspace.querySelector(".chronicle-composer-slot");
             let pointerFrame = 0;
             let pendingParallax = null;
+            const resetComposerProximity = () => {
+                // Do not let a queued pointer position restore proximity after exit.
+                cancelAnimationFrame(pointerFrame);
+                pointerFrame = 0;
+                pendingParallax = null;
+                composerSlot.removeAttribute("data-composer-near");
+            };
+            workspace.addEventListener("pointerleave", resetComposerProximity);
+            workspace.addEventListener("pointercancel", resetComposerProximity);
             stage.querySelector("[data-scan]").addEventListener("pointerenter", (event) => {
                 if (event.pointerType !== "mouse" || !finePointer.matches || !stage.hasAttribute("data-idle")
                     || document.documentElement.dataset.motion !== "gentle" || stage.classList.contains("home-scan")) return;
@@ -3315,16 +3325,24 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
             stage.addEventListener("animationend", finishScan);
             stage.addEventListener("animationcancel", finishScan);
             workspace.addEventListener("pointermove", (event) => {
-                if (event.pointerType !== "mouse" || !finePointer.matches || !stage.hasAttribute("data-idle")
-                    || document.documentElement.dataset.motion !== "gentle") return;
+                if (event.pointerType !== "mouse" || !finePointer.matches) return;
                 pendingParallax = { x: event.clientX, y: event.clientY };
                 if (pointerFrame) return;
                 pointerFrame = requestAnimationFrame(() => {
                     pointerFrame = 0;
                     const pointer = pendingParallax;
                     pendingParallax = null;
-                    if (!pointer || !stage.isConnected || !finePointer.matches || !stage.hasAttribute("data-idle")
-                        || document.documentElement.dataset.motion !== "gentle") return;
+                    if (!pointer || !stage.isConnected || !finePointer.matches) return;
+                    const row = composerSlot.querySelector('.ai-dock[data-composer="open"] .ai-composer__form');
+                    if (row) {
+                        const bounds = row.getBoundingClientRect();
+                        const dx = Math.max(bounds.left - pointer.x, pointer.x - bounds.right, 0);
+                        const dy = Math.max(bounds.top - pointer.y, pointer.y - bounds.bottom, 0);
+                        // A wider exit threshold prevents flicker around the proximity boundary.
+                        const reach = composerSlot.hasAttribute("data-composer-near") ? 80 : 56;
+                        composerSlot.toggleAttribute("data-composer-near", Math.hypot(dx, dy) <= reach);
+                    }
+                    if (!stage.hasAttribute("data-idle") || document.documentElement.dataset.motion !== "gentle") return;
                     // Match the reference: viewport-centred coordinates, updated once per frame.
                     if (!window.innerWidth || !window.innerHeight) return;
                     workspace.style.setProperty("--mx", (pointer.x / window.innerWidth - 0.5).toFixed(3));
@@ -3333,8 +3351,8 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
             });
             aiDialog?.setWorkspace({
                 stage,
-                slot: workspace.querySelector(".chronicle-composer-slot")
-            }, { animate: transferBall, focus: true });
+                slot: composerSlot
+            }, { animate: transferBall });
         }
         workspace.querySelector(".chronicle-planning").innerHTML = planningRegions;
         hydrateIcons(workspace);

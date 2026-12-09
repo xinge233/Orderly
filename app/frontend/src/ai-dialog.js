@@ -615,6 +615,9 @@ export function mountAiDialog({
     const workspaceResult = dock.querySelector("#ai-workspace-result");
     const dockParent = dock.parentNode;
     const dockNext = dock.nextSibling;
+    const workspaceComposerMeta = dock.querySelector("#chronicle-composer-meta");
+    const workspaceComposerStatus = dock.querySelector("#chronicle-composer-status");
+    const workspaceComposerMark = dock.querySelector(".chronicle-composer-mark");
     let workspace = null;
     let workspaceComposing = false;
     let workspaceFlight = null;
@@ -1137,7 +1140,8 @@ export function mountAiDialog({
         }
         nodes.composerInput.placeholder = chatting && !dialog.chatTaskAwaitingReply
             ? "输入聊天消息"
-            : dialog.chatTaskAwaitingReply ? "补充任务所需的信息" : "告诉 AI 你想完成什么";
+            : dialog.chatTaskAwaitingReply ? "补充任务所需的信息"
+            : workspace ? "告诉归序你想完成什么" : "告诉 AI 你想完成什么";
 
         nodes.composer.setAttribute("aria-hidden", String(!composerOpen));
         nodes.composer.inert = !composerOpen;
@@ -1147,7 +1151,7 @@ export function mountAiDialog({
         nodes.launcher.inert = expanded;
         nodes.launcher.tabIndex = expanded ? -1 : 0;
         nodes.launcher.setAttribute("aria-expanded", String(expanded));
-        nodes.composerInput.disabled = busy || memoryPending || (!configured && !workspace);
+        nodes.composerInput.disabled = busy || memoryPending || !configured;
         nodes.inlineKey.disabled = busy || configured;
         nodes.composerSend.disabled = busy || memoryPending || attachments.pending();
         attachments.render();
@@ -1155,7 +1159,14 @@ export function mountAiDialog({
         nodes.inlineKey.setAttribute("aria-busy", String(busy));
         nodes.progress.setAttribute("aria-hidden", String(!dialog.popoverOpen));
         nodes.inlineKey.hidden = configured;
-        nodes.composerInput.hidden = !configured && !workspace;
+        nodes.composerInput.hidden = !configured;
+        nodes.inlineKey.placeholder = workspace ? "输入 DeepSeek API Key" : "输入 DeepSeek API Key 接入";
+        if (workspaceComposerMeta) workspaceComposerMeta.hidden = !workspace;
+        if (workspaceComposerStatus && workspace) {
+            workspaceComposerStatus.textContent = !configured ? "等待接入"
+                : dialog.settings.mode === "CUSTOM" ? "模型已接入" : "DeepSeek 已接入";
+        }
+        if (workspaceComposerMark) workspaceComposerMark.toggleAttribute("hidden", !workspace);
         if (workspaceResult) {
             workspaceResult.hidden = !workspace || planOpen || !(
                 dialog.plan || dialog.question || dialog.query || dialog.execution || dialog.error
@@ -1174,11 +1185,14 @@ export function mountAiDialog({
         const taskButtonLabel = configured ? "生成" : "确认";
         const taskButtonDescription = configured ? "生成 AI 结果" : "确认 API Key";
         if (nodes.composerSend.lastElementChild) {
-            nodes.composerSend.lastElementChild.textContent = configured && chatting ? "发送" : taskButtonLabel;
+            nodes.composerSend.lastElementChild.textContent = workspace
+                ? configured ? "发送" : "接入"
+                : configured && chatting ? "发送" : taskButtonLabel;
         }
         nodes.composerSend.setAttribute(
             "aria-label",
-            configured && chatting ? "发送 AI 消息" : taskButtonDescription
+            workspace && !configured ? "接入 DeepSeek"
+                : configured && chatting ? "发送 AI 消息" : taskButtonDescription
         );
         nodes.composerSend.title = nodes.composerSend.getAttribute("aria-label");
 
