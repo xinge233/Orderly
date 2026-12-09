@@ -15,6 +15,8 @@
     initial-value: 0;
 }
 @layer orderly.theme {
+    /* A quick pickup and a short, non-overshooting tail keep mouse reversals responsive. */
+    html[data-theme="living-chronicle"] { --chronicle-parallax-ease: cubic-bezier(.12, .66, .3, 1); }
     html[data-theme="living-chronicle"] :is(.chronicle-reference, .chronicle-reference-hit, .chronicle-blueprint-paper) { display: none; }
 
     html[data-theme="living-chronicle"] .chronicle-dial-art {
@@ -27,26 +29,26 @@
             --chronicle-layer-x: var(--mx, 0);
             --chronicle-layer-y: var(--my, 0);
             translate: calc(var(--mx, 0) * -14px) calc(var(--my, 0) * -10px);
-            transition: translate .42s ease-out;
+            transition: translate 120ms var(--chronicle-parallax-ease);
         }
         /* The ring/halo shift relative to the plate; side scales move less. */
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-workspace:has(.chronicle-dial[data-idle]) :is(.chronicle-archive, .chronicle-scale) {
             translate: calc(var(--mx, 0) * -24px) calc(var(--my, 0) * -18px);
-            transition: translate .46s ease-out;
+            transition: translate 145ms var(--chronicle-parallax-ease);
         }
         :is(.chronicle-friks-spin-a, .chronicle-friks-spin-b, .chronicle-depth-halo) {
             translate: calc(var(--chronicle-layer-x, 0) * -34px) calc(var(--chronicle-layer-y, 0) * -24px);
-            transition: translate .46s ease-out;
+            transition: translate 145ms var(--chronicle-parallax-ease);
         }
         /* Simple selectors match the SVG use instances as well as their template.
            Only the shared artwork provides the input variables. */
         .chronicle-depth-card {
             translate: calc(var(--chronicle-layer-x, 0) * -1 * min(100px, 14vmin)) calc(var(--chronicle-layer-y, 0) * -1 * min(68px, 9vmin));
-            transition: translate .50s ease-out;
+            transition: translate 160ms var(--chronicle-parallax-ease);
         }
         .chronicle-depth-bird {
             translate: calc(var(--chronicle-layer-x, 0) * -1 * min(144px, 18vmin)) calc(var(--chronicle-layer-y, 0) * -1 * min(94px, 12vmin));
-            transition: translate .56s ease-out;
+            transition: translate 180ms var(--chronicle-parallax-ease);
         }
 
         /* One clock drives the scanline, annotation tail and the mask painted on the original disc. */
