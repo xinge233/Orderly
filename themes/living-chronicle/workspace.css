@@ -284,7 +284,7 @@
 
         /* Pull only the input row into the first viewport; leave the stage geometry intact. */
         html[data-theme="living-chronicle"] .chronicle-composer-slot {
-            margin-top: -92px;
+            margin-top: -176px;
         }
 
         html[data-theme="living-chronicle"] .chronicle-workspace {
