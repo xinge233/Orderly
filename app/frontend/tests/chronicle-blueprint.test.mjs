@@ -72,13 +72,22 @@ test("parallax moves the shared art instead of its input or hover target", () =>
     assert.match(css, /transition: translate \.3s ease-out/);
 });
 
-test("all viewport sizes render the same SVG, with desktop-only split animation", () => {
+test("artwork and motion stay active across viewport sizes", () => {
     const motion = readFileSync(new URL("../../../themes/living-chronicle/motion.css", import.meta.url), "utf8");
-    const artwork = motion.slice(motion.indexOf("/* Every viewport uses the same art"));
-    const boundary = artwork.indexOf("@media");
-    assert.ok(boundary > 0);
-    const base = artwork.slice(0, boundary);
-    assert.match(base, /\.chronicle-dial__original\s*\{[^}]*display:\s*block/);
-    assert.match(base, /:has\(> \.chronicle-dial-art > \.chronicle-dial__original\) :is\(\.chronicle-dial__half[^}]*display:\s*none/);
-    assert.match(artwork.slice(boundary), /^@media \(min-width: 1100px\) and \(min-height: 720px\)[\s\S]*\.chronicle-original-still \{ display: none; \}/);
+    const artwork = motion.slice(motion.indexOf("/* The same artwork"), motion.indexOf("@keyframes chronicle-friks-spin"));
+    assert.match(artwork, /\.chronicle-dial__original\s*\{[^}]*display:\s*block/);
+    assert.match(artwork, /:has\(> \.chronicle-dial-art > \.chronicle-dial__original\) :is\(\.chronicle-dial__half[^}]*display:\s*none/);
+    assert.match(artwork, /\.chronicle-original-still \{ display: none; \}/);
+    assert.match(artwork, /animation:chronicle-friks-split-a/);
+    assert.doesNotMatch(artwork, /@media|:focus/);
+    assert.match(css, /@media \(hover: hover\) and \(pointer: fine\)/);
+    assert.doesNotMatch(css, /min-(?:width|height)|:focus/);
+    const events = app.slice(app.indexOf("// Orderly triggers one upstream-style sweep"), app.indexOf("aiDialog?.setWorkspace({", app.indexOf("// Orderly triggers one upstream-style sweep")));
+    assert.match(events, /matchMedia\("\(hover: hover\) and \(pointer: fine\)"\)/);
+    assert.doesNotMatch(events, /min-(?:width|height)|hasFocus|visibilitychange|addEventListener\("(?:blur|focus|resize)"/);
+    const dialog = readFileSync(new URL("../src/ai-dialog.js", import.meta.url), "utf8");
+    const syncDial = dialog.slice(dialog.indexOf("function syncWorkspaceDial()"), dialog.indexOf("function cancelWorkspaceFlight()"));
+    assert.match(syncDial, /const idle = !workspaceComposing && !dialog.busy && !nodes.composerInput.value.length/);
+    assert.doesNotMatch(syncDial, /document.hidden|hasFocus/);
+    assert.doesNotMatch(dialog, /"visibilitychange", syncWorkspaceDial/);
 });

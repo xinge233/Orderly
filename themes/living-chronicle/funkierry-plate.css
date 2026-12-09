@@ -21,7 +21,7 @@
         position: absolute; inset: 0; pointer-events: none;
     }
 
-    @media (min-width: 1100px) and (min-height: 720px) and (hover: hover) and (pointer: fine) {
+    @media (hover: hover) and (pointer: fine) {
         /* Art and scan move together; the hit rectangle and title are siblings. */
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-dial-art {
             --chronicle-depth: 4px;

@@ -3294,7 +3294,7 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
             workspace = main.querySelector(".chronicle-workspace");
             const stage = workspace.querySelector(".chronicle-dial");
             // Orderly triggers one upstream-style sweep at the existing centre hit box.
-            const finePointer = window.matchMedia("(min-width: 1100px) and (min-height: 720px) and (hover: hover) and (pointer: fine)");
+            const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
             let pointerFrame = 0;
             let pendingParallax = null;
             stage.querySelector("[data-scan]").addEventListener("pointerenter", (event) => {

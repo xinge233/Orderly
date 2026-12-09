@@ -2268,7 +2268,7 @@ export function mountAiDialog({
 
     function syncWorkspaceDial() {
         if (!workspace) return;
-        const idle = !document.hidden && !workspaceComposing && !dialog.busy && !nodes.composerInput.value.length;
+        const idle = !workspaceComposing && !dialog.busy && !nodes.composerInput.value.length;
         workspace.stage.toggleAttribute("data-idle", idle);
         if (!idle) workspace.stage.removeAttribute("data-assemble");
     }
@@ -3748,7 +3748,6 @@ export function mountAiDialog({
         workspaceComposing = false;
         syncWorkspaceDial();
     });
-    document.addEventListener("visibilitychange", syncWorkspaceDial);
     workspaceResult?.addEventListener("click", () => {
         setState({ panelOpen: true, focus: nodes.planClose });
     });
@@ -3906,7 +3905,6 @@ export function mountAiDialog({
             stop();
             attachments.destroy();
             document.removeEventListener("keydown", onMorphKeyDown);
-            document.removeEventListener("visibilitychange", syncWorkspaceDial);
             window.removeEventListener("pagehide", stop);
             window.removeEventListener("resize", onWindowResize);
             document.removeEventListener("pointerdown", onDocumentPointerDown);
