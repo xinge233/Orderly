@@ -80,19 +80,22 @@
         overflow: hidden;
         pointer-events: none;
         fill: none;
-        stroke: #4264aa;
-        stroke-width: .72;
+        stroke: #7895c0;
+        stroke-width: .92;
         stroke-linecap: round;
         stroke-linejoin: round;
     }
 
-    .chronicle-flock-outline { fill: #edf1f8; }
+    .chronicle-flock-outline { fill: #edf1f7; }
+    .chronicle-flock-ribs { stroke-width: .55; opacity: .62; }
+    .chronicle-flock-tail { stroke: #7795c7; stroke-width: .65; }
     .chronicle-flock-bird { opacity: 0; }
     .chronicle-flock-bird text {
-        fill: #4264aa;
+        fill: #6884ab;
         stroke: none;
-        font: 4.8px Consolas, monospace;
+        font: 5.6px Consolas, monospace;
         letter-spacing: .25px;
+        text-anchor: middle;
     }
 
     html:not([data-motion="gentle"]) .chronicle-flock,

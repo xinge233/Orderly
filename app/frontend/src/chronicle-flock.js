@@ -1,16 +1,31 @@
-// Decorative line art drawn for Orderly; no media from the reference is embedded.
-const poses = [
-    ["M4 34q5-5 14-4l16 1C22 23 14 12 12 3q15 7 24 17l10 11 13 2 8-4 7 2-7 4q-6 7-18 8l-14-3-9 7-12-1 8-7-13-1z","M20 13q10 10 18 15m-12-12 12 12m-16-5 13 8m-3 10-10 4"],
-    ["M4 35q7-3 16-2l13 1C23 29 15 22 8 19q15-2 23 4l14 8 10 1 12-4 7 2-7 4q-5 6-16 8l-17-3-9 6-14-1 10-6-13-1z","M14 21q14 4 21 12m-11-9 12 9m-5 7-11 4m15-4-7 4"],
-    ["M3 32q6-3 16-2l17 2-10-8q-3-5-1-10l12 10 11 7 10 1 8-4 8 2-8 4q-5 7-17 7l-9-2q-6 11-21 15l3-7-9 2 4-6-8 2 8-8-10-2z","M36 39q-7 7-14 10m11-8-12 6m13-22 9 7m-11-4 11 6"]
-];
+// Hand-drawn vectors inspired by the numbered flock in the PV at 00:13–00:14.
+// Each silhouette faces left. Coordinates share a body axis, not a wing box,
+// so high wings and deep downstrokes can overlap without looking like rows.
+const poses = {
+    raised: ["M0 1Q7-8 17-7L25-4Q27-12 18-23L12-37 9-43Q14-45 17-40 21-43 23-37Q27-37 29-30 34-31 36-22Q41-21 42-14L48-3Q58-18 68-31 74-42 83-45Q83-39 79-34 82-34 78-27 80-26 75-20Q76-16 70-13 70-8 63-4L76-4 98-10 94-4 101-2 96 1 101 5 92 7 77 4Q69 8 64 7 54 13 39 12Q26 10 21 4L10 3Z", "M28-21Q34-19 37-13M52-5Q59-12 64-20"],
+    diagonal: ["M0 2Q7-3 16-6L23-8 8-16 3-20Q12-21 20-17L32-12Q39-12 48-5L57-3Q67-6 76-11L98-24Q102-25 100-21L90-13Q83-7 78-6L98-11 95-5 101-3 96 1 100 6 93 7 77 4Q72 7 64 7 59 13 45 13 36 13 28 8L23 3 9 5Z", "M26-7Q37-9 47-3M61-2L76-7"],
+    glide: ["M0 5L11-3 19-6Q23-11 32-12L45-10 61-7Q75-6 88-10L98-13 94-7 101-5 97-1 102 3 94 6 78 3Q71 5 64 5L58 9 52 6 47 10Q44 8 38 12 34 10 29 14 26 12 20 15 17 13 11 15 6 13 2 14L6 10 1 11 5 8Z", "M11 4Q29-3 40-1M60-4L77-5"],
+    arched: ["M0 2Q7-6 16-6L22-5Q20-14 25-19 32-25 41-20L49-10 54-8Q58-26 65-26 73-27 78-16L84-7 98-10 95-4 102-2 96 1 100 5 92 7 79 4Q72 7 65 6L61 11Q58 9 54 14 50 12 45 14Q33 15 26 10L22 4 9 4Z", "M27-9Q35-9 43-5M59-9Q64-14 67-14"],
+    down: ["M0 1Q8-6 17-6L24-4 31-7 47-5 73-5 98-10 94-5 101-2 95 1 100 5 92 8 79 4Q73 6 69 6L82 20Q87 30 92 40L76 27 70 22Q66 23 60 16L50 10Q44 20 39 22 38 27 31 27 28 33 23 32 19 37 15 35 10 39 7 37 3 38 1 34L9 25 16 17 24 7 17 5 7 5Z", "M18 26Q31 14 40 9M60 8Q66 11 71 16"],
+    deep: ["M0 1Q7-6 16-6L26-4 31-6 50-3 75-3 98-8 94-3 101-1 95 2 98 6 91 7 77 4Q73 7 68 6L69 13 66 18 68 26 64 34 64 47Q60 49 59 42L55 23 51 12Q44 18 42 23 43 27 37 28 34 34 29 34 26 39 22 38 18 44 13 42 10 47 6 44 2 48 0 44L7 34 14 26 20 17 27 7 17 5 8 4Z", "M18 31Q29 17 43 9M57 13L61 30"]
+};
+const tail = "M77 0L95-7M79 1L97-4M81 1L97-1M81 2L96 2M82 3L95 5";
 
-// x/y and scale stagger the three poses across the marked upper band.
+// Layer back to front. Overlap and size vary between close and distant birds.
+// The last field indexes the flight schedule independently of paint order.
 const layout = [
-    [181, 67, 1.00, -5], [86, 105, .84, 4], [302, 84, 1.18, -3],
-    [141, 43, .70, 6], [366, 57, .85, -7], [235, 124, 1.12, 4],
-    [57, 64, .73, -3], [280, 42, .68, 2], [435, 104, 1.03, -6],
-    [155, 101, 1.07, 1], [366, 129, .80, 7], [477, 64, .82, -2]
+    ["11", "glide",    366, 72, .69,   1, 3],
+    ["33", "raised",   254, 76, .74,   6, 0],
+    ["38", "glide",    300, 83, .82,  -3, 1],
+    ["27", "arched",   450, 68, .86,   4, 7],
+    ["51", "down",     176, 96, .90,   4, 5],
+    ["37", "diagonal", 197, 65, .93,  -4, 2],
+    ["23", "arched",   396, 95, .91,   3, 8],
+    ["39", "glide",    342, 95, .96,   5, 6],
+    ["32", "raised",   111, 81, .94,  -8, 4],
+    ["49", "deep",     241, 103, 1.05, -4, 9],
+    ["45", "down",     326, 111, 1.02,  2, 10],
+    ["50", "deep",     432, 110, .96,   7, 11]
 ];
 const starts = [0, 150, 274, 372, 448, 512, 569, 620, 665, 709, 754, 803];
 const duration = 1370;
@@ -24,11 +39,13 @@ export function chronicleFlockGap(random = Math.random) {
     return 25000 + Math.round(random() * 15000);
 }
 
-const art = layout.map(([x, y, scale, tilt], i) => {
-    const [outline, detail] = poses[i % poses.length];
-    return '<g class="chronicle-flock-bird"><g transform="translate(' + x + ' ' + y + ') rotate(' + tilt +
-        ') scale(' + scale + ')"><path class="chronicle-flock-outline" d="' + outline + '"/><path d="' +
-        detail + '"/><text x="47" y="37">' + String(11 + i).padStart(2, "0") + '</text></g></g>';
+const art = layout.map(([number, pose, x, y, scale, tilt, order]) => {
+    const [outline, detail] = poses[pose];
+    return '<g class="chronicle-flock-bird" data-flight-order="' + order + '"><g transform="translate(' +
+        x + ' ' + y + ') rotate(' + tilt + ') scale(' + scale + ')"><path class="chronicle-flock-outline" d="' +
+        outline + '"/><path class="chronicle-flock-ribs" d="' + detail +
+        '"/><path class="chronicle-flock-tail" d="' + tail +
+        '"/><text x="46" y="4">' + number + '</text></g></g>';
 }).join("");
 
 export function bindChronicleFlock(workspace, dial, slot) {
@@ -64,7 +81,7 @@ export function bindChronicleFlock(workspace, dial, slot) {
         timer = undefined;
         if (!active()) return;
         const focused = document.activeElement;
-        const editing = slot.contains(focused) && focused.matches("input, textarea, [contenteditable]");
+        const editing = focused !== null && slot.contains(focused) && focused.matches("input, textarea, [contenteditable]");
         if (!dial.hasAttribute("data-idle") || editing) {
             schedule(1500);
             return;
@@ -72,14 +89,15 @@ export function bindChronicleFlock(workspace, dial, slot) {
         started = true;
         layer.dataset.flockPlaying = "";
         const timing = chronicleFlockTiming();
-        animations = birds.map((bird, i) => {
+        animations = birds.map((bird) => {
+            const i = Number(bird.dataset.flightOrder);
             const rise = 6 + (i % 4) * 2;
             const glide = 78 + (i % 5) * 9;
             return bird.animate([
-                { transform: "translate(-21px, " + rise + "px)", opacity: 0, offset: 0 },
-                { transform: "translate(2px, 0px)", opacity: .80, offset: .15 },
-                { transform: "translate(" + Math.round(glide * .72) + "px, -" + Math.round(rise * .44) + "px)", opacity: .80, offset: .88 },
-                { transform: "translate(" + glide + "px, -" + rise + "px)", opacity: 0, offset: 1 }
+                { transform: "translate(28px, " + rise + "px)", opacity: 0, offset: 0 },
+                { transform: "translate(12px, 2px)", opacity: 1, offset: .15 },
+                { transform: "translate(-" + Math.round(glide * .45) + "px, -" + Math.round(rise * .4) + "px)", opacity: 1, offset: .88 },
+                { transform: "translate(-" + Math.round(glide * .67) + "px, -" + rise + "px)", opacity: 0, offset: 1 }
             ], { ...timing[i], fill: "both", easing: "linear" });
         });
         const wave = animations;
