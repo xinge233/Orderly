@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { funkierryBlueprint, funkierryRim, funkierrySeal } from "../src/chronicle-funkierry-plate.js";
+import { chronicleStarChart } from "../src/chronicle-star-chart.js";
+import { funkierryBlueprint } from "../src/chronicle-funkierry-plate.js";
 
 const app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
 const css = readFileSync(new URL("../../../themes/living-chronicle/funkierry-plate.css", import.meta.url), "utf8");
@@ -33,12 +34,11 @@ test("one scan clock moves both reveal masks without changing the original disc 
     assert.ok(originalGrid && draftGrid);
     assert.deepEqual(draftGrid.slice(0, 5), originalGrid.slice(0, 5));
     assert.match(draftGrid[5], /fill="none" stroke="var\(--chronicle-blueprint-ink\)"/);
-    assert.match(funkierryRim, /translate\(1\.6 1\.1\)/);
-    assert.match(funkierryRim, /stroke-dasharray="2 6"/);
-    assert.equal(funkierryRim.match(/<path\b/g).length, 3);
-    assert.match(funkierrySeal, /translate\(408 340\) scale\(1\.4\)/);
-    assert.match(funkierrySeal, /stroke:var\(--chronicle-blueprint-ink\);stroke-width:1\.15/);
-    assert.doesNotMatch(funkierrySeal, /fill:var\(--chronicle-blueprint-ink\)/);
+    const [normal, paper] = chronicleStarChart.split('<g class="chronicle-blueprint-paper"');
+    const face = fragment => [...fragment.slice(fragment.indexOf('<path d="M712.3 393.2'), fragment.indexOf('</text></g></g>', fragment.indexOf('<path d="M712.3 393.2'))).matchAll(/ (?:d|cx|cy|r|x|y|width|height)="([^"]+)"/g)].map(match => match[0]);
+    assert.ok(face(normal).length > 35);
+    assert.deepEqual(face(paper), face(normal));
+    assert.match(paper, /fill="none" stroke="var\(--chronicle-blueprint-ink\)" stroke-width="1" stroke-linejoin="round"/);
     assert.doesNotMatch(css, /gradient\(/);
     assert.match(css, /animation-timing-function: cubic-bezier\(\.6,0,\.3,1\)/);
     assert.match(css, /chronicle-funkierry-scan-clock 2\.12s linear 1 both/);
