@@ -1,3 +1,4 @@
+import { bindChronicleFlock } from "./chronicle-flock.js";
 import { bindChronicleNodeField } from "./chronicle-node-field.js";
 import { bindChronicleReticle } from "./chronicle-reticle.js";
 import { chronicleStarChart } from "./chronicle-star-chart.js";
@@ -3300,6 +3301,7 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
             bindChronicleReticle(workspace, finePointer);
             bindChronicleNodeField(workspace.querySelector(".chronicle-stage"), finePointer);
             const composerSlot = workspace.querySelector(".chronicle-composer-slot");
+            bindChronicleFlock(workspace, stage, composerSlot);
             let pointerFrame = 0;
             let pendingParallax = null;
             const resetParallax = () => {

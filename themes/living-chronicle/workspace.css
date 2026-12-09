@@ -70,6 +70,34 @@
         margin-top: var(--space-3);
     }
 
+    /* An inert upper-band overlay, painted before the dial without adding a grid item. */
+    .chronicle-flock {
+        position: absolute;
+        top: 2%;
+        left: 0;
+        width: 67%;
+        height: 33%;
+        overflow: hidden;
+        pointer-events: none;
+        fill: none;
+        stroke: #4264aa;
+        stroke-width: .72;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+    }
+
+    .chronicle-flock-outline { fill: #edf1f8; }
+    .chronicle-flock-bird { opacity: 0; }
+    .chronicle-flock-bird text {
+        fill: #4264aa;
+        stroke: none;
+        font: 4.8px Consolas, monospace;
+        letter-spacing: .25px;
+    }
+
+    html:not([data-motion="gentle"]) .chronicle-flock,
+    html:not([data-theme="living-chronicle"]) .chronicle-flock { display: none; }
+
     html[data-theme="living-chronicle"] :is(.chronicle-archive, .chronicle-scale) {
         pointer-events: none;
         min-width: 0;
