@@ -90,7 +90,13 @@
     .chronicle-flock-outline { fill: #edf1f7; }
     .chronicle-flock-ribs { stroke-width: .55; opacity: .62; }
     .chronicle-flock-tail { stroke: #7795c7; stroke-width: .65; }
-    .chronicle-flock-bird { opacity: 0; }
+    .chronicle-flock-guide,
+    .chronicle-flock-bird { visibility: hidden; }
+    .chronicle-flock-guide {
+        stroke: #6f8db9;
+        stroke-width: .58;
+        stroke-opacity: .65;
+    }
     .chronicle-flock-bird text {
         fill: #6884ab;
         stroke: none;

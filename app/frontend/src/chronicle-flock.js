@@ -39,6 +39,14 @@ const layout = [
     ["45", "down",     326, 111, 1.02,  2, 10],
     ["50", "deep",     432, 110, .96,   7, 11]
 ];
+// PV 00:13–00:14: sparse construction arcs, diagonals and hollow endpoints
+// behind the numbered silhouettes. These are redrawn inside the flock band.
+const guides = [
+    { first: 0, last: 7, path: "M31 147L220 29M66 173Q96 94 185 41M145 38V140M141 54h8m-8 10h8", nodes: [[31, 147], [145, 140]] },
+    { first: 4, last: 15, path: "M144 155Q289 17 396 37Q427 48 377 106M236 179L360 35M309 28V161m-4-15h8m-8-9h8", nodes: [[236, 179], [309, 28], [309, 161]] },
+    { first: 10, last: 23, path: "M381 133Q459 32 544 55Q563 61 578 82M442 156L554 56m-54-21v129m-4-18h8m-8 9h8", nodes: [[442, 156], [500, 35], [500, 164]] }
+];
+
 const starts = [0, 137, 266, 387, 501, 608, 709, 804, 895, 982, 1066, 1147, 1225, 1301, 1375, 1447, 1517, 1585, 1651, 1715, 1777, 1837, 1895, 1951];
 const duration = 2800;
 const firstDelay = 300;
@@ -60,14 +68,24 @@ const art = layout.map(([number, pose, x, y, scale, tilt, order]) => {
         '"/><text x="46" y="4">' + number + '</text></g></g>';
 }).join("");
 
+const guideArt = guides.map(({ path, nodes }) => '<g class="chronicle-flock-guide"><path d="' +
+    path + '"/>' + nodes.map(([x, y]) => '<circle cx="' + x + '" cy="' + y + '" r="2"/>').join("") +
+    '</g>').join("");
+
+// No fill before delay or after duration: CSS hides the drawing outside its exact window.
+function showFor(element, timing) {
+    return element.animate([{ visibility: "visible" }, { visibility: "visible" }], { ...timing, fill: "none" });
+}
+
 export function bindChronicleFlock(workspace, dial, slot) {
     const stage = workspace.querySelector(".chronicle-stage");
     const host = workspace.parentElement;
     if (!stage || !host) return;
     stage.insertAdjacentHTML("afterbegin", '<svg class="chronicle-flock" viewBox="0 0 720 190" ' +
-        'preserveAspectRatio="xMinYMid meet" aria-hidden="true" focusable="false">' + art + '</svg>');
+        'preserveAspectRatio="xMinYMid meet" aria-hidden="true" focusable="false">' + guideArt + art + '</svg>');
     const layer = stage.firstElementChild;
     const birds = [...layer.querySelectorAll(".chronicle-flock-bird")];
+    const constructionLines = [...layer.querySelectorAll(".chronicle-flock-guide")];
     const config = document.documentElement;
     const events = new AbortController();
     const options = { signal: events.signal };
@@ -101,12 +119,14 @@ export function bindChronicleFlock(workspace, dial, slot) {
         started = true;
         layer.dataset.flockPlaying = "";
         const timing = chronicleFlockTiming();
-        animations = birds.map((bird) => bird.animate([
-            { opacity: 0, offset: 0 },
-            { opacity: 1, offset: .10 },
-            { opacity: 1, offset: .91 },
-            { opacity: 0, offset: 1 }
-        ], { ...timing[Number(bird.dataset.revealOrder)], fill: "both", easing: "linear" }));
+        animations = [
+            ...birds.map((bird) => showFor(bird, timing[Number(bird.dataset.revealOrder)])),
+            ...constructionLines.map((guide, i) => {
+                const { first, last } = guides[i];
+                const delay = timing[first].delay;
+                return showFor(guide, { delay, duration: timing[last].delay + timing[last].duration - delay });
+            })
+        ];
         const wave = animations;
         void Promise.allSettled(wave.map((animation) => animation.finished)).then(() => {
             if (disposed || animations !== wave) return;

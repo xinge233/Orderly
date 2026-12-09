@@ -9,7 +9,7 @@ test("the extra flock builds, holds briefly and leaves in the same staggered ord
         assert.ok(birds[i].delay > birds[i - 1].delay);
         assert.ok(birds[i].delay + birds[i].duration > birds[i - 1].delay + birds[i - 1].duration);
     }
-    assert.ok(birds[0].duration * .91 - (birds.at(-1).delay + birds.at(-1).duration * .10) >= 300, "the full formation holds before departures");
+    assert.ok(birds[0].duration - birds.at(-1).delay >= 700, "the full formation holds before departures");
     assert.ok(birds.at(-1).delay + birds.at(-1).duration >= 4500);
     assert.ok(birds.at(-1).delay + birds.at(-1).duration <= 5000);
     assert.equal(chronicleFlockGap(() => 0), 25000);
