@@ -102,8 +102,11 @@ test("the chronicle composer distinguishes credential entry from task entry and 
     const dialog = readFileSync(new URL("../src/ai-dialog.js", import.meta.url), "utf8");
     const workspace = readFileSync(new URL("../../../themes/living-chronicle/workspace.css", import.meta.url), "utf8");
     assert.match(dialog, /nodes\.inlineKey\.hidden = configured;\s+nodes\.composerInput\.hidden = !configured/);
-    assert.match(app, /hasAttribute\("data-composer-near"\) \? 80 : 56/);
-    assert.match(app, /"pointerleave", resetComposerProximity/);
+    const reticle = readFileSync(new URL("../src/chronicle-reticle.js", import.meta.url), "utf8");
+    assert.match(reticle, /hasAttribute\("data-composer-near"\) \? 80 : 56/);
+    assert.match(reticle, /target = lockedComposer \|\| event\.target\.closest/);
+    assert.match(reticle, /!lockedComposer && event\.target\.closest\(nativeSelector\)/);
+    assert.match(reticle, /"pointerleave", leave/);
     assert.match(workspace, /\.chronicle-composer-slot \{[^}]*548px/);
     assert.match(workspace, /grid-template-areas: "mark input send";[^}]*min-height: 48px/);
     assert.match(workspace, /:focus-within\) \.ai-composer__form \{[^}]*\.96/);

@@ -129,7 +129,7 @@
         html[data-theme="living-chronicle"][data-motion="gentle"] .has-chronicle-reticle * {
             cursor: none !important;
         }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .has-chronicle-reticle :is(input:not([type="range"]), textarea, [contenteditable]) {
+        html[data-theme="living-chronicle"][data-motion="gentle"] .has-chronicle-reticle :is(input:not([type="range"]), textarea, [contenteditable]):not(.chronicle-composer-slot *) {
             cursor: text !important;
         }
         /* A tiny perimeter tick, only on a locked target. */

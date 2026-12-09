@@ -9,6 +9,24 @@ export function bindChronicleReticle(workspace, finePointer) {
     el.setAttribute("aria-hidden", "true");
     el.innerHTML = '<i class="r-dot"></i><div class="r-box"><b></b><b></b><b></b><b></b></div><span class="r-label"></span>';
     workspace.append(el);
+    const composerSlot = workspace.querySelector(".chronicle-composer-slot");
+    const composerRowSelector = '.ai-dock[data-composer="open"] .ai-composer__form';
+    let lockedComposer = null;
+    // One proximity state drives both the reticle and the composer surface.
+    function findNearbyComposer(px, py) {
+        const row = composerSlot?.querySelector(composerRowSelector);
+        if (!row) {
+            composerSlot?.removeAttribute("data-composer-near");
+            return null;
+        }
+        const bounds = row.getBoundingClientRect();
+        const dx = Math.max(bounds.left - px, px - bounds.right, 0);
+        const dy = Math.max(bounds.top - py, py - bounds.bottom, 0);
+        const reach = composerSlot.hasAttribute("data-composer-near") ? 80 : 56;
+        const near = bounds.width > 0 && bounds.height > 0 && Math.hypot(dx, dy) <= reach;
+        composerSlot.toggleAttribute("data-composer-near", near);
+        return near ? row : null;
+    }
     const box = el.querySelector(".r-box");
     const label = el.querySelector(".r-label");
     let x, y, target, previous, pending = 0;
@@ -17,6 +35,7 @@ export function bindChronicleReticle(workspace, finePointer) {
         cancelAnimationFrame(pending);
         pending = 0;
         target = null;
+        lockedComposer = null;
         workspace.classList.remove("has-chronicle-reticle");
         el.classList.remove("visible", "locked", "press");
     };
@@ -29,7 +48,7 @@ export function bindChronicleReticle(workspace, finePointer) {
         let e = x - 15, n = y - 15, s = 30, r = 30;
         if (target?.isConnected) {
             const o = target.getBoundingClientRect();
-            if (o.width < innerWidth * .6 && o.height < innerHeight * .5) {
+            if (target === lockedComposer || (o.width < innerWidth * .6 && o.height < innerHeight * .5)) {
                 e = o.left - 6; n = o.top - 6; s = o.width + 12; r = o.height + 12;
             }
         }
@@ -56,8 +75,14 @@ export function bindChronicleReticle(workspace, finePointer) {
         this.box.style.height=this.bh+"px";
     }
     workspace.addEventListener("pointermove", (event) => {
-        if (event.pointerType !== "mouse" || !finePointer.matches
-            || document.documentElement.dataset.motion !== "gentle" || event.target.closest(nativeSelector)) {
+        if (event.pointerType !== "mouse" || !finePointer.matches) {
+            composerSlot?.removeAttribute("data-composer-near");
+            hide();
+            return;
+        }
+        lockedComposer = findNearbyComposer(event.clientX, event.clientY);
+        if (document.documentElement.dataset.motion !== "gentle"
+            || (!lockedComposer && event.target.closest(nativeSelector))) {
             hide();
             return;
         }
@@ -69,20 +94,28 @@ export function bindChronicleReticle(workspace, finePointer) {
             el.classList.add("visible");
             workspace.classList.add("has-chronicle-reticle");
         }
-        target = event.target.closest(targetSelector);
+        target = lockedComposer || event.target.closest(targetSelector);
         el.classList.toggle("locked", Boolean(target));
         const name = target?.getAttribute("aria-label");
         label.textContent = name && name.length < 18 ? name
             : "X " + String(Math.round(x)).padStart(4, "0") + "  Y " + String(Math.round(y)).padStart(4, "0");
-        if (!pending) {
-            previous = performance.now() - 1000 / 60;
-            draw(performance.now());
-        }
+        refresh();
     }, { passive: true });
     workspace.addEventListener("pointerdown", () => {
         if (el.classList.contains("visible")) el.classList.add("press");
     });
     workspace.addEventListener("pointerup", () => el.classList.remove("press"));
-    workspace.addEventListener("pointerleave", hide);
-    workspace.addEventListener("pointercancel", hide);
+    function refresh() {
+        if (!pending && el.classList.contains("visible")) {
+            previous = performance.now() - 1000 / 60;
+            draw(performance.now());
+        }
+    }
+    composerSlot?.addEventListener("input", refresh);
+    function leave() {
+        composerSlot?.removeAttribute("data-composer-near");
+        hide();
+    }
+    workspace.addEventListener("pointerleave", leave);
+    workspace.addEventListener("pointercancel", leave);
 }

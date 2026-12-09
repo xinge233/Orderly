@@ -3302,15 +3302,13 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
             const composerSlot = workspace.querySelector(".chronicle-composer-slot");
             let pointerFrame = 0;
             let pendingParallax = null;
-            const resetComposerProximity = () => {
-                // Do not let a queued pointer position restore proximity after exit.
+            const resetParallax = () => {
                 cancelAnimationFrame(pointerFrame);
                 pointerFrame = 0;
                 pendingParallax = null;
-                composerSlot.removeAttribute("data-composer-near");
             };
-            workspace.addEventListener("pointerleave", resetComposerProximity);
-            workspace.addEventListener("pointercancel", resetComposerProximity);
+            workspace.addEventListener("pointerleave", resetParallax);
+            workspace.addEventListener("pointercancel", resetParallax);
             stage.querySelector("[data-scan]").addEventListener("pointerenter", (event) => {
                 if (event.pointerType !== "mouse" || !finePointer.matches || !stage.hasAttribute("data-idle")
                     || document.documentElement.dataset.motion !== "gentle" || stage.classList.contains("home-scan")) return;
@@ -3333,15 +3331,6 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
                     const pointer = pendingParallax;
                     pendingParallax = null;
                     if (!pointer || !stage.isConnected || !finePointer.matches) return;
-                    const row = composerSlot.querySelector('.ai-dock[data-composer="open"] .ai-composer__form');
-                    if (row) {
-                        const bounds = row.getBoundingClientRect();
-                        const dx = Math.max(bounds.left - pointer.x, pointer.x - bounds.right, 0);
-                        const dy = Math.max(bounds.top - pointer.y, pointer.y - bounds.bottom, 0);
-                        // A wider exit threshold prevents flicker around the proximity boundary.
-                        const reach = composerSlot.hasAttribute("data-composer-near") ? 80 : 56;
-                        composerSlot.toggleAttribute("data-composer-near", Math.hypot(dx, dy) <= reach);
-                    }
                     if (!stage.hasAttribute("data-idle") || document.documentElement.dataset.motion !== "gentle") return;
                     // Match the reference: viewport-centred coordinates, updated once per frame.
                     if (!window.innerWidth || !window.innerHeight) return;
