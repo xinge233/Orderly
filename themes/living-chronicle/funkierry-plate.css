@@ -120,4 +120,36 @@
         9%, 75% { --chronicle-scan-ink: .9; }
         88%, 100% { --chronicle-scan-ink: 0; }
     }
+
+    /* Reticle silhouette and lock/press states from the Funkierry reference. */
+    .chronicle-reticle { display: none; }
+    @media (hover: hover) and (pointer: fine) {
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-reticle { display: block; }
+        html[data-theme="living-chronicle"][data-motion="gentle"] .has-chronicle-reticle,
+        html[data-theme="living-chronicle"][data-motion="gentle"] .has-chronicle-reticle * {
+            cursor: none !important;
+        }
+        html[data-theme="living-chronicle"][data-motion="gentle"] .has-chronicle-reticle :is(input:not([type="range"]), textarea, [contenteditable]) {
+            cursor: text !important;
+        }
+        /* A tiny perimeter tick, only on a locked target. */
+        .chronicle-reticle.locked .r-box::before {
+            content: ""; position: absolute; top: -4px; left: calc(50% - 2px);
+            width: 4px; height: 1px; background: #3a5bc2; opacity: .65;
+        }
+
+        .chronicle-reticle{position:fixed;inset:0;z-index:400;pointer-events:none;opacity:0;transition:opacity .2s}
+        .chronicle-reticle.visible{opacity:1}
+        .chronicle-reticle .r-dot{position:absolute;left:0;top:0;width:5px;height:5px;margin:-2.5px 0 0 -2.5px;background:#3a5bc2;transform:translate(var(--x),var(--y))}
+        .chronicle-reticle .r-box{position:absolute;left:0;top:0;width:30px;height:30px}
+        .chronicle-reticle .r-box b{position:absolute;width:7px;height:7px;border:1.5px solid #22282b;transition:border-color .2s,width .2s,height .2s}
+        .chronicle-reticle .r-box b:nth-child(1){left:0;top:0;border-right:0;border-bottom:0}
+        .chronicle-reticle .r-box b:nth-child(2){right:0;top:0;border-left:0;border-bottom:0}
+        .chronicle-reticle .r-box b:nth-child(3){left:0;bottom:0;border-right:0;border-top:0}
+        .chronicle-reticle .r-box b:nth-child(4){right:0;bottom:0;border-left:0;border-top:0}
+        .chronicle-reticle.locked .r-box b{border-color:#3a5bc2;width:10px;height:10px}
+        .chronicle-reticle.press .r-box{scale:.92}
+        .chronicle-reticle .r-label{position:absolute;left:0;top:0;font:8px Consolas, "Cascadia Mono", monospace;letter-spacing:1px;padding:2px 5px;background:#22282bd9;color:#f2f4f2;white-space:nowrap;transition:opacity .2s}
+        .chronicle-reticle:not(.locked) .r-label{background:transparent;color:#22282b;opacity:.7}
+    }
 }

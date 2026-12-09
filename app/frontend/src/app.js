@@ -1,3 +1,4 @@
+import { bindChronicleReticle } from "./chronicle-reticle.js";
 import { chronicleStarChart } from "./chronicle-star-chart.js";
 import { funkierryBlueprint } from "./chronicle-funkierry-plate.js";
 /**
@@ -3295,6 +3296,7 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
             const stage = workspace.querySelector(".chronicle-dial");
             // Orderly triggers one upstream-style sweep at the existing centre hit box.
             const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
+            bindChronicleReticle(workspace, finePointer);
             let pointerFrame = 0;
             let pendingParallax = null;
             stage.querySelector("[data-scan]").addEventListener("pointerenter", (event) => {
