@@ -3310,7 +3310,7 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
             // Leaving never cancels a sweep and returning while it runs never queues one.
             stage.addEventListener("animationend", finishScan);
             stage.addEventListener("animationcancel", finishScan);
-            stage.addEventListener("pointermove", (event) => {
+            workspace.addEventListener("pointermove", (event) => {
                 if (event.pointerType !== "mouse" || !finePointer.matches || !stage.hasAttribute("data-idle")
                     || document.documentElement.dataset.motion !== "gentle") return;
                 pendingParallax = { x: event.clientX, y: event.clientY };
@@ -3321,22 +3321,11 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
                     pendingParallax = null;
                     if (!pointer || !stage.isConnected || !finePointer.matches || !stage.hasAttribute("data-idle")
                         || document.documentElement.dataset.motion !== "gentle") return;
-                    // Measure the stationary hit area, not the art that it moves.
-                    const { left, top, width, height } = stage.getBoundingClientRect();
-                    if (!width || !height) return;
-                    const x = (pointer.x - left) / width * 2 - 1;
-                    const y = (pointer.y - top) / height * 2 - 1;
-                    const length = Math.max(1, Math.hypot(x, y));
-                    stage.style.setProperty("--mx", String(x / length));
-                    stage.style.setProperty("--my", String(y / length));
+                    // Match the reference: viewport-centred coordinates, updated once per frame.
+                    if (!window.innerWidth || !window.innerHeight) return;
+                    workspace.style.setProperty("--mx", (pointer.x / window.innerWidth - 0.5).toFixed(3));
+                    workspace.style.setProperty("--my", (pointer.y / window.innerHeight - 0.5).toFixed(3));
                 });
-            });
-            stage.addEventListener("pointerleave", () => {
-                if (pointerFrame) cancelAnimationFrame(pointerFrame);
-                pointerFrame = 0;
-                pendingParallax = null;
-                stage.style.removeProperty("--mx");
-                stage.style.removeProperty("--my");
             });
             aiDialog?.setWorkspace({
                 stage,

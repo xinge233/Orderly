@@ -22,19 +22,25 @@
     }
 
     @media (hover: hover) and (pointer: fine) {
-        /* Art and scan move together; the hit rectangle and title are siblings. */
+        /* Match Funkierry's inverse viewport offset and .8s ease-out.
+           The scan travels with the plate; the title and hit target stay fixed. */
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-dial-art {
-            --chronicle-depth: 4px;
+            translate: calc(var(--mx, 0) * -13px) calc(var(--my, 0) * -8px);
+            transition: translate .8s ease-out;
         }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] :is(.chronicle-friks-spin-a, .chronicle-friks-spin-b) {
-            --chronicle-depth: -2px;
+        /* Reuse the reference ruler, column and foreground-star depths with
+           Orderly's own art. The bird offsets add to the plate's own. */
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-workspace:has(.chronicle-dial[data-idle]) .chronicle-archive {
+            translate: calc(var(--mx, 0) * -8px) calc(var(--my, 0) * -8px);
+            transition: translate .9s ease-out;
         }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] :is(.chronicle-depth-card, .chronicle-depth-bird) {
-            --chronicle-depth: 3px;
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-workspace:has(.chronicle-dial[data-idle]) .chronicle-scale {
+            translate: calc(var(--mx, 0) * -10px) calc(var(--my, 0) * -10px);
+            transition: translate .9s ease-out;
         }
-        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] :is(.chronicle-dial-art, .chronicle-friks-spin-a, .chronicle-friks-spin-b, .chronicle-depth-card, .chronicle-depth-bird) {
-            translate: calc(var(--mx, 0) * var(--chronicle-depth)) calc(var(--my, 0) * var(--chronicle-depth));
-            transition: translate .3s ease-out;
+        html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-depth-bird {
+            translate: calc(var(--mx, 0) * -23px) calc(var(--my, 0) * -28px);
+            transition: translate .9s ease-out;
         }
 
         /* One clock drives the scanline, annotation tail and the mask painted on the original disc. */

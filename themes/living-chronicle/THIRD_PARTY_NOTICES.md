@@ -40,3 +40,5 @@ SOFTWARE.
 桌面星盘的三片拆合、黄金矩形与螺线、扫描、缓转、羽兽、印章及准星继承自上述 MIT 项目 [原版星盘](https://github.com/FriksD/masses-travels-codex-theme/blob/main/runtime/assets/sanctum-light.svg)（资源 Git blob 29371f7615a69422761ea8e5242630c3b3e5c663）。归序调整了命名、图层透明度和暂停方式；没有引入 Codex 启动器、注入器或第三方游戏素材。
 
 扫描带和普通盘面共用一套轮廓：中央印章保留 Funkierry 的形状，外缘及其余装饰沿用 FriksD。两侧只切换颜色和笔触；Funkierry 的施工线及尺寸标注独立叠加。
+
+首页视差沿用 Funkierry 主盘的视口坐标映射、反向位移系数和缓动，并用项目已有的侧刻度与飞鸟对应其远景和前景层。
