@@ -24,20 +24,17 @@
     @media (min-width: 1100px) and (min-height: 720px) and (hover: hover) and (pointer: fine) {
         /* Art and scan move together; the hit rectangle and title are siblings. */
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-dial-art {
-            --chronicle-depth-x: -6.5px;
-            --chronicle-depth-y: -4px;
+            --chronicle-depth: 4px;
         }
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] :is(.chronicle-friks-spin-a, .chronicle-friks-spin-b) {
-            --chronicle-depth-x: 3px;
-            --chronicle-depth-y: 2px;
+            --chronicle-depth: -2px;
         }
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] :is(.chronicle-depth-card, .chronicle-depth-bird) {
-            --chronicle-depth-x: -8.5px;
-            --chronicle-depth-y: -7px;
+            --chronicle-depth: 3px;
         }
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] :is(.chronicle-dial-art, .chronicle-friks-spin-a, .chronicle-friks-spin-b, .chronicle-depth-card, .chronicle-depth-bird) {
-            translate: calc(var(--mx, 0) * var(--chronicle-depth-x)) calc(var(--my, 0) * var(--chronicle-depth-y));
-            transition: translate .8s ease-out;
+            translate: calc(var(--mx, 0) * var(--chronicle-depth)) calc(var(--my, 0) * var(--chronicle-depth));
+            transition: translate .3s ease-out;
         }
 
         /* One clock drives the scanline, annotation tail and the mask painted on the original disc. */
