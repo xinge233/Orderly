@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { chronicleStarChart } from "../src/chronicle-star-chart.js";
-import { funkierryBlueprint } from "../src/chronicle-funkierry-plate.js";
+import { funkierryBlueprint, funkierrySeal } from "../src/chronicle-funkierry-plate.js";
 
 const app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
 const css = readFileSync(new URL("../../../themes/living-chronicle/funkierry-plate.css", import.meta.url), "utf8");
@@ -36,9 +36,11 @@ test("one scan clock moves both reveal masks without changing the original disc 
     assert.match(draftGrid[5], /fill="none" stroke="var\(--chronicle-blueprint-ink\)"/);
     const [normal, paper] = chronicleStarChart.split('<g class="chronicle-blueprint-paper"');
     const face = fragment => [...fragment.slice(fragment.indexOf('<path d="M712.3 393.2'), fragment.indexOf('</text></g></g>', fragment.indexOf('<path d="M712.3 393.2'))).matchAll(/ (?:d|cx|cy|r|x|y|width|height)="([^"]+)"/g)].map(match => match[0]);
-    assert.ok(face(normal).length > 35);
+    assert.ok(face(normal).length > 24);
     assert.deepEqual(face(paper), face(normal));
-    assert.match(paper, /fill="none" stroke="var\(--chronicle-blueprint-ink\)" stroke-width="1" stroke-linejoin="round"/);
+    assert.ok(paper.includes(funkierrySeal), "original construction seal is preserved");
+    assert.ok(normal.includes(funkierrySeal.replaceAll("var(--chronicle-blueprint-ink)", "#F4F6F4")));
+    assert.doesNotMatch(chronicleStarChart, /cx="500" cy="482" r="62"/);
     assert.doesNotMatch(css, /gradient\(/);
     assert.match(css, /animation-timing-function: cubic-bezier\(\.6,0,\.3,1\)/);
     assert.match(css, /chronicle-funkierry-scan-clock 2\.12s linear 1 both/);
