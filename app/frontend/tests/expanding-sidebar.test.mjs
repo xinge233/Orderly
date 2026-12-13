@@ -279,6 +279,18 @@ test("chronicle turntable preserves the cover and only spins on actual playback 
     assert.match(theme, /\[data-motion="gentle"\] \.music-trigger\[data-music-spinning\] \.music-rim\s*\{\s*animation-play-state: running;/);
 });
 
+test("chronicle music hover bypasses the sidebar delay and uses the fast reveal only for gentle motion", async () => {
+    const app = await read("../src/app.js");
+    const theme = await read("../../../themes/living-chronicle/motion.css");
+    const musicEnter = between(app, 'sidebar.querySelector("#sidebar-music")?.addEventListener("pointerenter"', 'sidebar.addEventListener("pointerleave"');
+    assert.match(musicEnter, /desktopSidebar\.pointerInside && !desktopSidebar\.expanded/);
+    assert.match(musicEnter, /dataset\.theme === CHRONICLE_THEME[\s\S]*?expandDesktopSidebarImmediately\(\)/);
+    assert.doesNotMatch(musicEnter, /setTimeout/);
+    assert.match(theme, /\.music-popover \.music-popover-surface\s*\{\s*animation: none;/);
+    assert.match(theme, /\[data-motion="gentle"\] \.music-trigger:not\(\[data-music-still\]\) ~ \.music-popover\[data-hover-open\]:not\(:focus-within\) \.music-popover-surface\s*\{\s*animation: music-list-reveal var\(--duration-fast\)/);
+    assert.match(theme, /\.sidebar\.is-expanded:has\([^\n]*\.music-popover\[data-hover-open\][^\n]*\{\s*transition-duration: var\(--duration-fast\)/);
+});
+
 test("desktop expansion uses one state timer and the confirmed hover delays", async () => {
     const app = await read("../src/app.js");
     const scheduler = between(

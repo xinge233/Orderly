@@ -1747,6 +1747,14 @@ function bindDesktopSidebarControls() {
         desktopSidebar.pointerInside = true;
         scheduleDesktopSidebarExpansion();
     });
+    // A direct move into the song list must not race the sidebar hover delay.
+    sidebar.querySelector("#sidebar-music")?.addEventListener("pointerenter", (event) => {
+        if (desktopSidebar.pointerInside && !desktopSidebar.expanded
+            && (event.pointerType === "mouse" || event.pointerType === "pen")
+            && document.documentElement.dataset.theme === CHRONICLE_THEME) {
+            expandDesktopSidebarImmediately();
+        }
+    });
     sidebar.addEventListener("pointerleave", () => {
         if (!desktopSidebar.active) {
             return;

@@ -297,6 +297,25 @@
         transition: clip-path var(--duration-sidebar) var(--ease-out);
     }
 
+    /* Reveal the rail and the list together without moving their hit areas. */
+    html[data-theme="living-chronicle"] .music-popover .music-popover-surface {
+        animation: none;
+    }
+
+    html[data-theme="living-chronicle"][data-motion="gentle"] .music-trigger:not([data-music-still]) ~ .music-popover[data-hover-open]:not(:focus-within) .music-popover-surface {
+        animation: music-list-reveal var(--duration-fast) var(--ease-out);
+    }
+
+    @media (min-width: 821px) {
+        html[data-theme="living-chronicle"] .sidebar.is-expanded:has(.music-popover:not([hidden])) {
+            transition-duration: 0s;
+        }
+
+        html[data-theme="living-chronicle"][data-motion="gentle"] .sidebar.is-expanded:has(.music-trigger:not([data-music-still]) ~ .music-popover[data-hover-open]:not([hidden])) {
+            transition-duration: var(--duration-fast);
+        }
+    }
+
     @media (max-width: 820px) {
         html[data-theme="living-chronicle"] [data-motion-scope="sidebar"] {
             transition: transform var(--duration-normal) var(--ease-out);
