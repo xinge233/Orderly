@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.AbstractResource;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -67,7 +68,6 @@ public class ThemeCatalog {
             Map.entry("ttf", "font/ttf"),
             Map.entry("otf", "font/otf")
     );
-    private static final long MAX_ASSET_BYTES = 8L * 1024L * 1024L;
 
     private final ThemeCatalogSnapshot snapshot;
     private final Map<String, ThemeDefinition> themesById;
@@ -138,7 +138,7 @@ public class ThemeCatalog {
      * 只读取主题清单登记的样式或静态资源。
      *
      * <p>请求路径必须先去前导斜杠，再同时通过清单白名单、CSS/图片/字体扩展名、相对
-     * 路径、逐段链接组件和普通文件检查。读取上限为 8 MiB。主题、登记项、文件或安全
+     * 路径、逐段链接组件和普通文件检查。通过流读取，不设单个资源大小上限。主题、登记项、文件或安全
      * 校验任一不满足时返回空，不暴露磁盘路径；I/O 与安全异常也按不可提供处理。方法
      * 每次读取当前文件，不承诺绕过检查后的并发文件替换。</p>
      */
@@ -159,6 +159,7 @@ public class ThemeCatalog {
                 && !ASSET_PATH.matcher(assetPath).matches())) {
             return Optional.empty();
         }
+        String relativePath = assetPath;
         Path root = theme.rootPath();
         Path resolved = root.resolve(assetPath).normalize();
         if (!resolved.startsWith(root) || hasUnsafePathComponent(root, assetPath)) {
@@ -169,16 +170,26 @@ public class ThemeCatalog {
                 return Optional.empty();
             }
             long size = Files.size(resolved);
-            if (size < 0 || size > MAX_ASSET_BYTES) {
-                return Optional.empty();
-            }
-            try (InputStream input = Files.newInputStream(resolved)) {
-                byte[] content = input.readNBytes((int) MAX_ASSET_BYTES + 1);
-                if (content.length > MAX_ASSET_BYTES) {
-                    return Optional.empty();
+            return Optional.of(new ThemeAsset(contentType(assetPath), new AbstractResource() {
+                @Override
+                public String getDescription() {
+                    return "registered theme asset";
                 }
-                return Optional.of(new ThemeAsset(contentType(assetPath), content));
-            }
+
+                @Override
+                public long contentLength() {
+                    return size;
+                }
+
+                @Override
+                public InputStream getInputStream() throws IOException {
+                    if (hasUnsafePathComponent(root, relativePath)
+                            || !Files.isRegularFile(resolved, LinkOption.NOFOLLOW_LINKS)) {
+                        throw new IOException("Theme asset is no longer available");
+                    }
+                    return Files.newInputStream(resolved, LinkOption.NOFOLLOW_LINKS);
+                }
+            }));
         } catch (IOException | SecurityException exception) {
             return Optional.empty();
         }

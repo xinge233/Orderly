@@ -2966,10 +2966,20 @@ public class CodegenService {
                 if (frameworkTarget && THEME_STYLE_FILES.contains(path)) {
                     continue;
                 }
-                themeCatalog.readAsset(themeId, path)
-                        .filter(asset -> asset.content().length <= MAX_STEP_BYTES)
-                        .map(asset -> new String(asset.content(), StandardCharsets.UTF_8))
-                        .ifPresent(css -> variables.addAll(CodegenCssVariables.declared(css)));
+                themeCatalog.readAsset(themeId, path).ifPresent(asset -> {
+                    // The code-generation inspection stays bounded separately from HTTP serving.
+                    try {
+                        if (asset.content().contentLength() > MAX_STEP_BYTES) return;
+                        try (InputStream input = asset.content().getInputStream()) {
+                            byte[] css = input.readNBytes((int) MAX_STEP_BYTES + 1);
+                            if (css.length <= MAX_STEP_BYTES) {
+                                variables.addAll(CodegenCssVariables.declared(new String(css, StandardCharsets.UTF_8)));
+                            }
+                        }
+                    } catch (IOException ignored) {
+                        // A removed or replaced theme file contributes no declarations.
+                    }
+                });
             }
         }
         return variables;

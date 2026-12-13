@@ -213,7 +213,9 @@ class ThemeCatalogTest {
         ThemeAsset webp = catalog.readAsset("alpha", "assets/sample.webp").orElseThrow();
 
         assertThat(css.contentType()).isEqualTo("text/css");
-        assertThat(new String(css.content())).contains("@layer orderly.theme");
+        try (var input = css.content().getInputStream()) {
+            assertThat(new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)).contains("@layer orderly.theme");
+        }
         assertThat(webp.contentType()).isEqualTo("image/webp");
         assertThat(catalog.readAsset("alpha", "theme.json")).isEmpty();
         assertThat(catalog.readAsset("alpha", "../theme.json")).isEmpty();
@@ -221,6 +223,32 @@ class ThemeCatalogTest {
         assertThat(catalog.readAsset("alpha", "assets\\sample.webp")).isEmpty();
         assertThat(catalog.readAsset("alpha", "assets/extra.webp")).isEmpty();
         assertThat(catalog.readAsset("alpha", "assets/sample.svg")).isEmpty();
+    }
+
+    @Test
+    void registeredAssetsCanStreamBeyondTheOldEightMiBLimit() throws Exception {
+        Path root = directory("large-asset");
+        createTheme(root, "alpha", 10, true, true);
+        Path file = root.resolve("alpha/assets/sample.webp");
+        byte[] block = new byte[1024 * 1024];
+        block[0] = 45;
+        block[block.length - 1] = 63;
+        try (var out = Files.newOutputStream(file)) {
+            for (int i = 0; i < 9; i++) out.write(block);
+        }
+
+        ThemeAsset asset = new ThemeCatalog(objectMapper, root.toString())
+                .readAsset("alpha", "assets/sample.webp").orElseThrow();
+
+        assertThat(asset.content().contentLength()).isEqualTo(9L * block.length);
+        try (var input = asset.content().getInputStream()) {
+            assertThat(input.read()).isEqualTo(45);
+            assertThat(input.transferTo(java.io.OutputStream.nullOutputStream())).isEqualTo(9L * block.length - 1);
+        }
+        try (var next = asset.content().getInputStream()) {
+            next.skipNBytes(9L * block.length - 1);
+            assertThat(next.read()).isEqualTo(63);
+        }
     }
 
     @Test

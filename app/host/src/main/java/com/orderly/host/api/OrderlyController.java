@@ -337,7 +337,7 @@ public class OrderlyController {
 
     /** 返回主题清单登记且通过目录边界检查的静态资源。 */
     @GetMapping("/themes/{id}/assets/{*asset}")
-    public ResponseEntity<byte[]> themeAsset(
+    public ResponseEntity<Resource> themeAsset(
             @PathVariable String id,
             @PathVariable("asset") String asset
     ) {
