@@ -1,0 +1,23 @@
+@font-face {
+    font-family: "Orderly Archive Serif";
+    src: url("assets/fonts/orderly-archive-serif-cn.woff2") format("woff2");
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap;
+}
+
+@layer orderly.theme {
+    html[data-theme="living-chronicle"] {
+        --chronicle-reading-font: "Orderly Archive Serif", "Source Han Serif SC", "Noto Serif SC", "Songti SC", SimSun, Georgia, serif;
+    }
+
+    /* Only descriptive prose, never controls, file rows or compact technical metadata. */
+    html[data-theme="living-chronicle"] #main-content :is(
+        .overview-intro__details > p,
+        .surface-card__copy > p,
+        .fs-ui-heading .fs-ui-muted,
+        .materials-ui-description
+    ) {
+        font-family: var(--chronicle-reading-font);
+    }
+}
