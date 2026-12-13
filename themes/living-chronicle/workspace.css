@@ -70,6 +70,117 @@
         margin-top: var(--space-3);
     }
 
+
+    /* Source-derived featherbeast. Same stack as the dial, never above the composer. */
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-feather-flight {
+        display: block;
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+        pointer-events: none;
+        visibility: hidden;
+    }
+
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-feather-flight:is([data-feather-active], :has(> i[data-feather-active])) {
+        visibility: visible;
+    }
+
+    .chronicle-feather-flight--far { z-index: 0; opacity: .78; }
+    .chronicle-feather-flight--near { z-index: 1; opacity: .91; }
+
+    .chronicle-feather-flight > i[hidden] { display: none; }
+
+    .chronicle-feather-flight > i {
+        display: block;
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: clamp(72px, 7vw, 112px);
+        aspect-ratio: 5 / 4;
+        background: url("assets/chronicle/feather-flight.webp") 0 50% / 900% 100% no-repeat;
+    }
+
+    /* The side plates stay in their own gutters and never intercept input. */
+    .chronicle-falling-birds { display: none; visibility: hidden; overflow: hidden; }
+    .chronicle-workspace[data-fall-playing] .chronicle-falling-birds { visibility: visible; }
+    .chronicle-falling-birds > [id^="falling-bird-"]:not([data-fall-visible]),
+    .chronicle-fall-stamp:not([data-imprinted]) { visibility: hidden; }
+
+    .chronicle-fall-stamp__outline {
+        fill: #f1f3f4;
+        stroke: #7793c0;
+        stroke-width: .92;
+        stroke-linejoin: round;
+    }
+
+    .chronicle-fall-stamp__ribs {
+        fill: none;
+        stroke: #7793c0;
+        stroke-width: .72;
+        stroke-opacity: .79;
+    }
+
+    .chronicle-fall-stamp text {
+        fill: #5b76a1;
+        font: 8px Consolas, monospace;
+        letter-spacing: .7px;
+        text-anchor: middle;
+    }
+
+    .chronicle-fall-stamp[data-cobalt] > .chronicle-fall-stamp__outline { fill: #657fd9; stroke: none; }
+    .chronicle-fall-stamp[data-cobalt] > :not(.chronicle-fall-stamp__outline) { visibility: hidden; }
+
+    @media (min-width: 1100px) {
+        html[data-theme="living-chronicle"] .chronicle-falling-birds {
+            display: block;
+            position: absolute;
+            width: min(250px, max(0px, calc((100% - var(--chronicle-dial-size)) / 2 - 32px)));
+            height: 66%;
+            pointer-events: none;
+        }
+
+        .chronicle-falling-birds--left { top: 24%; left: 15px; }
+        .chronicle-falling-birds--right { top: 16%; right: 19px; }
+    }
+
+    /* Paint the inert flock in front of the isolated dial, below the composer. */
+    .chronicle-flock {
+        position: absolute;
+        z-index: 1;
+        top: calc(2% - 30px);
+        left: -16px;
+        width: 67%;
+        height: 33%;
+        overflow: hidden;
+        pointer-events: none;
+        fill: none;
+        stroke: #7895c0;
+        stroke-width: .92;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+    }
+
+    .chronicle-flock-outline { fill: #edf1f7; }
+    .chronicle-flock-ribs { stroke-width: .55; opacity: .62; }
+    .chronicle-flock-tail { stroke: #7795c7; stroke-width: .65; }
+    .chronicle-flock-guide,
+    .chronicle-flock-bird { visibility: hidden; }
+    .chronicle-flock-guide {
+        stroke: #6f8db9;
+        stroke-width: .58;
+        stroke-opacity: .65;
+    }
+    .chronicle-flock-bird text {
+        fill: #6884ab;
+        stroke: none;
+        font: 5.6px Consolas, monospace;
+        letter-spacing: .25px;
+        text-anchor: middle;
+    }
+
+    html:not([data-motion="gentle"]) .chronicle-flock,
+    html:not([data-theme="living-chronicle"]) .chronicle-flock { display: none; }
+
     html[data-theme="living-chronicle"] :is(.chronicle-archive, .chronicle-scale) {
         pointer-events: none;
         min-width: 0;
@@ -152,6 +263,54 @@
     html[data-theme="living-chronicle"] .chronicle-planning .workflow-grid + .workflow-grid {
         margin-top: var(--space-5);
     }
+
+    html[data-theme="living-chronicle"] {
+        --ai-launcher-size: 66px;
+    }
+
+    /* The outer halo is decorative and must not extend the button hit area. */
+    html[data-theme="living-chronicle"] :is(.ai-dock[data-composer="closed"] #ai-launcher, .chronicle-flight):has(> .ai-launcher__icon[data-ai-icon="spark"]) {
+        background: transparent;
+        border: 0;
+        box-shadow: none;
+        overflow: visible;
+    }
+
+    html[data-theme="living-chronicle"] :is(.ai-dock[data-composer="closed"] #ai-launcher, .chronicle-flight):has(> .ai-launcher__icon[data-ai-icon="spark"]) > .ai-launcher__ring,
+    html[data-theme="living-chronicle"] :is(.ai-dock[data-composer="closed"] #ai-launcher, .chronicle-flight):has(> .ai-launcher__icon[data-ai-icon="spark"]) > .ai-launcher__status {
+        display: none;
+    }
+
+    html[data-theme="living-chronicle"] :is(.ai-dock[data-composer="closed"] #ai-launcher, .chronicle-flight) > .ai-launcher__icon[data-ai-icon="spark"] {
+        position: relative;
+        isolation: isolate;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+    }
+
+    html[data-theme="living-chronicle"] :is(.ai-dock[data-composer="closed"] #ai-launcher, .chronicle-flight) > .ai-launcher__icon[data-ai-icon="spark"]::before,
+    html[data-theme="living-chronicle"] :is(.ai-dock[data-composer="closed"] #ai-launcher, .chronicle-flight) > .ai-launcher__icon[data-ai-icon="spark"]::after {
+        content: "";
+        position: absolute;
+        width: auto;
+        height: auto;
+        mask: none;
+    }
+
+    html[data-theme="living-chronicle"] :is(.ai-dock[data-composer="closed"] #ai-launcher, .chronicle-flight) > .ai-launcher__icon[data-ai-icon="spark"]::before {
+        inset: -19% -5% auto;
+        aspect-ratio: 384 / 104;
+        background: url("assets/ai/icons/sanctum-launcher-halo.png") center / contain no-repeat;
+    }
+
+    html[data-theme="living-chronicle"] :is(.ai-dock[data-composer="closed"] #ai-launcher, .chronicle-flight) > .ai-launcher__icon[data-ai-icon="spark"]::after {
+        inset: 0;
+        border-radius: 50%;
+        background: url("assets/ai/icons/sanctum-launcher.png") center / 100% 100% no-repeat;
+    }
+
+    html[data-theme="living-chronicle"] :is(.ai-dock[data-composer="closed"] #ai-launcher, .chronicle-flight) > .ai-launcher__icon[data-ai-icon="spark"] > * { display: none; }
 
     html[data-theme="living-chronicle"] .ai-dock[data-workspace] {
         position: relative;

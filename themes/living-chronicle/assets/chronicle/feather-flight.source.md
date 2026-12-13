@@ -1,0 +1,1 @@
+Featherbeast sprites: 9 keyed alpha silhouettes extracted from the user-provided clips of https://www.bilibili.com/video/BV1WFkwBJEhR/ (reference 00:03-00:36). Repacked as a single row of 160 x 128 WebP cells for local playback. Body anchor per cell: (80, 91.5). The source game art remains credited to its original creators.
