@@ -20,3 +20,35 @@
         font-variant-numeric: lining-nums;
     }
 }
+
+@layer orderly.theme {
+    /* Signs, literal paths and operational data have distinct typography. */
+    html[data-theme="living-chronicle"] :is(.eyebrow, .fs-ui-eyebrow) {
+        font-family: "Chronicle Bodoni Moda", var(--font-display);
+        font-size: max(0.75rem, var(--font-size-caption));
+        font-weight: 700;
+    }
+
+    html[data-theme="living-chronicle"] :is(.typography-path, .workspace-path, .fs-ui-breadcrumb) {
+        font-family: Consolas, var(--font-mono);
+    }
+    html[data-theme="living-chronicle"] .typography-path {
+        overflow-wrap: anywhere;
+    }
+}
+
+/* Module and history styles also set these families outside CSS layers. */
+html[data-theme="living-chronicle"] :is(
+    .typography-number,
+    .fs-ui-browser__summary,
+    .fs-ui-volume-card__meta small,
+    .fs-ui-table td:nth-last-child(-n + 2),
+    .materials-ui-count,
+    .materials-ui-category-count,
+    .materials-ui-batch-status,
+    .history-event__time,
+    .history-run__meta
+) {
+    font-family: var(--font-ui);
+    font-variant-numeric: tabular-nums;
+}

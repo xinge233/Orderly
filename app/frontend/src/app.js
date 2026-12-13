@@ -6167,7 +6167,7 @@ function renderSystemSettings(panel) {
         input.disabled = buildDisabled;
         input.dataset.settingKey = "buildMaxParallel";
         input.setAttribute("aria-label", `模块构建并发 ${value}`);
-        label.append(input, element("span", "", String(value)));
+        label.append(input, element("span", "typography-number", String(value)));
         input.addEventListener("change", () => {
             if (input.checked) {
                 void persistBuildConcurrency(value, input);
@@ -6197,17 +6197,23 @@ function renderSystemSettings(panel) {
     ));
     [
         ["计划器", "本地规则计划器 · 未连接外部模型"],
-        ["文件边界", safeWorkspacePath()],
-        ["删除策略", "仅移入 .orderly-data/trash，不提供物理删除"],
+        ["文件边界", safeWorkspacePath(), true],
+        ["删除策略", ["仅移入 ", ".orderly-data/trash", "，不提供物理删除"]],
         ["执行担保", state.planningEnabled
             ? "计划确认 → 快照 → 执行 → 审计 → 失败回滚"
             : "计划功能已关闭；模块浏览与历史记录仍可用"]
-    ].forEach(([label, value]) => {
+    ].forEach(([label, value, isPath]) => {
         const row = element("div", "setting-field");
-        row.append(
-            element("label", "", label),
-            element("p", "", value)
-        );
+        const copy = element("p");
+        if (isPath) {
+            copy.append(element("code", "typography-path", value));
+        } else if (Array.isArray(value)) {
+            const [before, path, after] = value;
+            copy.append(before, element("code", "typography-path", path), after);
+        } else {
+            copy.textContent = value;
+        }
+        row.append(element("label", "", label), copy);
         fields.append(row);
     });
     panel.append(fields);

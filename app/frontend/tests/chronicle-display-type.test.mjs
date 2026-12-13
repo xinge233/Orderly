@@ -17,3 +17,13 @@ test("Bodoni Moda ships offline and is limited to Latin display typography", asy
     assert.doesNotMatch(css, /U\+4E00|url\(["']?https?:|--font-ui:/);
     assert.match(css, /living-chronicle.*#main-content.*h1, h2/);
 });
+
+test("signage, literal paths and operational digits get distinct fonts", async () => {
+    const css = await readFile(new URL("display-type.css", assetRoot), "utf8");
+    assert.match(css, /\.eyebrow, \.fs-ui-eyebrow\)[\s\S]*?Chronicle Bodoni Moda/);
+    assert.match(css, /\.typography-path, \.workspace-path, \.fs-ui-breadcrumb\)[\s\S]*?var\(--font-mono\)/);
+    assert.match(css, /\.typography-number,[\s\S]*?var\(--font-ui\);\s*font-variant-numeric: tabular-nums/);
+    const app = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
+    assert.match(app, /element\("code", "typography-path", value\)/);
+    assert.match(app, /element\("span", "typography-number", String\(value\)\)/);
+});
