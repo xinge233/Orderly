@@ -137,6 +137,10 @@
         html[data-theme="living-chronicle"][data-motion="gentle"] .has-chronicle-reticle :is(input:not([type="range"]), textarea, [contenteditable]):not(.chronicle-composer-slot *) {
             cursor: text;
         }
+        /* Keep the original hunt and lock running; only its sample coordinates yield to live input. */
+        html[data-theme="living-chronicle"][data-motion="gentle"] .has-chronicle-reticle .chronicle-dial:hover .chronicle-friks-reticle-caption {
+            visibility: hidden;
+        }
         /* A tiny perimeter tick, only on a locked target. */
         .chronicle-reticle.locked .r-box::before {
             content: ""; position: absolute; top: -4px; left: calc(50% - 2px);
