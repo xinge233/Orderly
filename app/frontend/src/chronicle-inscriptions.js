@@ -1,7 +1,7 @@
 // Decorative home inscriptions for the Living Chronicle theme.
 export const inscriptionDuration = 3200;
 const firstDelay = 8000;
-const gap = () => 22000 + Math.random() * 14000;
+const gap = () => 7000 + Math.random() * 1000;
 const haloMargin = 14;
 // The disc's parallax moves ±7px horizontally and ±5px vertically.
 // Reserve the full opposite-to-opposite displacement during one inscription.
