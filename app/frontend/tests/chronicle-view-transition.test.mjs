@@ -26,3 +26,11 @@ test("the faint guide is one pixel wide, follows the edge and disappears before 
     assert(guide.includes(mask.at(-1).toFixed(4) + "% + 0.5px"));
     assert(guide.includes("rgba(89, 108, 151, 0.340)"));
 });
+
+test("the swipe keeps the same 360 ms travel while capping the middle rush", () => {
+    const end = (ms) => cuts(chronicleViewMask(ms, 1280, 720)).at(-1);
+    assert(end(180) > 65 && end(180) < 71);
+    assert.equal(end(360), 100);
+    const sampleSpeed = Array.from({ length: 36 }, (_, i) => (end((i + 1) * 10) - end(i * 10)) * 0.36);
+    assert(Math.max(...sampleSpeed) < 1.82);
+});

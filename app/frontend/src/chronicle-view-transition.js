@@ -14,10 +14,10 @@ function sweepPosition(elapsed) {
     let hi = 1;
     for (let i = 0; i < 14; i++) {
         const t = (lo + hi) / 2;
-        if (bezier(t, 0.32, 0.19) < x) lo = t;
+        if (bezier(t, 0.32, 0.38) < x) lo = t;
         else hi = t;
     }
-    return bezier((lo + hi) / 2, 0.02, 1);
+    return bezier((lo + hi) / 2, 0.13, 0.90);
 }
 
 // Each stop is the position the edge had when that opacity began.
