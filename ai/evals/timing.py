@@ -5,7 +5,36 @@ from dataclasses import asdict
 from time import monotonic
 
 from orderly_ai.model_diagnostics import HTTP_PHASES, ModelDiagnostics
+from orderly_ai.model_stream import ModelStreamMetrics
 from orderly_ai.provider import CompletionMetrics, OpenAICompatibleProvider
+
+
+def _count(value, limit=999_999_999):
+    return value if limit is not None and type(value) is int and 0 <= value <= limit else None
+
+
+class _EvaluationMetrics(CompletionMetrics):
+    """保留单次响应的数值，沿用父类的整例累计口径，不保留上游原文。"""
+
+    attempt: dict | None = None
+
+    def observe(self, root):
+        super().observe(root)
+        usage = root.get("usage")
+        if not isinstance(usage, dict):
+            return
+        prompt = _count(usage.get("prompt_tokens"))
+        hit = _count(usage.get("prompt_cache_hit_tokens"), prompt)
+        miss = _count(usage.get("prompt_cache_miss_tokens"), prompt)
+        if hit is not None and miss is not None and hit + miss != prompt:
+            hit = miss = None
+        # 仅复用现有用量解析，不启用流式请求，不按正文长度估算推理量。
+        output = ModelStreamMetrics()
+        output.observe(root)
+        self.attempt = {
+            "prompt_tokens": prompt, "prompt_cache_hit_tokens": hit, "prompt_cache_miss_tokens": miss,
+            "completion_tokens": output.completion_tokens, "reasoning_tokens": output.reasoning_tokens,
+        }
 
 
 class _TimingTrace(ModelDiagnostics):
@@ -34,7 +63,7 @@ class EvaluationProvider(OpenAICompatibleProvider):
         self.begin_case()
 
     def begin_case(self):
-        self.metrics = CompletionMetrics()
+        self.metrics = _EvaluationMetrics()
         self.turns = []
         self._attempts = []
 
@@ -53,7 +82,8 @@ class EvaluationProvider(OpenAICompatibleProvider):
             self.turns.append({
                 "turn": name, "total_seconds": round(elapsed, 6),
                 "repairs": max(0, delta["calls"] - 1),
-                "transport_ms": self._attempts, **delta,
+                "transport_ms": [timings for timings, _ in self._attempts],
+                "usage_by_attempt": [usage for _, usage in self._attempts], **delta,
             })
 
     async def complete(self, config, system_prompt, messages, timeout_seconds=None, *, diagnostics=None):
@@ -62,9 +92,10 @@ class EvaluationProvider(OpenAICompatibleProvider):
                 config, system_prompt, messages, timeout_seconds, diagnostics=diagnostics,
             )
         trace = _TimingTrace("eval")
+        self.metrics.attempt = None
         try:
             return await super().complete(
                 config, system_prompt, messages, timeout_seconds, diagnostics=trace,
             )
         finally:
-            self._attempts.append(trace.durations())
+            self._attempts.append((trace.durations(), self.metrics.attempt))

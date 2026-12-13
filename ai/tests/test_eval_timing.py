@@ -125,6 +125,7 @@ def test_timing_first_turn_failed_repair_does_not_count_unstarted_followup(monke
     assert first["repairs"] == row["repairs"] == 1
     assert len(first["transport_ms"]) == 2 and first["usage_samples"] == 1
     assert first["prompt_tokens"] is first["completion_tokens"] is None
+    assert first["usage_by_attempt"][1] is None
     assert "invalid private" not in json.dumps(row)
 
 
@@ -144,6 +145,8 @@ def test_timing_failed_followup_keeps_first_turn_and_stops_at_provider_error(mon
     assert first["prompt_tokens"] == 19 and first["completed"] == 1
     assert second["calls"] == 1 and second["completed"] == 0 and second["repairs"] == 0
     assert second["prompt_tokens"] is None and second["transport_ms"][0]["tcp_connect"] is None
+    assert first["usage_by_attempt"][0]["prompt_tokens"] == 19
+    assert second["usage_by_attempt"] == [None]
     assert "private connection error" not in json.dumps(row)
 
 
@@ -156,3 +159,34 @@ def test_timing_followup_repair_keeps_unknown_stages_and_sums_known_usage(monkey
     assert second["prompt_tokens"] == 23 and second["completion_tokens"] == 6
     assert len(second["transport_ms"]) == 2
     assert all(value is None for item in second["transport_ms"] for value in item.values())
+
+
+def test_eval_usage_tracks_cache_and_reported_reasoning_per_attempt(monkeypatch, capsys):
+    def sample(content, **usage):
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": content, "reasoning_content": "private-text"}}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 25, "extra": "private-field", **usage},
+        })
+
+    replies = iter([
+        sample(agenda(7), prompt_cache_hit_tokens=80, prompt_cache_miss_tokens=20,
+               completion_tokens_details={"reasoning_tokens": 15, "extra": "private-detail"}),
+        sample("bad format", prompt_cache_hit_tokens=90, prompt_cache_miss_tokens=30, reasoning_tokens=26),
+        sample(agenda(14), prompt_cache_hit_tokens=0, prompt_cache_miss_tokens=True, reasoning_tokens=0),
+        sample("最多十五条。", prompt_cache_hit_tokens=-1, completion_tokens_details={"reasoning_tokens": False}),
+    ])
+    row, chat = exercise(monkeypatch, capsys, lambda req: next(replies), "followup-03", "chat-02")
+    first, second = row["turns"]
+    assert first["usage_by_attempt"] == [{
+        "prompt_tokens": 100, "completion_tokens": 25, "reasoning_tokens": 15,
+        "prompt_cache_hit_tokens": 80, "prompt_cache_miss_tokens": 20,
+    }]
+    failed, repaired = second["usage_by_attempt"]
+    assert len(second["transport_ms"]) == len(second["usage_by_attempt"]) == 2
+    assert failed["prompt_cache_hit_tokens"] is failed["prompt_cache_miss_tokens"] is failed["reasoning_tokens"] is None
+    assert repaired["prompt_cache_hit_tokens"] == repaired["reasoning_tokens"] == 0
+    assert repaired["prompt_cache_miss_tokens"] is None
+    other, = chat["turns"][0]["usage_by_attempt"]
+    assert other["prompt_cache_hit_tokens"] is other["reasoning_tokens"] is None
+    assert row["completion_tokens"] == 75 and second["completion_tokens"] == 50
+    assert "private-" not in json.dumps([row, chat])
