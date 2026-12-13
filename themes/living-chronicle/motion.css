@@ -225,6 +225,67 @@
             transform var(--duration-normal) var(--ease-out);
     }
 
+    /* Keep the original cover for other themes and for hosts without the turntable. */
+    html[data-theme="living-chronicle"] .music-emblem:has(+ .music-turntable) {
+        display: none;
+        animation: none;
+    }
+
+    html[data-theme="living-chronicle"] .music-turntable {
+        display: grid;
+        color: var(--color-text-soft);
+    }
+
+    html[data-theme="living-chronicle"] .music-turntable svg {
+        width: 20px;
+        height: 20px;
+    }
+
+    html[data-theme="living-chronicle"] .music-turntable .music-pause,
+    html[data-theme="living-chronicle"] .music-emblem.is-playing + .music-turntable .music-play {
+        display: none;
+    }
+
+    html[data-theme="living-chronicle"] .music-emblem.is-playing + .music-turntable .music-pause {
+        display: inline;
+    }
+
+    html[data-theme="living-chronicle"] .music-emblem.is-playing + .music-turntable {
+        background: var(--color-accent-soft);
+        color: var(--color-accent-strong);
+    }
+
+    html[data-theme="living-chronicle"] .music-trigger:is(:hover, :focus-visible) .music-rim,
+    html[data-theme="living-chronicle"] .music-trigger[data-music-spinning] .music-rim {
+        color: var(--color-accent);
+    }
+
+    html[data-theme="living-chronicle"] .music-needle {
+        transform-origin: 21px 3px;
+    }
+
+    html[data-theme="living-chronicle"][data-motion="gentle"] .music-needle {
+        transition: transform var(--duration-fast) var(--ease-out);
+    }
+
+    html[data-theme="living-chronicle"][data-motion="gentle"] .music-trigger:not([data-music-spinning]):is(:hover, :focus-visible) .music-needle {
+        transform: rotate(9deg);
+    }
+
+    html[data-theme="living-chronicle"] .music-trigger[data-music-spinning] .music-needle {
+        transform: rotate(26deg);
+    }
+
+    /* Pause instead of recreating the animation, so the arc resumes at the same angle. */
+    html[data-theme="living-chronicle"][data-motion="gentle"] .music-rim {
+        transform-origin: 11px 13px;
+        animation: living-chronicle-ring 8s linear infinite paused;
+    }
+
+    html[data-theme="living-chronicle"][data-motion="gentle"] .music-trigger[data-music-spinning] .music-rim {
+        animation-play-state: running;
+    }
+
     html[data-theme="living-chronicle"] [data-motion-scope="sidebar"] {
         transition: clip-path var(--duration-sidebar) var(--ease-out);
     }

@@ -50,6 +50,11 @@
         background: var(--color-surface-muted);
     }
 
+    .music-turntable {
+        display: none;
+        pointer-events: none;
+    }
+
     .music-emblem {
         overflow: hidden;
         color: var(--color-text-soft);

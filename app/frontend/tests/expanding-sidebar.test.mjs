@@ -257,6 +257,22 @@ test("music replaces the sidebar status and the safe workspace label moves to sy
     );
 });
 
+test("chronicle turntable preserves the cover and only spins on actual playback in gentle mode", async () => {
+    const html = await read("../index.html");
+    const js = await read("../src/music-player.js");
+    const base = await read("../styles/music-player.css");
+    const theme = await read("../../../themes/living-chronicle/motion.css");
+    const trigger = between(html, 'id="music-trigger"', "</button>");
+    assert.match(trigger, /music-emblem[\s\S]*?music-turntable" data-icon="turntable" aria-hidden="true"/);
+    assert.match(base, /\.music-turntable\s*\{\s*display: none;/);
+    assert.match(js, /paintArtwork\(emblem, playing \? track : null/);
+    assert.match(js, /audio\.addEventListener\("playing", \(\) => \{\s*trigger\.toggleAttribute\("data-music-spinning"/);
+    assert.match(js, /"waiting".*?"pause".*?"error".*?\]\) \{\s*audio\.addEventListener\(event, \(\) => trigger\.removeAttribute\("data-music-spinning"\)/);
+    assert.match(theme, /\.music-emblem\.is-playing \+ \.music-turntable \.music-pause\s*\{\s*display: inline;/);
+    assert.match(theme, /html\[data-theme="living-chronicle"\]\[data-motion="gentle"\] \.music-rim\s*\{[^}]*linear infinite paused;/);
+    assert.match(theme, /\[data-motion="gentle"\] \.music-trigger\[data-music-spinning\] \.music-rim\s*\{\s*animation-play-state: running;/);
+});
+
 test("desktop expansion uses one state timer and the confirmed hover delays", async () => {
     const app = await read("../src/app.js");
     const scheduler = between(

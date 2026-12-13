@@ -781,6 +781,13 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
     for (const event of ["play", "pause", "playing", "loadedmetadata", "emptied"]) {
         audio.addEventListener(event, syncPlayer);
     }
+    // A play request can still be buffering. Only turn the rim after actual playback starts.
+    audio.addEventListener("playing", () => {
+        trigger.toggleAttribute("data-music-spinning", !audio.paused && !audio.ended && !audio.error);
+    });
+    for (const event of ["waiting", "seeking", "pause", "ended", "error", "emptied", "loadstart"]) {
+        audio.addEventListener(event, () => trigger.removeAttribute("data-music-spinning"));
+    }
     audio.addEventListener("timeupdate", syncProgress);
     audio.addEventListener("durationchange", syncProgress);
     audio.addEventListener("ended", () => next({ ended: true }));
