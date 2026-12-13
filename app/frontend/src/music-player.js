@@ -375,7 +375,7 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
         if (artworkKey !== key) {
             artworkKey = key;
             emblem.classList.toggle("is-playing", playing);
-            paintArtwork(emblem, playing ? track : null, 19);
+            paintArtwork(emblem, playing ? track : null, 18);
         }
         updateMarquee();
         syncControls();

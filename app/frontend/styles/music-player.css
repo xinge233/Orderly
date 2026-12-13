@@ -33,7 +33,8 @@
         grid-template-columns: var(--sidebar-icon-size) minmax(0, 1fr);
         gap: var(--space-5);
         align-items: center;
-        padding: var(--space-1) var(--space-2);
+        align-self: stretch;
+        padding: 0 calc(var(--space-1) - 2px);
         text-align: left;
         touch-action: none;
         user-select: none;
@@ -50,17 +51,16 @@
     }
 
     .music-emblem {
-        display: grid;
-        place-items: center;
-        inline-size: var(--sidebar-icon-size);
-        block-size: var(--sidebar-icon-size);
         overflow: hidden;
-        border-radius: var(--radius-sm);
-        background: var(--color-surface-muted);
-        color: var(--color-accent-strong);
+        color: var(--color-text-soft);
+    }
+
+    .music-trigger:hover .music-emblem {
+        background: var(--color-surface);
     }
 
     .music-emblem.is-playing {
+        color: var(--color-accent-strong);
         border-radius: 50%;
         animation: music-rotation var(--duration-music-rotation) linear infinite;
     }
@@ -278,6 +278,12 @@
     }
 
     @media (min-width: 821px) {
+        .sidebar:not(.is-expanded) .sidebar-music,
+        .sidebar:not(.is-expanded) .music-trigger {
+            border-color: transparent;
+            background: transparent;
+        }
+
         .sidebar:not(.is-expanded) .music-list-trigger {
             visibility: hidden;
         }

@@ -115,7 +115,7 @@ test("collapsed desktop rows keep complete icon bases without clipped row chrome
     );
     assert.match(
         musicCss,
-        /\.music-emblem\s*\{[\s\S]*?inline-size:\s*var\(--sidebar-icon-size\);[\s\S]*?block-size:\s*var\(--sidebar-icon-size\);/
+        /\.sidebar:not\(\.is-expanded\) \.sidebar-music,\s*\.sidebar:not\(\.is-expanded\) \.music-trigger\s*\{\s*border-color:\s*transparent;\s*background:\s*transparent;/
     );
     assert.match(
         musicCss,
@@ -192,8 +192,8 @@ test("desktop sidebar geometry stays fixed while hover and selection stay compac
         /\.brand-mark\s*\{[\s\S]*?width:\s*44px;[\s\S]*?height:\s*44px;/
     );
     assert.match(
-        await read("../styles/music-player.css"),
-        /\.music-emblem\s*\{[^}]*inline-size:\s*var\(--sidebar-icon-size\);/
+        await read("../index.html"),
+        /class="nav-icon music-emblem"/
     );
     assert.match(
         desktopCss,
