@@ -119,6 +119,10 @@
         position: fixed;
         z-index: 55;
         width: min(350px, calc(100vw - 16px));
+    }
+
+    .music-popover-surface,
+    .music-seek {
         border: 1px solid var(--color-line);
         border-radius: var(--radius-md);
         background: var(--color-surface);
@@ -127,11 +131,20 @@
     }
 
     .music-popover {
+        width: min(288px, calc(100vw - 16px));
+    }
+
+    .music-popover-surface {
         display: flex;
         flex-direction: column;
         overflow: auto;
-        width: min(288px, calc(100vw - 16px));
+        max-height: inherit;
         padding: var(--space-1);
+    }
+
+    /* Animate the surface while the anchored panel keeps a stable hover area. */
+    .music-popover[data-hover-open] .music-popover-surface {
+        animation: music-list-reveal var(--duration-normal) ease-out;
     }
 
     .music-seek,
@@ -250,6 +263,11 @@
 
     @keyframes music-rotation {
         to { transform: rotate(1turn); }
+    }
+
+    @keyframes music-list-reveal {
+        from { clip-path: inset(100% 0 0); }
+        to { clip-path: inset(0); }
     }
 
     @keyframes music-title-scroll {

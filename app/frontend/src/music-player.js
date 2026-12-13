@@ -50,7 +50,9 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
     const list = node("ul", "music-track-list");
     const feedback = node("p", "music-list-status", "正在读取音乐文件夹…");
     feedback.setAttribute("role", "status");
-    popover.append(feedback, list);
+    const surface = node("div", "music-popover-surface");
+    surface.append(feedback, list);
+    popover.append(surface);
 
     const seek = node("div", "music-seek");
     seek.hidden = true;
@@ -490,6 +492,9 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
         }
         clearTimeout(closeTimer);
         pinned ||= pin;
+        if (popover.hidden) {
+            popover.toggleAttribute("data-hover-open", !pin);
+        }
         popover.hidden = false;
         listTrigger.setAttribute("aria-expanded", "true");
         reposition();
