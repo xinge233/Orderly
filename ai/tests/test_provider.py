@@ -32,6 +32,47 @@ def provider_config(
     )
 
 
+def test_lifespan_reuses_connections_without_sharing_auth_or_cookies():
+    from fastapi.testclient import TestClient
+    from orderly_ai.app import create_app
+
+    class Transport(httpx.AsyncBaseTransport):
+        closed = 0
+        requests = 0
+
+        async def handle_async_request(self, request):
+            assert not self.closed
+            assert "cookie" not in request.headers
+            self.requests += 1
+            assert request.headers["authorization"] == f"Bearer test-{self.requests}"
+            assert request.extensions["timeout"]["read"] == 7.5
+            return httpx.Response(
+                200, headers={"Set-Cookie": "session=private; Path=/"},
+                json={"choices": [{"message": {"content": "OK"}}],
+                      "usage": {"prompt_tokens": 21, "completion_tokens": 2}},
+            )
+
+        async def aclose(self):
+            self.closed += 1
+
+    transport = Transport()
+    provider = OpenAICompatibleProvider(transport=transport, timeout_seconds=7.5)
+    with TestClient(create_app(provider=provider, ipc_token="unit")) as client:
+        for number in (1, 2):
+            result = client.put("/v1/settings", headers={"Authorization": "Bearer unit"},
+                                json={"mode": "DEEPSEEK", "apiKey": f"test-{number}",
+                                      "verifyConnection": True})
+            assert result.status_code == 200
+            assert "test-" not in result.text
+        assert transport.closed == 0
+    assert transport.closed == 1
+    assert transport.requests == provider.metrics.calls == provider.metrics.completed == 2
+    assert provider.metrics.usage_samples == 2
+    assert provider.metrics.prompt_tokens == 42
+    assert provider.metrics.completion_tokens == 4
+    assert provider.metrics.seconds > 0
+
+
 def test_provider_sends_openai_compatible_request_and_parses_content():
     observed: dict[str, object] = {}
 
@@ -56,6 +97,8 @@ def test_provider_sends_openai_compatible_request_and_parses_content():
     )
 
     assert result == '{"kind":"QUESTION"}'
+    assert provider.metrics.calls == 1
+    assert provider.metrics.usage_samples == 0
     assert observed["url"] == "https://example.com/v1/chat/completions"
     assert observed["authorization"] == "Bearer provider-secret"
     payload = observed["payload"]

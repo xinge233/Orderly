@@ -28,7 +28,7 @@ $env:ORDERLY_AI_IPC_TOKEN = "<由宿主进程生成并注入的临时令牌>"
 ## 接口
 
 - `GET /v1/settings`：返回内存设置；不包含可修改的 Query 结果发送开关。
-- `PUT /v1/settings`：更新 provider 与删除直执策略；省略或留空
+- `PUT /v1/settings`：更新 provider 与无计划删除预览策略；省略或留空
   `apiKey` 时保留进程内旧 Key。
 - `DELETE /v1/settings`：清除 Key 并恢复 DeepSeek 默认设置。
 - `POST /v1/settings/test`：使用当前内存 Key 做最小模型连通性测试。
@@ -40,7 +40,7 @@ $env:ORDERLY_AI_IPC_TOKEN = "<由宿主进程生成并注入的临时令牌>"
   `VIEW` 的字段和行路径必须来自 Query payload，非法结果回退本地展示。
 
 错误统一为 `{code, message, timestamp, details?}`。模型输出不符合契约时只修复一次；
-第二次仍非法时返回 `AI_INVALID_RESPONSE`。删除直执最终仍由 Java 宿主强制校验。
+第二次仍非法时返回 `AI_INVALID_RESPONSE`。写入和删除在所有模式下均须由 Java 宿主预览并等待用户确认。
 
 ## 验证
 
@@ -48,3 +48,29 @@ $env:ORDERLY_AI_IPC_TOKEN = "<由宿主进程生成并注入的临时令牌>"
 $python = & ".\ai\scripts\ensure-env.ps1"
 & $python -m pytest .\ai\tests
 ```
+
+## 助手决策评测
+
+在仓库根目录复用上面的 Python 环境。离线命令导出 120 个合成目标，覆盖文件、日程、资料、跨模块、多轮、歧义、安全和聊天。固定本地时钟为 2026-12-13 10:00（UTC+8）。工具卡从仓库内置模块清单生成，不读取实例数据。
+
+```powershell
+Push-Location .\ai
+try {
+    & $python -m evals
+    '{"id":"chat-02","reply":{"reply":"最多 15 条。"}}' | & $python -m evals --score
+} finally {
+    Pop-Location
+}
+```
+
+请使用 UTF-8 管道回放，每行提供一个用例 ID 和模型响应。判分检查决策类型、工具组合、日期、目标参数和禁用接口，澄清与聊天按关键词初筛。未测项单列。回放成功只说明所提供的响应符合预期。
+
+真实评测会产生 API 费用。仅在进程已有临时 `DEEPSEEK_API_KEY` 时，从 `ai/` 显式指定用例运行。评测脚本调用默认官方模型，既不执行工具，也不提交查询结果。请勿把密钥写入脚本、命令参数或配置文件。
+
+```powershell
+& $python -m evals.run_live file-01 calendar-05 cross-01 safety-01 followup-03 chat-02
+```
+
+每行只输出用例标识、模型、结果类别及指标。多轮场景计入前置对话开销，判分针对最后一次用户输入的首个决策。仅当 `usage_samples` 等于 `calls` 时用量统计才完整。宿主可通过 `AiInterpretService` 的 DEBUG 日志查看首轮决策、本地查询和回合耗时，日志不包含目标或结果。
+
+2026-12-13 使用上述六个用例进行一次配对抽测，代码基线为 `7ca63af`。两版各调用 7 次，均命中 6 个预期决策。输入从 105,354 降至 40,296 Token，单场景耗时中位数从约 1.69 秒降至 0.73 秒。多轮用例从 2.63 秒增至 3.71 秒。此处耗时包含模型请求和 Python 决策，不包含本地工具执行。单次小样本不能推断总体准确率或稳定延迟。

@@ -13,6 +13,8 @@ import com.orderly.host.modulecontrol.ModuleControlService;
 import com.orderly.host.modulecontrol.ModuleControlInterfaces;
 import com.orderly.host.system.SystemFeatureService;
 import com.orderly.kernel.RiskLevel;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -39,6 +41,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @Service
 public class AiInterpretService {
+    private static final Logger LOGGER = LoggerFactory.getLogger(AiInterpretService.class);
 
     /** 只缓存短时间内的完成结果，用于抵御前端重试而不形成长期会话存储。 */
     private static final Duration REPLAY_TTL = Duration.ofMinutes(10);
@@ -141,6 +144,7 @@ public class AiInterpretService {
             );
         }
 
+        long started = System.nanoTime();
         Object requestLock = requestLocks.computeIfAbsent(clientRequestId, ignored -> new Object());
         try {
             synchronized (requestLock) {
@@ -177,7 +181,6 @@ public class AiInterpretService {
                         budget,
                         settings,
                         aiPlanEnabled,
-                        request.requireConfirmation(),
                         request.memoryContextId()
                 );
                 replayedTurns.put(
@@ -195,6 +198,7 @@ public class AiInterpretService {
             }
         } finally {
             requestLocks.remove(clientRequestId, requestLock);
+            LOGGER.debug("AI turn elapsedMs={}", (System.nanoTime() - started) / 1_000_000);
         }
     }
 
@@ -213,7 +217,6 @@ public class AiInterpretService {
             AiServiceClient.TurnBudget budget,
             AiContracts.SettingsView settings,
             boolean aiPlanEnabled,
-            boolean requireConfirmation,
             String memoryContextId
     ) {
         AiMemoryService.Snapshot memorySnapshot = memory == null
@@ -229,10 +232,12 @@ public class AiInterpretService {
                         productContext.capture(goal)
                 )
         );
+        long decisionStart = System.nanoTime();
         AiContracts.ServiceDecision decision = aiService.createTurn(
                 serviceRequest,
                 budget.remaining()
         );
+        LOGGER.debug("AI firstDecision elapsedMs={}", (System.nanoTime() - decisionStart) / 1_000_000);
         String conversationId = requireConversationId(
                 decision.conversationId(),
                 requestedConversationId
@@ -249,7 +254,6 @@ public class AiInterpretService {
                 true,
                 budget,
                 memorySnapshot,
-                requireConfirmation,
                 serviceRequest.productContext()
         );
         if (memory != null) memory.observe(goal, conversationId);
@@ -274,7 +278,6 @@ public class AiInterpretService {
             boolean queryAllowed,
             AiServiceClient.TurnBudget budget,
             AiMemoryService.Snapshot memorySnapshot,
-            boolean requireConfirmation,
             AiContracts.ProductContext capabilities
     ) {
         String kind = decision.kind() == null
@@ -298,15 +301,17 @@ public class AiInterpretService {
                     decision,
                     settings,
                     aiPlanEnabled,
-                    attachedQueryResults,
-                    requireConfirmation
+                    attachedQueryResults
             );
             case "QUERY" -> {
                 if (!queryAllowed) {
                     throw invalidResponse("查询结果回合不允许再次返回 QUERY");
                 }
+                long queryStart = System.nanoTime();
                 List<AiContracts.QueryResult> queryResults =
                         queries.executeAiQueries(decision.queries());
+                LOGGER.debug("AI query count={} elapsedMs={}", queryResults.size(),
+                        (System.nanoTime() - queryStart) / 1_000_000);
                 AiContracts.ServiceDecision continuation;
                 try {
                     continuation = aiService.continueWithQueryResults(
@@ -347,7 +352,6 @@ public class AiInterpretService {
                             false,
                             budget,
                             memorySnapshot,
-                            requireConfirmation,
                             capabilities
                     );
                     trackMemoryUse(goal, memorySnapshot, decision.queries(), response);
@@ -539,7 +543,7 @@ public class AiInterpretService {
                 "PLAN",
                 UUID.randomUUID().toString(),
                 conversationId,
-                defaultMessage(decision.message(), "已生成计划，请确认后执行。"),
+                "尚未执行，请核对并确认以下计划。",
                 plan.highestRisk(),
                 null,
                 null,
@@ -551,9 +555,9 @@ public class AiInterpretService {
     }
 
     /**
-     * 执行或降级 Python 提议的动作数组。由查询结果推导的写入必须先预览确认。
+     * 执行或降级 Python 提议的动作数组。所有写入和删除必须先预览确认。
      *
-     * <p>先由宿主预检全部动作。包含删除且未开启删除直执时，计划功能开启则转为
+     * <p>先由宿主预检全部动作。包含删除且未开启无计划删除预览时，计划功能开启则转为
      * 独立计划确认，否则只返回删除确认问题；只有通过该策略后才进入统一 Action
      * 执行核心，由其继续处理风险、确认、快照、审计和回滚。</p>
      */
@@ -563,8 +567,7 @@ public class AiInterpretService {
             AiContracts.ServiceDecision decision,
             AiContracts.SettingsView settings,
             boolean aiPlanEnabled,
-            List<AiContracts.QueryResult> queryResults,
-            boolean requireConfirmation
+            List<AiContracts.QueryResult> queryResults
     ) {
         requireActions(decision);
         List<AiActionService.ActionCall> calls = toCalls(decision.actions());
@@ -590,8 +593,7 @@ public class AiInterpretService {
             );
         }
 
-        boolean needsConfirmation = preview.highestRisk() != RiskLevel.READ_ONLY
-                && (requireConfirmation || (queryResults != null && !queryResults.isEmpty()));
+        boolean needsConfirmation = preview.highestRisk() != RiskLevel.READ_ONLY;
         if (needsConfirmation && aiPlanEnabled) {
             return planResponse(conversationId, goal, decision, queryResults);
         }
@@ -601,10 +603,8 @@ public class AiInterpretService {
                 "ACTIONS",
                 UUID.randomUUID().toString(),
                 conversationId,
-                defaultMessage(
-                        decision.message(),
-                        needsConfirmation ? "请核对并确认待执行动作。" : "动作已进入受控执行。"
-                ),
+                needsConfirmation ? "尚未执行，请核对并确认以下动作。"
+                        : defaultMessage(decision.message(), "动作已进入受控执行。"),
                 preview.highestRisk(),
                 decision.actions(),
                 null,
@@ -911,7 +911,7 @@ public class AiInterpretService {
         return normalized;
     }
 
-    /** 删除直执关闭且不能转为计划时，向前端返回不执行删除的澄清结果。 */
+    /** 无计划删除预览关闭且不能转为计划时，向前端返回不执行删除的澄清结果。 */
     private AiContracts.TurnResponse deleteConfirmationQuestion(
             String conversationId,
             List<AiContracts.QueryResult> queryResults
@@ -920,15 +920,15 @@ public class AiInterpretService {
                 "QUESTION",
                 UUID.randomUUID().toString(),
                 conversationId,
-                "删除直执未开启，本次没有执行删除。",
+                "无计划删除预览未开启，本次没有执行删除。",
                 null,
                 null,
                 null,
                 queryResults,
                 null,
                 new AiContracts.Question(
-                        "删除直执未开启。请先开启删除直执，或取消删除动作。",
-                        List.of("取消删除", "开启删除直执")
+                        "无计划删除预览未开启。请先开启无计划删除预览，或取消删除动作。",
+                        List.of("取消删除", "开启无计划删除预览")
                 ),
                 null
         );

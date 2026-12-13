@@ -27,6 +27,13 @@ function between(source, startMarker, endMarker) {
     return source.slice(start, end);
 }
 
+test("ordinary AI plans also expose action parameters before confirmation", async () => {
+    const render = between(await read("../src/ai-dialog.js"), "function renderPlan()", "function renderProgress()");
+    assert.match(render, /if \(action\.arguments\) \{\s*const details = document\.createElement\("details"\)/);
+    assert.match(render, /查看待确认参数/);
+    assert.match(render, /JSON\.stringify\(args, null, 2\)/);
+});
+
 test("AI risk ordering selects the highest action risk", () => {
     assert.equal(higherAiRisk("READ_ONLY", "WRITE"), "WRITE");
     assert.equal(higherAiRisk("WRITE", "DELETE"), "DELETE");

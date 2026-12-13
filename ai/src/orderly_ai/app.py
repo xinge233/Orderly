@@ -13,6 +13,7 @@ import json
 import os
 import time
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -70,7 +71,16 @@ def create_app(
         local_now=local_now,
     )
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if service is None and isinstance(resolved_provider, OpenAICompatibleProvider):
+            async with resolved_provider.connection_pool():
+                yield
+        else:
+            yield
+
     app = FastAPI(
+        lifespan=lifespan,
         title="Orderly AI",
         version="0.1.0",
         docs_url=None,

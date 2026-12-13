@@ -291,8 +291,11 @@ def validate_required_arguments(
     parameters: Iterable[Any],
 ) -> None:
     """按工具卡检查必填参数名；参数类型和业务约束仍由 Java 最终校验。"""
-    for parameter in parameters:
-        if parameter.required and parameter.name not in call.arguments:
+    declared = {parameter.name: parameter for parameter in parameters}
+    if call.arguments.keys() - declared.keys():
+        raise DecisionError(f"{type(call).__name__} 包含工具卡未声明的参数，请仅使用对应工具的参数名")
+    for parameter in declared.values():
+        if parameter.required and call.arguments.get(parameter.name) is None:
             raise DecisionError(
                 f"{type(call).__name__} 缺少必填参数 {parameter.name}"
             )

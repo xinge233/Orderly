@@ -582,6 +582,7 @@ class AIService:
                 allow_delete_direct=config.allow_delete_direct,
                 allow_query=allow_query,
                 allow_view=allow_view,
+                result_sources={(r.module_id, r.query_id) for r in query_results or []},
             )
             system_prompt = load_prompt_template("系统记忆.md") + "\n\n" + system_prompt
             if preferences:

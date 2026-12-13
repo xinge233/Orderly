@@ -2035,8 +2035,7 @@ export function mountAiDialog({
             const meta = document.createElement("small");
             meta.textContent = `${action.moduleId || "未知模块"} · ${riskLabel(action.risk)}`;
             copy.append(title, meta);
-            if ((dialog.plan.queryResults?.length || dialog.plan.pendingActions || dialog.conversationMode === "chat")
-                && action.arguments) {
+            if (action.arguments) {
                 const details = document.createElement("details");
                 details.append(elementText("summary", "", "查看待确认参数"));
                 const args = { ...action.arguments };
