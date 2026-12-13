@@ -45,13 +45,15 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
     const popover = node("section", "music-popover");
     popover.id = "music-popover";
     popover.hidden = true;
-    popover.setAttribute("aria-label", "歌曲列表");
+    popover.setAttribute("aria-labelledby", "music-popover-heading");
     popover.tabIndex = -1;
+    const heading = node("h2", "music-popover-heading", "音乐");
+    heading.id = "music-popover-heading";
     const list = node("ul", "music-track-list");
     const feedback = node("p", "music-list-status", "正在读取音乐文件夹…");
     feedback.setAttribute("role", "status");
     const surface = node("div", "music-popover-surface");
-    surface.append(feedback, list);
+    surface.append(heading, feedback, list);
     popover.append(surface);
 
     const seek = node("div", "music-seek");
@@ -64,7 +66,8 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
     slider.setAttribute("aria-label", "播放进度");
     slider.addEventListener("input", () => seekTo(Number(slider.value)));
     seek.append(currentTime, slider, duration);
-    document.body.append(audio, popover, seek);
+    anchor.append(popover);
+    document.body.append(audio, seek);
     trigger.setAttribute("aria-keyshortcuts", "ArrowDown ArrowLeft ArrowRight");
     trigger.setAttribute("aria-description", "滚轮或加减键调节音量");
 
@@ -359,7 +362,7 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
 
     function syncPlayer() {
         const track = currentTrack();
-        const name = track?.title ?? "音乐";
+        const name = track?.title ?? "";
         if (title.textContent !== name) {
             title.textContent = name;
         }
@@ -477,12 +480,14 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
 
     function reposition() {
         const rect = anchor.getBoundingClientRect();
-        for (const panel of [popover, seek]) {
-            if (!panel.hidden) {
-                panel.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - panel.offsetWidth - 8))}px`;
-                panel.style.bottom = `${window.innerHeight - rect.top - 1}px`;
-                panel.style.maxHeight = `${Math.max(0, rect.top - 8)}px`;
-            }
+        const maxHeight = `${Math.max(0, rect.top - 8)}px`;
+        if (!popover.hidden) {
+            popover.style.maxHeight = maxHeight;
+        }
+        if (!seek.hidden) {
+            seek.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - seek.offsetWidth - 8))}px`;
+            seek.style.bottom = `${window.innerHeight - rect.top - 1}px`;
+            seek.style.maxHeight = maxHeight;
         }
     }
 

@@ -243,7 +243,9 @@ test("music replaces the sidebar status and the safe workspace label moves to sy
     assert.match(footer, /id="music-trigger".*aria-label="播放音乐"/);
     assert.match(footer, /aria-controls="music-popover"/);
     assert.doesNotMatch(footer, /workspace-path|sandbox-status/);
-    assert.match(music, /document\.body\.append\(audio, popover, seek\)/);
+    assert.match(music, /anchor\.append\(popover\)/);
+    assert.match(music, /surface\.append\(heading, feedback, list\)/);
+    assert.match(musicCss, /\.music-popover\s*\{[^}]*position:\s*absolute;[^}]*inset-inline:\s*-1px;[^}]*inset-block-end:\s*100%;/);
     assert.match(musicCss, /\.music-title\s*\{[^}]*overflow:\s*hidden;[^}]*white-space:\s*nowrap;/);
     assert.match(system, /workspaceStatus\.id = "workspace-path"/);
     assert.match(system, /workspaceStatus\.setAttribute\("role", "status"\)/);
