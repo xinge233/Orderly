@@ -46,6 +46,10 @@
             translate: calc(var(--chronicle-layer-x, 0) * -1 * min(100px, 14vmin)) calc(var(--chronicle-layer-y, 0) * -1 * min(68px, 9vmin));
             transition: translate 160ms var(--chronicle-parallax-ease);
         }
+        /* The lower-right plate shares the disc's split, but stays clear of the entry and S. */
+        .chronicle-nameplate {
+            translate: calc(var(--chronicle-layer-x, 0) * -24px) calc(var(--chronicle-layer-y, 0) * -16px);
+        }
         .chronicle-depth-bird {
             translate: calc(var(--chronicle-layer-x, 0) * -1 * min(144px, 18vmin)) calc(var(--chronicle-layer-y, 0) * -1 * min(94px, 12vmin));
             transition: translate 180ms var(--chronicle-parallax-ease);
