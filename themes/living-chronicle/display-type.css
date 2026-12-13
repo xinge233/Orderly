@@ -1,0 +1,22 @@
+@font-face {
+    font-family: "Chronicle Bodoni Moda";
+    src: url("assets/fonts/bodoni-moda-latin.woff2") format("woff2");
+    font-style: normal;
+    font-weight: 400 700;
+    font-display: swap;
+    /* Keep CJK, locale punctuation, symbols and small technical labels on their existing fonts. */
+    unicode-range: U+002D, U+0030-003A, U+0041-005A, U+0061-007A, U+00C0-00FF, U+2010-2015;
+}
+
+@layer orderly.theme {
+    html[data-theme="living-chronicle"] #main-content :is(h1, h2, .surface-card__metric > strong, .fs-ui-volume-card__letter) {
+        font-family: "Chronicle Bodoni Moda", var(--font-display);
+        font-variant-numeric: lining-nums;
+    }
+
+    /* Only the original display lettering on the dial, not its tiny technical annotations. */
+    html[data-theme="living-chronicle"] .chronicle-workspace svg :is(text[font-family^="Bodoni MT"], g[font-family^="Bodoni MT"] > text) {
+        font-family: "Chronicle Bodoni Moda", "Bodoni MT", "Bodoni 72", Didot, Georgia, serif;
+        font-variant-numeric: lining-nums;
+    }
+}
