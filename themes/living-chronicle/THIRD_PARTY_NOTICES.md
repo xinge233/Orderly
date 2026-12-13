@@ -54,3 +54,7 @@ SOFTWARE.
 ## Bodoni Moda
 
 The unmodified Latin variable WOFF2 is distributed under the SIL Open Font License 1.1. See [license](assets/fonts/Bodoni-Moda-OFL.txt) and [source](assets/fonts/Bodoni-Moda.source.md).
+
+## Orderly Archive Serif
+
+The archival body font is a renamed WOFF2 derived from Adobe Source Han Serif CN Regular under the SIL Open Font License 1.1. See [license](assets/fonts/Source-Han-Serif-OFL.txt) and [source](assets/fonts/Source-Han-Serif.source.md).

@@ -1,7 +1,7 @@
 @layer orderly.theme {
     html[data-theme="living-chronicle"] {
-        --font-ui: "Songti SC", SimSun, "Noto Serif SC", Georgia, serif;
-        --font-display: var(--font-ui);
+        --font-ui: "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+        --font-display: "Songti SC", SimSun, "Noto Serif SC", Georgia, serif;
         --color-canvas: #eff1ef;
         --color-canvas-deep: #e4e9ec;
         --color-sidebar: #f7f8f6;
