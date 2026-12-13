@@ -30,6 +30,7 @@ test("layout tokens keep typography, content width and remove the legacy topbar"
 });
 test("desktop sidebar rows use fixed 48px geometry and 40px navigation icons", async () => {
     const appCss = await read("../styles/app.css");
+    const musicCss = await read("../styles/music-player.css");
     const desktopCss = appCss.slice(
         appCss.indexOf("@media (min-width: 821px)"),
         appCss.indexOf(".app-main {", appCss.indexOf("@media (min-width: 821px)"))
@@ -48,8 +49,8 @@ test("desktop sidebar rows use fixed 48px geometry and 40px navigation icons", a
         /\.nav-item\s*\{[\s\S]*?grid-template-columns:\s*var\(--sidebar-icon-size\) minmax\(0,\s*1fr\);[\s\S]*?height:\s*var\(--sidebar-row-height\);[\s\S]*?min-height:\s*var\(--sidebar-row-height\);/
     );
     assert.match(
-        desktopCss,
-        /\.sandbox-status\s*\{[\s\S]*?height:\s*var\(--sidebar-row-height\);[\s\S]*?grid-template-columns:\s*36px minmax\(0,\s*1fr\);/
+        musicCss,
+        /\.sidebar-music\s*\{[^}]*min-height:\s*var\(--sidebar-row-height\);/
     );
     assert.match(
         desktopCss,
@@ -60,12 +61,12 @@ test("desktop sidebar rows use fixed 48px geometry and 40px navigation icons", a
         /\.brand-mark\s*\{[\s\S]*?width:\s*44px;[\s\S]*?height:\s*44px;/
     );
     assert.match(
-        desktopCss,
-        /\.workspace-icon\s*\{[\s\S]*?width:\s*36px;[\s\S]*?height:\s*36px;/
+        musicCss,
+        /\.music-trigger\s*\{[\s\S]*?grid-template-columns:\s*var\(--sidebar-icon-size\) minmax\(0,\s*1fr\);/
     );
     assert.doesNotMatch(
         desktopCss,
-        /\.sidebar\.is-expanded\s+(?:\.brand|\.search-box|\.nav-item|\.settings-trigger|\.sandbox-status)/
+        /\.sidebar\.is-expanded\s+(?:\.brand|\.search-box|\.nav-item|\.settings-trigger|\.sidebar-music)/
     );
 });
 

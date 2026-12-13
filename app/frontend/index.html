@@ -9,6 +9,7 @@
     <title>归序 Orderly · 可控本地工作流</title>
     <link rel="stylesheet" href="./styles/tokens.css">
     <link rel="stylesheet" href="./styles/app.css">
+    <link rel="stylesheet" href="./styles/music-player.css">
 </head>
 <body>
     <!-- 键盘用户的首个可聚焦入口：跳过侧栏导航，直接落到主内容焦点目标。 -->
@@ -45,9 +46,13 @@
             </div>
 
             <footer class="sidebar-footer">
-                <div class="sandbox-status" role="status" aria-live="polite" aria-label="正在连接本地服务，等待工作区状态">
-                    <span class="workspace-icon" data-icon="folder" aria-hidden="true"></span>
-                    <span class="workspace-path" id="workspace-path">.orderly-data/workspace</span>
+                <div class="sidebar-music" id="sidebar-music">
+                    <button class="music-trigger" id="music-trigger" type="button" aria-label="播放音乐">
+                        <span class="music-emblem" aria-hidden="true"><span data-icon="play"></span></span>
+                        <span class="music-title"><span>音乐</span></span>
+                    </button>
+                    <button class="music-list-trigger" id="music-list-trigger" type="button"
+                            aria-label="打开歌曲列表" aria-expanded="false" aria-controls="music-popover">⋯</button>
                 </div>
                 <button class="settings-trigger" id="open-settings" type="button" aria-label="打开设置：外观、动效与系统">
                     <span data-icon="settings" aria-hidden="true"></span>

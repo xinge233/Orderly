@@ -21,6 +21,7 @@ import { renderRecycleBin } from "./history-recycle.js";
 import { ApiError, OrderlyApi } from "./api.js";
 import { executionCompletedModules, mountAiDialog } from "./ai-dialog.js";
 import { createSidebarNoticeController } from "./sidebar-notice.js";
+import { mountMusicPlayer } from "./music-player.js";
 import { permanentCapacity, permanentKey, permanentReplacement } from "./ai-memory.js";
 import {
     AI_MODES,
@@ -285,6 +286,7 @@ let moduleBuildReloadInFlight = false;
 let aiDialog = null;
 const CHRONICLE_THEME = "living-chronicle";
 let sidebarNoticeController = null;
+let musicPlayer = null;
 const desktopSidebar = {
     active: false,
     expanded: false,
@@ -610,6 +612,12 @@ async function bootstrap() {
     applyPlanningFeatureState(false, { render: false, resetPlan: false });
     hydrateIcons();
     bindGlobalControls();
+    musicPlayer = mountMusicPlayer({
+        api,
+        openSettings: () => openSettings("music"),
+        notice: (message, options) => toast(message, options),
+        allowOpening: !motionPreviewRequest()
+    });
     sidebarNoticeController = createSidebarNoticeController({
         layer: document.querySelector("#module-sidebar-notice-layer"),
         enterModule: async (moduleId) => {
@@ -2111,18 +2119,11 @@ function safeWorkspacePath() {
 }
 
 function updateHealth(error = null) {
-    const sandboxStatus = document.querySelector(".sandbox-status");
     const workspacePathNode = document.querySelector("#workspace-path");
     const planner = document.querySelector("#planner-badge");
     const online = !error && String(state.health?.status ?? "").toUpperCase() === "UP";
-    const workspacePath = safeWorkspacePath();
-    const statusText = online
-        ? `工作区已就绪；路径 ${workspacePath}`
-        : "工作区不可用；请启动本地 Java 宿主";
-
-    sandboxStatus?.setAttribute("aria-label", statusText);
     if (workspacePathNode) {
-        workspacePathNode.textContent = workspacePath;
+        workspacePathNode.textContent = online ? safeWorkspacePath() : "工作区暂不可用";
     }
     if (planner) {
         const plannerStatus = String(state.health?.planner ?? "LOCAL_RULES").toUpperCase();
@@ -5223,7 +5224,7 @@ function closeMobileNav({ restoreFocus = true } = {}) {
  */
 function openSettings(section = "") {
     const dialog = document.querySelector("#settings-dialog");
-    if (["appearance", "ai", "ai-memory", "system"].includes(section)) {
+    if (["appearance", "ai", "ai-memory", "music", "system"].includes(section)) {
         state.settingsSection = section;
     }
     if (dialog && !dialog.open) {
@@ -5294,13 +5295,14 @@ function renderSettings({ focusPanel = false } = {}) {
     if (!nav || !panel) {
         return;
     }
-    if (!["appearance", "ai", "ai-memory", "system"].includes(state.settingsSection)) {
+    if (!["appearance", "ai", "ai-memory", "music", "system"].includes(state.settingsSection)) {
         state.settingsSection = "appearance";
     }
     const sections = [
         { id: "appearance", label: "外观", note: "主题与动效", icon: "palette" },
         { id: "ai", label: "AI 接入", note: "模型与临时凭据", icon: "spark" },
         { id: "ai-memory", label: "AI 记忆", note: "偏好与升级提案", icon: "spark" },
+        { id: "music", label: "音乐", note: "开场歌曲与播放顺序", icon: "music" },
         { id: "system", label: "系统设置", note: "本地运行边界", icon: "shield" }
     ];
     nav.replaceChildren();
@@ -5337,6 +5339,8 @@ function renderSettings({ focusPanel = false } = {}) {
         renderAiSettings(panel);
     } else if (state.settingsSection === "ai-memory") {
         renderAiMemorySettings(panel);
+    } else if (state.settingsSection === "music") {
+        musicPlayer?.renderSettings(panel);
     } else {
         renderSystemSettings(panel);
     }
@@ -5369,6 +5373,10 @@ function syncSettingsFooter() {
     }
     if (state.settingsSection === "system") {
         setSettingsStatus("系统设置由本地宿主保存；执行期间退出会被阻止。");
+        return;
+    }
+    if (state.settingsSection === "music") {
+        setSettingsStatus("");
         return;
     }
     const appliedTheme = themeManager.current;
@@ -6181,7 +6189,6 @@ function renderSystemSettings(panel) {
     ));
     [
         ["计划器", "本地规则计划器 · 未连接外部模型"],
-        ["文件边界", safeWorkspacePath()],
         ["删除策略", "仅移入 .orderly-data/trash，不提供物理删除"],
         ["执行担保", state.planningEnabled
             ? "计划确认 → 快照 → 执行 → 审计 → 失败回滚"
@@ -6194,6 +6201,12 @@ function renderSystemSettings(panel) {
         );
         fields.append(row);
     });
+    const workspace = element("div", "setting-field");
+    const workspaceStatus = element("p", "", state.health?.status === "UP" ? safeWorkspacePath() : "工作区暂不可用");
+    workspaceStatus.id = "workspace-path";
+    workspaceStatus.setAttribute("role", "status");
+    workspace.append(element("label", "", "工作区"), workspaceStatus);
+    fields.append(workspace);
     panel.append(fields);
 }
 

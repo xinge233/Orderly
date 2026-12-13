@@ -78,6 +78,8 @@ Java 宿主只监听 `127.0.0.1:8080`，Python AI 服务使用每次启动分配
 
 源码启动首次运行会在仓库根目录创建 `.orderly-data/`；完整版默认使用 `%LOCALAPPDATA%\Orderly\data`：
 
+- `music/`：侧栏播放器识别直接放入目录的 MP3、WAV 和 FLAC。可使用同名 JPG、JPEG 或 PNG 封面，也可使用支持的内嵌封面。在「设置 → 音乐」可打开目录、调整播放顺序和开场歌曲，以及恢复从列表隐藏的音乐。
+
 - `.orderly-data/workspace/`：隔离演示工作区。
 - `.orderly-data/trash/`：应用回收站。
 - `.orderly-data/state/`：各模块自己的集合状态、初始化标记和执行记录。

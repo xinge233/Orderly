@@ -74,6 +74,7 @@ test("desktop sidebar is a fixed 272px overlay revealed by clip-path", async () 
 test("collapsed desktop rows keep complete icon bases without clipped row chrome", async () => {
     const tokens = await read("../styles/tokens.css");
     const appCss = await read("../styles/app.css");
+    const musicCss = await read("../styles/music-player.css");
     const desktopCss = between(
         appCss,
         "@media (min-width: 821px)",
@@ -82,7 +83,7 @@ test("collapsed desktop rows keep complete icon bases without clipped row chrome
     const mobileCss = appCss.slice(appCss.indexOf("@media (max-width: 820px)"));
     const collapsedRows = between(
         desktopCss,
-        ".sidebar:not(.is-expanded) .search-box,",
+        ".sidebar:not(.is-expanded) .search-box {",
         ".brand {"
     );
     const baseSearch = between(
@@ -90,20 +91,9 @@ test("collapsed desktop rows keep complete icon bases without clipped row chrome
         ".search-box {",
         ".search-box:focus-within {"
     );
-    const baseWorkspace = between(
-        appCss,
-        ".workspace-icon {",
-        ".workspace-path {"
-    );
-    const expandedWorkspace = between(
-        desktopCss,
-        ".sandbox-status {",
-        ".sandbox-status .workspace-icon {"
-    );
-
     assert.match(
         collapsedRows,
-        /^\.sidebar:not\(\.is-expanded\) \.search-box,\s*\.sidebar:not\(\.is-expanded\) \.sandbox-status\s*\{/
+        /^\.sidebar:not\(\.is-expanded\) \.search-box\s*\{/
     );
     assert.match(collapsedRows, /border-color:\s*transparent;/);
     assert.match(collapsedRows, /background:\s*transparent;/);
@@ -124,16 +114,12 @@ test("collapsed desktop rows keep complete icon bases without clipped row chrome
         /\.search-box:focus-within\s*\{\s*border-color:\s*var\(--color-line-strong\);\s*background:\s*var\(--color-surface\);\s*\}/
     );
     assert.match(
-        baseWorkspace,
-        /width:\s*24px;[\s\S]*?height:\s*24px;[\s\S]*?border-radius:\s*10px;[\s\S]*?background:\s*var\(--color-surface-muted\);/
+        musicCss,
+        /\.music-emblem\s*\{[\s\S]*?inline-size:\s*var\(--sidebar-icon-size\);[\s\S]*?block-size:\s*var\(--sidebar-icon-size\);/
     );
     assert.match(
-        desktopCss,
-        /\.sandbox-status \.workspace-icon\s*\{\s*width:\s*36px;\s*height:\s*36px;\s*justify-self:\s*center;\s*\}/
-    );
-    assert.match(
-        expandedWorkspace,
-        /border-color:\s*var\(--color-line\);[\s\S]*?background:\s*color-mix\(in srgb,\s*var\(--color-surface\) 54%,\s*transparent\);/
+        musicCss,
+        /@media \(min-width: 821px\)[\s\S]*?\.sidebar:not\(\.is-expanded\) \.music-list-trigger\s*\{\s*visibility:\s*hidden;/
     );
     assert.doesNotMatch(
         mobileCss,
@@ -206,8 +192,8 @@ test("desktop sidebar geometry stays fixed while hover and selection stay compac
         /\.brand-mark\s*\{[\s\S]*?width:\s*44px;[\s\S]*?height:\s*44px;/
     );
     assert.match(
-        desktopCss,
-        /\.workspace-icon\s*\{[\s\S]*?width:\s*36px;[\s\S]*?height:\s*36px;/
+        await read("../styles/music-player.css"),
+        /\.music-emblem\s*\{[^}]*inline-size:\s*var\(--sidebar-icon-size\);/
     );
     assert.match(
         desktopCss,
@@ -244,64 +230,24 @@ test("desktop sidebar geometry stays fixed while hover and selection stay compac
     assert.match(html, /aria-label="打开设置：外观、动效与系统"/);
 });
 
-test("workspace footer fits the path in a 36px icon row and ellipsizes overflow", async () => {
+test("music replaces the sidebar status and the safe workspace label moves to system settings", async () => {
     const html = await read("../index.html");
     const app = await read("../src/app.js");
-    const appCss = await read("../styles/app.css");
+    const music = await read("../src/music-player.js");
+    const musicCss = await read("../styles/music-player.css");
     const updateHealth = between(app, "function updateHealth", "function renderNavigation");
     const safePath = between(app, "function safeWorkspacePath", "function updateHealth");
-    const desktopCss = between(
-        appCss,
-        "@media (min-width: 821px)",
-        ".app-main {"
-    );
+    const system = between(app, "function renderSystemSettings", "async function persistBuildConcurrency");
+    const footer = between(html, '<footer class="sidebar-footer">', "</footer>");
 
-    assert.match(
-        html,
-        /<div class="sandbox-status" role="status" aria-live="polite" aria-label="正在连接本地服务，等待工作区状态">/
-    );
-    assert.match(html, /class="workspace-icon" data-icon="folder"/);
-    assert.match(html, /id="workspace-path">\.orderly-data\/workspace<\/span>/);
-    assert.match(
-        desktopCss,
-        /grid-template-columns:\s*36px minmax\(0, 1fr\);/
-    );
-    assert.match(
-        desktopCss,
-        /\.workspace-icon\s*\{[\s\S]*?width:\s*36px;[\s\S]*?height:\s*36px;/
-    );
-    assert.match(
-        appCss,
-        /\.workspace-path\s*\{[\s\S]*?max-width:\s*100%;[\s\S]*?min-width:\s*0;[\s\S]*?overflow:\s*hidden;[\s\S]*?font-size:\s*var\(--font-size-caption\);[\s\S]*?text-overflow:\s*ellipsis;[\s\S]*?white-space:\s*nowrap;/
-    );
-    assert.match(
-        between(appCss, ".workspace-path {", ".settings-trigger {"),
-        /text-overflow:\s*ellipsis/
-    );
-    assert.match(
-        desktopCss,
-        /\.sandbox-status\s*\{[\s\S]*?width:\s*100%;[\s\S]*?height:\s*var\(--sidebar-row-height\);[\s\S]*?grid-template-columns:\s*36px minmax\(0,\s*1fr\);[\s\S]*?gap:\s*var\(--space-5\);[\s\S]*?padding:\s*var\(--space-1\) var\(--space-2\);/
-    );
-    assert.match(
-        desktopCss,
-        /\.settings-trigger\s*\{[\s\S]*?width:\s*100%;[\s\S]*?height:\s*var\(--sidebar-row-height\);[\s\S]*?grid-template-columns:\s*var\(--sidebar-icon-size\) minmax\(0,\s*1fr\) auto;[\s\S]*?gap:\s*var\(--space-5\);/
-    );
-    assert.match(
-        updateHealth,
-        /const sandboxStatus = document\.querySelector\("\.sandbox-status"\);/
-    );
-    assert.match(
-        updateHealth,
-        /const statusText = online[\s\S]*?工作区已就绪；路径 \$\{workspacePath\}[\s\S]*?: "工作区不可用；请启动本地 Java 宿主";/
-    );
-    assert.match(
-        updateHealth,
-        /workspacePathNode\.textContent = workspacePath;/
-    );
-    assert.match(
-        updateHealth,
-        /sandboxStatus\?\.setAttribute\("aria-label", statusText\);/
-    );
+    assert.match(footer, /id="music-trigger".*aria-label="播放音乐"/);
+    assert.match(footer, /aria-controls="music-popover"/);
+    assert.doesNotMatch(footer, /workspace-path|sandbox-status/);
+    assert.match(music, /document\.body\.append\(audio, popover, seek\)/);
+    assert.match(musicCss, /\.music-title\s*\{[^}]*overflow:\s*hidden;[^}]*white-space:\s*nowrap;/);
+    assert.match(system, /workspaceStatus\.id = "workspace-path"/);
+    assert.match(system, /workspaceStatus\.setAttribute\("role", "status"\)/);
+    assert.match(updateHealth, /workspacePathNode\.textContent = online \? safeWorkspacePath\(\) : "工作区暂不可用"/);
     assert.match(safePath, /\.orderly-data\/workspace/);
     assert.doesNotMatch(
         updateHealth,

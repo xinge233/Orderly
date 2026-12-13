@@ -63,6 +63,8 @@
                     <include>codegen-generation-task.schema.json</include>
                     <include>codegen-plan-history.schema.json</include>
                     <include>file-browser-shortcuts.schema.json</include>
+                    <include>music-preferences.schema.json</include>
+                    <include>music-track-update.schema.json</include>
                 </includes>
             </resource>
             <resource>

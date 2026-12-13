@@ -81,6 +81,8 @@
         --duration-ai-activity: 900ms;
         --duration-overview-title: 280ms;
         --duration-overview-card: 180ms;
+        --duration-music-rotation: 10s;
+        --duration-music-title-scroll: 7s;
         --delay-overview-support: 150ms;
         --delay-overview-pause: 80ms;
         --delay-overview-stagger: 36ms;

@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["operation", "trackId"],
+  "properties": {
+    "operation": { "enum": ["HIDE", "RESTORE", "MOVE_UP", "MOVE_DOWN", "SET_OPENING", "CLEAR_OPENING"] },
+    "trackId": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+  }
+}

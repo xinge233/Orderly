@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "minProperties": 1,
+  "properties": {
+    "mode": { "enum": ["SEQUENCE", "REVERSE", "REPEAT_ONE", "SHUFFLE"] },
+    "openingEnabled": { "type": "boolean" },
+    "stopAfterOpening": { "type": "boolean" },
+    "volume": { "type": "integer", "minimum": 0, "maximum": 100 },
+    "muted": { "type": "boolean" }
+  }
+}
