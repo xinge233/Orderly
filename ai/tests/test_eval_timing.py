@@ -1,0 +1,118 @@
+"""评测时只用内存上游，不发真实请求，也不依赖本机的模型配置。"""
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from evals import CASES, run_live
+from evals.timing import EvaluationProvider
+
+
+BY_ID = {case.id: case for case in CASES}
+
+
+def agenda(day):
+    return json.dumps({"kind": "QUERY", "queries": [{
+        "moduleId": "module_calendar", "queryId": "calendar.agenda",
+        "arguments": {"from": f"2026-12-{day:02}T12:00:00+08:00", "to": f"2026-12-{day:02}T16:00:00+08:00"},
+    }]})
+
+
+def response(content, tokens=None):
+    body = {"choices": [{"message": {"content": content}}]}
+    if tokens is not None:
+        body["usage"] = {"prompt_tokens": tokens, "completion_tokens": 3}
+    return httpx.Response(200, json=body)
+
+
+def exercise(monkeypatch, capsys, handler, *ids, expected=0):
+    provider = EvaluationProvider(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(run_live, "EvaluationProvider", lambda: provider)
+    assert asyncio.run(run_live.run([BY_ID[key] for key in ids], "private-eval-key")) == expected
+    captured = capsys.readouterr()
+    assert not captured.err
+    return [json.loads(line) for line in captured.out.splitlines()]
+
+
+def test_timing_separates_request_and_followup_without_changing_payload_or_score(monkeypatch, capsys, caplog):
+    sent = []
+
+    async def handler(request):
+        sent.append(json.loads(request.content))
+        assert sent[-1]["stream"] is False
+        trace = request.extensions["trace"]
+        for event in ("connection.connect_tcp", "http11.send_request_headers", "http11.receive_response_headers"):
+            await trace(event + ".started", {"request": SimpleNamespace(method=b"POST")})
+            await trace(event + ".complete", {"return_value": (b"HTTP/1.1", 200, b"OK", [(b"x-request-id", b"private-id")])})
+        return [response(agenda(7), 10), response(agenda(14), 12), response("最多十五条。", 7)][len(sent) - 1]
+
+    case = BY_ID["followup-03"]
+    with caplog.at_level("INFO", logger="uvicorn.error"):
+        row, chat = exercise(monkeypatch, capsys, handler, case.id, "chat-02")
+    assert len(sent) == 3
+    assert sent[0]["messages"][-1]["content"] == case.previous
+    assert sent[1]["messages"][-1]["content"] == case.goal
+    assert row["result"] == chat["result"] == "pass"
+    assert row["prompt_tokens"] == 22 and row["completion_tokens"] == 6
+    assert row["calls"] == row["completed"] == 2 and row["repairs"] == 0
+    first, second = row["turns"]
+    assert [first["turn"], second["turn"]] == ["initial", "followup"]
+    assert [first["prompt_tokens"], second["prompt_tokens"]] == [10, 12]
+    assert first["seconds"] + second["seconds"] == pytest.approx(row["seconds"])
+    for turn in row["turns"]:
+        assert turn["calls"] == turn["completed"] == turn["usage_samples"] == 1
+        assert turn["completion_tokens"] == 3 and turn["repairs"] == 0
+        assert turn["total_seconds"] + 1e-6 >= turn["seconds"] >= 0
+        phases, = turn["transport_ms"]
+        assert phases["tcp_connect"] >= 0 and phases["response_headers"] >= 0
+        assert phases["ttft"] is phases["tls"] is phases["response_body"] is None
+    assert len(chat["turns"]) == 1 and chat["turns"][0]["prompt_tokens"] == 7
+    assert "model_completion" not in caplog.text
+    output = json.dumps([row, chat], ensure_ascii=False) + caplog.text
+    for private in (case.goal, case.previous, "private-eval-key", "private-id", "最多十五条。", "calendar.agenda"):
+        assert private not in output
+
+
+def test_timing_first_turn_failed_repair_does_not_count_unstarted_followup(monkeypatch, capsys):
+    replies = iter([response("invalid private model text", 15), response("still invalid")])
+    row, = exercise(monkeypatch, capsys, lambda request: next(replies), "followup-03", expected=1)
+    assert row["result"] == "AI_INVALID_RESPONSE"
+    first, = row["turns"]
+    assert first["turn"] == "initial" and first["calls"] == first["completed"] == 2
+    assert first["repairs"] == row["repairs"] == 1
+    assert len(first["transport_ms"]) == 2 and first["usage_samples"] == 1
+    assert first["prompt_tokens"] is first["completion_tokens"] is None
+    assert "invalid private" not in json.dumps(row)
+
+
+def test_timing_failed_followup_keeps_first_turn_and_stops_at_provider_error(monkeypatch, capsys):
+    calls = []
+
+    async def handler(request):
+        calls.append(1)
+        if len(calls) == 1:
+            return response(agenda(7), 19)
+        await request.extensions["trace"]("connection.connect_tcp.started", {})
+        raise httpx.ConnectError("private connection error")
+
+    row, = exercise(monkeypatch, capsys, handler, "followup-03", "chat-02", expected=1)
+    assert row["result"] == "AI_PROVIDER_UNAVAILABLE" and len(calls) == 2
+    first, second = row["turns"]
+    assert first["prompt_tokens"] == 19 and first["completed"] == 1
+    assert second["calls"] == 1 and second["completed"] == 0 and second["repairs"] == 0
+    assert second["prompt_tokens"] is None and second["transport_ms"][0]["tcp_connect"] is None
+    assert "private connection error" not in json.dumps(row)
+
+
+def test_timing_followup_repair_keeps_unknown_stages_and_sums_known_usage(monkeypatch, capsys):
+    replies = iter([response(agenda(7), 5), response("bad format", 9), response(agenda(14), 14)])
+    row, = exercise(monkeypatch, capsys, lambda request: next(replies), "followup-03")
+    first, second = row["turns"]
+    assert row["result"] == "pass" and row["calls"] == 3
+    assert first["repairs"] == 0 and second["repairs"] == row["repairs"] == 1
+    assert second["prompt_tokens"] == 23 and second["completion_tokens"] == 6
+    assert len(second["transport_ms"]) == 2
+    assert all(value is None for item in second["transport_ms"] for value in item.values())

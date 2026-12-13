@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+from contextlib import nullcontext
 from dataclasses import asdict
 import json
 import os
@@ -9,44 +10,47 @@ from time import monotonic
 
 from orderly_ai.errors import ServiceError
 from orderly_ai.models import ChatRequest, SettingsPutRequest, TurnRequest
-from orderly_ai.provider import CompletionMetrics, OpenAICompatibleProvider
 from orderly_ai.service import AIService
 from . import CASES, NOW, load_modules, score
+from .timing import EvaluationProvider
 
 
-async def evaluate(case, service):
+async def evaluate(case, service, *, measure=nullcontext):
     if case.chat:
-        return await service.chat.complete(ChatRequest(message=case.goal, clientRequestId=case.id))
+        with measure("initial"):
+            return await service.chat.complete(ChatRequest(message=case.goal, clientRequestId=case.id))
     request = TurnRequest(
         goal=case.goal, modules=load_modules(case), clientRequestId=case.id, aiPlanEnabled=True,
     )
     if case.previous:
-        previous = await service.turn(request.model_copy(update={
-            "goal": case.previous, "client_request_id": case.id + "-previous",
-        }))
+        with measure("initial"):
+            previous = await service.turn(request.model_copy(update={
+                "goal": case.previous, "client_request_id": case.id + "-previous",
+            }))
         request.conversation_id = previous.conversation_id
-    return await service.turn(request)
+    with measure("followup" if case.previous else "initial"):
+        return await service.turn(request)
 
 
 async def run(selected, key):
-    provider = OpenAICompatibleProvider()
+    provider = EvaluationProvider()
     service = AIService(provider=provider, local_now=lambda: NOW)
     settings = service.put_settings(SettingsPutRequest(mode="DEEPSEEK", apiKey=key))
     failed = False
     async with provider.connection_pool():
         for case in selected:
-            provider.metrics = metrics = CompletionMetrics()
+            provider.begin_case()
             started = monotonic()
             try:
-                reply = await evaluate(case, service)
+                reply = await evaluate(case, service, measure=provider.measure)
                 result = score(case, reply)
             except ServiceError as exc:
                 result = exc.code
             print(json.dumps({
                 "id": case.id, "model": settings.model, "result": result or "pass",
                 "total_seconds": round(monotonic() - started, 3),
-                "repairs": max(0, metrics.calls - 1 - int(bool(case.previous))),
-                **asdict(metrics),
+                "repairs": sum(turn["repairs"] for turn in provider.turns),
+                **asdict(provider.metrics), "turns": provider.turns,
             }), flush=True)
             failed |= result is not None
             if result == "AI_PROVIDER_UNAVAILABLE":
