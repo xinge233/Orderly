@@ -686,3 +686,45 @@
     @keyframes chronicle-click-fade-out{0%,40%{opacity:1}to{opacity:0}}
     html:not([data-theme="living-chronicle"][data-motion="gentle"]) .chronicle-click-ripples { display: none; }
 }
+
+@layer orderly.theme {
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-inscriptions {
+        position: absolute;
+        inset: 0;
+        z-index: 1;
+        overflow: hidden;
+        pointer-events: none;
+        container-type: inline-size;
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-inscription {
+        position: absolute;
+        margin: 0;
+        box-sizing: border-box;
+        text-align: center;
+        font: 400 1.55cqw/1.55 var(--chronicle-reading-font);
+        letter-spacing: .075em;
+        color: #fff;
+        -webkit-text-stroke: .9px #18253b;
+        paint-order: stroke fill;
+        text-shadow: 0 0 2px #101a2a, 0 0 5px #101a2ad9, 0 0 10px #16233a9c, 0 0 13px #16233a59;
+        white-space: nowrap;
+        opacity: 0;
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-inscription[data-length] {
+        white-space: normal;
+        overflow-wrap: anywhere;
+        text-wrap: balance;
+        font-size: 1.48cqw;
+    }
+
+    html[data-theme="living-chronicle"] .chronicle-inscription[data-length="long"] {
+        font-size: 1.31cqw;
+    }
+
+    html:not([data-theme="living-chronicle"]) .chronicle-inscriptions,
+    html:not([data-motion="gentle"]) .chronicle-inscriptions {
+        display: none;
+    }
+}

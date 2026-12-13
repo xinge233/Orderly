@@ -1,6 +1,7 @@
 import { bindChronicleFeatherFlight, chronicleFeatherFlight, chronicleFeatherFlightForeground } from "./chronicle-feather-flight.js";
 import { bindChronicleFallingBirds, chronicleFallingBirds } from "./chronicle-falling-birds.js";
 import { bindChronicleFlock } from "./chronicle-flock.js";
+import { bindChronicleInscriptions } from "./chronicle-inscriptions.js";
 import { bindChronicleNodeField } from "./chronicle-node-field.js";
 import { bindChronicleReticle } from "./chronicle-reticle.js";
 import { bindChronicleSignal, chronicleStarChart } from "./chronicle-star-chart.js";
@@ -3327,6 +3328,7 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
             bindChronicleFlock(workspace, stage, composerSlot);
             bindChronicleFallingBirds(workspace, stage, composerSlot);
             bindChronicleFeatherFlight(workspace, stage, composerSlot);
+            bindChronicleInscriptions(workspace, stage);
             let pointerFrame = 0;
             let pendingParallax = null;
             const resetParallax = () => {
