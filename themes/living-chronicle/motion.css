@@ -207,7 +207,7 @@
         animation: living-chronicle-spin var(--duration-slow) linear infinite;
     }
 
-    html[data-theme="living-chronicle"] [data-motion-scope="main"][data-motion-state="view-change"] {
+    html[data-theme="living-chronicle"] [data-motion-scope="main"][data-motion-state="view-change"]:not([data-chronicle-view-presented]) {
         animation: living-chronicle-main-view-fade var(--duration-normal) var(--ease-out) both;
     }
 
@@ -422,4 +422,53 @@
             rotate: 1.2deg;
         }
     }
+}
+
+/* Only the main workspace is swept; navigation remains live. The dock is
+   painted above the snapshots so the wipe never masks or moves the launcher. */
+html[data-theme="living-chronicle"][data-chronicle-view-sweep] {
+    view-transition-name: none;
+}
+html[data-theme="living-chronicle"][data-chronicle-view-sweep] #main-content {
+    view-transition-name: orderly-chronicle-main;
+    animation: none;
+}
+html[data-theme="living-chronicle"][data-chronicle-view-sweep] #main-content:not(:has(> [data-module-view="module_fs"])) {
+    background-color: var(--color-canvas);
+}
+html[data-theme="living-chronicle"][data-chronicle-view-sweep] #ai-dock {
+    view-transition-name: orderly-chronicle-dock;
+}
+html[data-theme="living-chronicle"][data-chronicle-view-sweep]::view-transition {
+    pointer-events: none;
+}
+html[data-theme="living-chronicle"][data-chronicle-view-sweep]::view-transition-group(orderly-chronicle-main),
+html[data-theme="living-chronicle"][data-chronicle-view-sweep]::view-transition-group(orderly-chronicle-dock) {
+    animation: none;
+}
+html[data-theme="living-chronicle"][data-chronicle-view-sweep]::view-transition-group(orderly-chronicle-dock) {
+    z-index: 2;
+}
+html[data-theme="living-chronicle"][data-chronicle-view-sweep]::view-transition-old(orderly-chronicle-dock) {
+    animation: none;
+    opacity: 0;
+}
+html[data-theme="living-chronicle"][data-chronicle-view-sweep]::view-transition-new(orderly-chronicle-dock) {
+    animation: none;
+    mix-blend-mode: normal;
+}
+html[data-theme="living-chronicle"][data-chronicle-view-sweep]::view-transition-old(orderly-chronicle-main),
+html[data-theme="living-chronicle"][data-chronicle-view-sweep]::view-transition-new(orderly-chronicle-main) {
+    animation: none;
+    mix-blend-mode: normal;
+    object-fit: none;
+    object-position: left top;
+}
+html[data-theme="living-chronicle"][data-chronicle-view-sweep]::view-transition-new(orderly-chronicle-main) {
+    mask-image: var(--chronicle-view-mask);
+    animation: chronicle-view-sweep-hold 510ms linear both;
+}
+@keyframes chronicle-view-sweep-hold {
+    from { opacity: 1; }
+    to { opacity: 1; }
 }

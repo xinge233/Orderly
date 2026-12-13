@@ -1,3 +1,4 @@
+import { createChronicleViewTransition } from "./chronicle-view-transition.js";
 import { bindChronicleFeatherFlight, chronicleFeatherFlight, chronicleFeatherFlightForeground } from "./chronicle-feather-flight.js";
 import { bindChronicleFallingBirds, chronicleFallingBirds } from "./chronicle-falling-birds.js";
 import { bindChronicleFlock } from "./chronicle-flock.js";
@@ -283,6 +284,7 @@ let sidebarOrderRequestGeneration = 0;
 let moduleBuildPollTimer = null;
 let moduleBuildReloadInFlight = false;
 let aiDialog = null;
+const chronicleViewTransition = createChronicleViewTransition();
 const CHRONICLE_THEME = "living-chronicle";
 let sidebarNoticeController = null;
 const desktopSidebar = {
@@ -1937,6 +1939,10 @@ function clearSidebarAttention() {
  * @param {object} settings 设置快照
  */
 function applySettings(settings) {
+    if (document.documentElement.dataset.motion !== settings.motion
+        || document.documentElement.dataset.theme !== settings.theme) {
+        chronicleViewTransition.cancel();
+    }
     if (document.documentElement.dataset.motion !== settings.motion) {
         aiDialog?.cancelWorkspaceFlight();
     }
@@ -2785,6 +2791,7 @@ function syncAiModuleActivity(button, moduleId) {
  * @param {{focusView?: boolean}} options 焦点配置
  */
 async function navigate(view, { focusView = false, recycleEntryId = "" } = {}) {
+    chronicleViewTransition.cancel();
     const isCurrent = navigationSequencer.begin();
     const previousView = state.activeView;
     state.activeView = view;
@@ -2807,37 +2814,46 @@ async function navigate(view, { focusView = false, recycleEntryId = "" } = {}) {
     if (!main) {
         return;
     }
-    aiDialog?.setWorkspace(null, { animate: view !== "overview" });
-    main.dataset.motionState = "loading";
-    main.dataset.motionPhase = "active";
-    main.innerHTML = `
-        <section class="loading-panel" aria-live="polite">
-            <span class="loading-orbit" aria-hidden="true"></span>
-            <h1>正在读取本地状态</h1>
-            <p>加载 ${selectedModule?.title ?? labels[view] ?? "工作台"}…</p>
-        </section>
-    `;
-
-    try {
-        if (view === "history") {
-            await loadHistory({ isCurrent });
-        } else if (selectedModule) {
-            await mountModule(selectedModule, isCurrent, recycleEntryId);
-        } else if (buildSource) {
-            renderModuleBuildView(buildSource);
-        } else {
-            await loadOverview(isCurrent, { transferBall: previousView !== "overview" });
-        }
-    } catch (error) {
+    const update = async () => {
         if (!isCurrent()) return;
-        renderLoadError(error);
-    }
-    if (!isCurrent()) return;
-    main.dataset.motionState = "view-change";
-    main.dataset.motionPhase = "active";
-    if (focusView && (!main.querySelector(".chronicle-workspace")
-        || window.matchMedia("(max-width: 820px)").matches)) {
-        focusViewHeading();
+        aiDialog?.setWorkspace(null, { animate: view !== "overview" });
+        main.removeAttribute("data-chronicle-view-presented");
+        main.dataset.motionState = "loading";
+        main.dataset.motionPhase = "active";
+        main.innerHTML = `
+            <section class="loading-panel" aria-live="polite">
+                <span class="loading-orbit" aria-hidden="true"></span>
+                <h1>正在读取本地状态</h1>
+                <p>加载 ${selectedModule?.title ?? labels[view] ?? "工作台"}…</p>
+            </section>
+        `;
+
+        try {
+            if (view === "history") {
+                await loadHistory({ isCurrent });
+            } else if (selectedModule) {
+                await mountModule(selectedModule, isCurrent, recycleEntryId);
+            } else if (buildSource) {
+                renderModuleBuildView(buildSource);
+            } else {
+                await loadOverview(isCurrent, { transferBall: previousView !== "overview" });
+            }
+        } catch (error) {
+            if (!isCurrent()) return;
+            renderLoadError(error);
+        }
+        if (!isCurrent()) return;
+        main.dataset.motionState = "view-change";
+        main.dataset.motionPhase = "active";
+        if (focusView && (!main.querySelector(".chronicle-workspace")
+            || window.matchMedia("(max-width: 820px)").matches)) {
+            focusViewHeading();
+        }
+    };
+    if (view !== previousView && main.dataset.motionState !== "loading") {
+        await chronicleViewTransition.run(main, update);
+    } else {
+        await update();
     }
 }
 
