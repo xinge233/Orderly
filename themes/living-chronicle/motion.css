@@ -255,9 +255,12 @@
         color: var(--color-accent-strong);
     }
 
-    html[data-theme="living-chronicle"] .music-trigger:is(:hover, :focus-visible) .music-rim,
-    html[data-theme="living-chronicle"] .music-trigger[data-music-spinning] .music-rim {
-        color: var(--color-accent);
+    html[data-theme="living-chronicle"] .music-turntable .music-groove {
+        stroke: #91a5d5;
+    }
+
+    html[data-theme="living-chronicle"] .music-turntable .music-rim {
+        color: #2448bd;
     }
 
     html[data-theme="living-chronicle"] .music-needle {
@@ -279,11 +282,15 @@
     /* Pause instead of recreating the animation, so the arc resumes at the same angle. */
     html[data-theme="living-chronicle"][data-motion="gentle"] .music-rim {
         transform-origin: 11px 13px;
-        animation: living-chronicle-ring 8s linear infinite paused;
+        animation: living-chronicle-ring 4.8s linear infinite paused;
     }
 
     html[data-theme="living-chronicle"][data-motion="gentle"] .music-trigger[data-music-spinning] .music-rim {
         animation-play-state: running;
+    }
+
+    html[data-theme="living-chronicle"][data-motion="gentle"] .music-trigger[data-music-still] .music-rim {
+        animation-play-state: paused;
     }
 
     html[data-theme="living-chronicle"] [data-motion-scope="sidebar"] {

@@ -266,6 +266,12 @@ test("chronicle turntable preserves the cover and only spins on actual playback 
     assert.match(trigger, /music-emblem[\s\S]*?music-turntable" data-icon="turntable" aria-hidden="true"/);
     assert.match(base, /\.music-turntable\s*\{\s*display: none;/);
     assert.match(js, /paintArtwork\(emblem, playing \? track : null/);
+    const icons = await read("../src/icons.js");
+    assert.match(icons, /<g class="music-rim"[^>]*>[\s\S]*?<path [^>]*stroke-width="2\.64"[\s\S]*?<circle [^>]*r="1\.8"[^>]*\/><\/g>/);
+    assert.match(js, /matchMedia\("\(prefers-reduced-motion: reduce\)"\)/);
+    assert.match(js, /reducedMotion\.addEventListener\("change", syncOrbitPreference\)/);
+    assert.match(theme, /living-chronicle-ring 4\.8s linear infinite paused;/);
+    assert.match(theme, /\.music-trigger\[data-music-still\] \.music-rim\s*\{\s*animation-play-state: paused;/);
     assert.match(js, /audio\.addEventListener\("playing", \(\) => \{\s*trigger\.toggleAttribute\("data-music-spinning"/);
     assert.match(js, /"waiting".*?"pause".*?"error".*?\]\) \{\s*audio\.addEventListener\(event, \(\) => trigger\.removeAttribute\("data-music-spinning"\)/);
     assert.match(theme, /\.music-emblem\.is-playing \+ \.music-turntable \.music-pause\s*\{\s*display: inline;/);

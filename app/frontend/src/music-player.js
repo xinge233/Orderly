@@ -781,6 +781,12 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
     for (const event of ["play", "pause", "playing", "loadedmetadata", "emptied"]) {
         audio.addEventListener(event, syncPlayer);
     }
+    // Freeze just the orbit indicator; never change playback or the application's motion setting.
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const syncOrbitPreference = () => trigger.toggleAttribute("data-music-still", reducedMotion.matches);
+    syncOrbitPreference();
+    reducedMotion.addEventListener("change", syncOrbitPreference);
+
     // A play request can still be buffering. Only turn the rim after actual playback starts.
     audio.addEventListener("playing", () => {
         trigger.toggleAttribute("data-music-spinning", !audio.paused && !audio.ended && !audio.error);

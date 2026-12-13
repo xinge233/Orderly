@@ -32,9 +32,11 @@ const ICONS = {
     power: '<path d="M12 3v9"></path><path d="M7.1 5.7a8 8 0 1 0 9.8 0"></path>',
     trash: '<path d="M4 7h16M9 7V4h6v3M7 7l1 14h8l1-14M10 11v6M14 11v6"></path>',
     play: '<path d="m8 5 11 7-11 7Z"></path>',
-    turntable: '<circle cx="11" cy="13" r="9" stroke-width="1.5"/>'
+    turntable: '<circle class="music-groove" cx="11" cy="13" r="9" stroke-width="1.44"/>'
         + '<path d="M4.6 13h1M11 18.4v1" stroke-width="1.2"/>'
-        + '<path class="music-rim" d="M2.54 9.92A9 9 0 0 1 11 4" stroke-width="2.4"/>'
+        + '<g class="music-rim" stroke="currentColor">'
+        + '<path d="M2.034 12.216A9 9 0 0 1 11 4" stroke-width="2.64"/>'
+        + '<circle cx="15.5" cy="5.206" r="1.8" fill="currentColor" stroke="none"/></g>'
         + '<path class="music-play" d="M9 9.2v7.6l6-3.8Z" stroke="none" fill="currentColor"/>'
         + '<path class="music-pause" d="M9.2 10.3v5.4m3.6-5.4v5.4" stroke-width="2.1"/>'
         + '<g class="music-needle"><circle cx="21" cy="3" r="1.6" stroke="none" fill="currentColor"/>'
