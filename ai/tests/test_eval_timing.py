@@ -7,17 +7,17 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from evals import CASES, run_live
+from evals import CASES, NOW, run_live
 from evals.timing import EvaluationProvider
 
 
 BY_ID = {case.id: case for case in CASES}
 
 
-def agenda(day):
+def agenda(day, start="12:00"):
     return json.dumps({"kind": "QUERY", "queries": [{
         "moduleId": "module_calendar", "queryId": "calendar.agenda",
-        "arguments": {"from": f"2026-12-{day:02}T12:00:00+08:00", "to": f"2026-12-{day:02}T16:00:00+08:00"},
+        "arguments": {"from": f"2026-12-{day:02}T{start}:00+08:00", "to": f"2026-12-{day:02}T16:00:00+08:00"},
     }]})
 
 
@@ -35,6 +35,46 @@ def exercise(monkeypatch, capsys, handler, *ids, expected=0):
     captured = capsys.readouterr()
     assert not captured.err
     return [json.loads(line) for line in captured.out.splitlines()]
+
+
+@pytest.mark.parametrize(("scenario", "day", "start", "expected"), [
+    ("tomorrow", 14, "12:00", "pass"),
+    ("stale-day", 7, "12:00", "wrong_arguments"),
+    ("lost-time-window", 14, "09:00", "wrong_arguments"),
+])
+def test_followup_03_replay(monkeypatch, capsys, request, scenario, day, start, expected):
+    """独立会话重复同一组输入，避免复用请求 ID 命中服务的幂等缓存。"""
+    case = BY_ID["followup-03"]
+    previous = {"role": "user", "content": case.previous}
+    history = [previous, {"role": "assistant", "content": agenda(7)}, {"role": "user", "content": case.goal}]
+
+    def handler(req):
+        messages = json.loads(req.content)["messages"]
+        assert messages[0]["role"] == "system"
+        has_clock = NOW.isoformat() in messages[0]["content"]
+        assert has_clock
+        sent.append(messages[1:])
+        return response(agenda(7) if len(sent) == 1 else agenda(day, start))
+
+    samples = 3 if expected == "pass" else 1
+    for sample in range(1, samples + 1):
+        sent = []
+        row, = exercise(monkeypatch, capsys, handler, case.id, expected=int(expected != "pass"))
+        assert sent == [[previous], history]
+        assert row["id"] == case.id and row["result"] == expected
+        assert row["calls"] == row["completed"] == 2 and row["repairs"] == 0
+        assert [t["turn"] for t in row["turns"]] == ["initial", "followup"]
+        for turn in row["turns"]:
+            assert turn["calls"] == turn["completed"] == 1 and turn["repairs"] == 0
+            assert turn["total_seconds"] + 1e-6 >= turn["seconds"] >= 0
+        if request.config.getoption("capture") == "no":
+            with capsys.disabled():
+                print("\n" + json.dumps({
+                    "source": "mock", "id": case.id, "sample": sample,
+                    "scenario": scenario, "expected": expected,
+                    "result": row["result"], "calls": row["calls"], "repairs": row["repairs"],
+                    "turn_ms": {t["turn"]: round(t["total_seconds"] * 1000, 3) for t in row["turns"]},
+                }))
 
 
 def test_timing_separates_request_and_followup_without_changing_payload_or_score(monkeypatch, capsys, caplog):
