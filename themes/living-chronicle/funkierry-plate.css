@@ -23,6 +23,32 @@
         position: absolute; inset: 0; pointer-events: none;
     }
 
+    /* Bare selectors also match the SVG <use> copies. Only the rear plate supplies the clock. */
+    .chronicle-signal-field {
+        visibility: var(--chronicle-signal-visibility, hidden);
+    }
+    .chronicle-signal {
+        opacity: 0;
+        animation: var(--chronicle-signal-clock, none) 15s ease-in-out -.8s infinite;
+    }
+    .chronicle-signal--west { animation-delay: -10.8s; }
+    .chronicle-signal--south { animation-delay: -5.8s; }
+
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not([data-signal-quiet]) {
+        --chronicle-signal-clock: chronicle-signal;
+        --chronicle-signal-visibility: visible;
+    }
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan {
+        --chronicle-signal-visibility: hidden;
+    }
+
+    @keyframes chronicle-signal {
+        0%, 28%, 100% { opacity: 0; }
+        5%, 22% { opacity: .68; }
+        10%, 15% { transform: translateX(0); }
+        11%, 14% { transform: translateX(2px); }
+    }
+
     @media (hover: hover) and (pointer: fine) {
         /* Rear plane: keep the disc, seal and scan registered. */
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-dial-art {

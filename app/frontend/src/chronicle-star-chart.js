@@ -18,6 +18,40 @@ const blueprintFaceDetails = faceDetails
     .replace('<g fill="var(--chronicle-blueprint-ink)"><path', '<g fill="none" stroke="var(--chronicle-blueprint-ink)" stroke-width="1" stroke-linejoin="round"><path')
     .replace('fill="var(--chronicle-blueprint-ink)" opacity=".75"', 'fill="none" stroke="var(--chronicle-blueprint-ink)" stroke-width="1" opacity=".75"');
 
+// Like the record spinner, mute this decorative cue without changing the user's motion setting.
+export function bindChronicleSignal(workspace, dial) {
+    const quiet = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const sync = () => dial.toggleAttribute("data-signal-quiet", quiet.matches);
+    sync();
+    quiet.addEventListener("change", sync);
+    const observer = new MutationObserver(() => {
+        if (workspace.isConnected) return;
+        quiet.removeEventListener("change", sync);
+        observer.disconnect();
+    });
+    observer.observe(workspace.parentElement, { childList: true });
+}
+
+// Interference is printed on the rear plate, beneath both the seal and the scan paper.
+// Each broken readout and its short scattering of pixels share one staggered clock.
+const discSignal = `<g class="chronicle-signal-field" clip-path="url(#chronicle-blueprint-circle)" pointer-events="none" visibility="hidden" fill="#F4F6F4" font-family="Consolas, Cascadia Mono, monospace" font-size="11" letter-spacing="1.1">
+    <g class="chronicle-signal">
+        <text x="415" y="337">7F:<tspan dy="-2">?//</tspan><tspan dy="2">A3</tspan></text>
+        <path d="M399 330h7v2h-7zM407 334h3v3h-3zM443 341h13v1h-13zM478 326h3v3h-3zM483 333h2v2h-2zM641 406h6v2h-6zM655 410h3v3h-3z"/>
+        <path fill="#192E69" d="M410 324h3v3h-3zM428 331h10v1h-10zM463 338h6v2h-6zM648 403h4v4h-4z"/>
+    </g>
+    <g class="chronicle-signal chronicle-signal--west">
+        <text x="310" y="508">0#<tspan dy="2">3E</tspan><tspan dy="-2">|?1</tspan></text>
+        <path d="M294 501h3v3h-3zM300 498h6v1h-6zM327 511h12v2h-12zM366 502h5v2h-5zM374 497h2v2h-2zM539 311h4v4h-4zM547 307h7v1h-7z"/>
+        <path fill="#192E69" d="M307 490h3v3h-3zM319 504h8v1h-8zM354 512h4v3h-4zM532 312h3v2h-3z"/>
+    </g>
+    <g class="chronicle-signal chronicle-signal--south">
+        <text x="544" y="675">A?<tspan dy="-2">:09</tspan><tspan dy="2">/!</tspan></text>
+        <path d="M529 670h4v4h-4zM540 666h2v3h-2zM566 680h8v1h-8zM596 664h6v2h-6zM607 668h2v2h-2zM340 391h3v3h-3zM347 395h7v1h-7z"/>
+        <path fill="#192E69" d="M537 675h3v2h-3zM549 663h5v2h-5zM586 671h11v1h-11zM348 386h4v4h-4z"/>
+    </g>
+</g>`;
+
 export const chronicleStarChart = `<svg class="chronicle-dial__original" viewBox="0 0 1000 1000" width="1000" height="1000" aria-hidden="true" focusable="false"><defs><pattern id="chronicle-friks-halftone" width="9" height="9" patternUnits="userSpaceOnUse"><circle cx="4.5" cy="4.5" r="1.25" fill="#F4F6F4" fill-opacity=".38" /></pattern>
 <radialGradient id="chronicle-friks-sheen" cx=".32" cy=".28" r=".8"><stop offset="0" stop-color="#fff" stop-opacity="0.32" /><stop offset=".6" stop-color="#fff" stop-opacity="0" /></radialGradient>
 <filter id="chronicle-friks-soft" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="3" /></filter>
@@ -27,7 +61,7 @@ export const chronicleStarChart = `<svg class="chronicle-dial__original" viewBox
 <path d="M612.1 900.2C617.4 896.3 633.3 885 643.6 877.1C653.9 869.1 663.8 860.8 673.7 852.5C683.7 844.3 693.6 835.9 703.5 827.5C713.3 819.1 723.1 810.6 732.9 802.1C742.6 793.6 752.3 785 762 776.4C771.7 767.8 781.3 759.2 790.9 750.5C800.5 741.8 810 733.1 819.6 724.3C829.1 715.5 838.6 706.7 848.1 697.9C857.6 689.1 867 680.2 876.4 671.3C885.8 662.4 895.2 653.5 904.6 644.6C913.9 635.6 923.3 626.6 932.5 617.6C941.8 608.5 955.5 594.7 960.1 590.2L959.9 589.8C954.8 593.9 939.5 605.9 929.5 614.1C919.4 622.3 909.4 630.5 899.4 638.8C889.5 647 879.5 655.3 869.6 663.7C859.7 672 849.8 680.4 839.9 688.8C830.1 697.1 820.2 705.6 810.4 714C800.6 722.5 790.8 731 781.1 739.5C771.4 748 761.7 756.6 752 765.2C742.3 773.9 732.7 782.5 723.1 791.2C713.6 799.9 704 808.7 694.5 817.5C685.1 826.3 675.6 835.2 666.3 844.1C656.9 853.1 647.5 862 638.4 871.3C629.3 880.5 616.3 895.1 611.9 899.8Z" fill="#3A5BC2" opacity=".85" />
 <path d="M80 860.1C84.7 859.1 98.9 856.2 108.3 854.2C117.7 852.2 127.1 850.1 136.5 848C145.9 846 155.3 843.9 164.7 841.7C174.1 839.6 183.4 837.4 192.8 835.2C202.2 832.9 211.5 830.7 220.8 828.4C230.2 826.1 239.5 823.7 248.8 821.3C258.2 818.9 267.5 816.5 276.8 814C286 811.5 295.3 809 304.6 806.4C313.9 803.8 323.1 801.2 332.4 798.5C341.6 795.8 355.4 791.5 360 790.1L360 789.9C355.2 790.8 341.1 793.5 331.6 795.5C322.2 797.4 312.8 799.5 303.4 801.6C294 803.7 284.6 805.8 275.2 808C265.9 810.2 256.5 812.4 247.2 814.7C237.8 816.9 228.5 819.3 219.2 821.6C209.8 824 200.5 826.4 191.2 828.8C181.9 831.3 172.6 833.8 163.3 836.3C154 838.8 144.8 841.4 135.5 844C126.2 846.5 117 849.2 107.7 851.8C98.5 854.5 84.6 858.6 80 859.9Z" fill="#22282B" opacity=".6" /><circle class="chronicle-original-fill" cx="500" cy="500" r="236" fill="#3A5BC2" fill-opacity="0.95" />
 <circle cx="500" cy="500" r="236" fill="url(#chronicle-friks-halftone)" /><circle cx="500" cy="500" r="236" fill="url(#chronicle-friks-sheen)" />
-${faceDetails}<g class="chronicle-blueprint-paper" mask="url(#chronicle-blueprint-mask)"><g clip-path="url(#chronicle-blueprint-circle)"><circle cx="500" cy="500" r="236" fill="var(--chronicle-blueprint-paper)"/><circle cx="500" cy="500" r="236" fill="url(#chronicle-blueprint-grid)"/>${blueprintFaceDetails}</g></g><rect x="232" y="343" width="10" height="10" fill="#3A5BC2" /><rect x="243" y="310" width="10" height="10" fill="#3A5BC2" /><rect x="254" y="288" width="10" height="10" fill="#22282B" /><rect x="254" y="310" width="10" height="10" fill="#C94B5C" /><rect x="254" y="321" width="10" height="10" fill="#C94B5C" /><rect x="265" y="288" width="10" height="10" fill="#22282B" /><rect x="265" y="299" width="10" height="10" fill="#8F999B" /><rect x="265" y="310" width="10" height="10" fill="#C7CECD" /><rect x="265" y="343" width="10" height="10" fill="#C94B5C" /><rect x="276" y="288" width="10" height="10" fill="#3A5BC2" /><rect x="276" y="299" width="10" height="10" fill="#22282B" /><rect x="276" y="321" width="10" height="10" fill="#22282B" /><rect x="276" y="332" width="10" height="10" fill="#22282B" /><rect x="287" y="321" width="10" height="10" fill="#C94B5C" /><rect x="298" y="288" width="10" height="10" fill="#3A5BC2" /><rect x="298" y="299" width="10" height="10" fill="#8F999B" /><rect x="298" y="310" width="10" height="10" fill="#22282B" /><rect x="298" y="343" width="10" height="10" fill="#22282B" /><rect x="309" y="321" width="10" height="10" fill="#2A3FFF" /><rect x="309" y="332" width="10" height="10" fill="#C94B5C" /><rect x="309" y="343" width="10" height="10" fill="#C94B5C" /><g class="chronicle-depth-card" xmlns="http://www.w3.org/2000/svg"><g xmlns=""><rect x="87" y="609" width="176" height="62" fill="none" stroke="#3A5BC2" stroke-width="1" opacity=".5" />
+${discSignal}${faceDetails}<g class="chronicle-blueprint-paper" mask="url(#chronicle-blueprint-mask)"><g clip-path="url(#chronicle-blueprint-circle)"><circle cx="500" cy="500" r="236" fill="var(--chronicle-blueprint-paper)"/><circle cx="500" cy="500" r="236" fill="url(#chronicle-blueprint-grid)"/>${blueprintFaceDetails}</g></g><rect x="232" y="343" width="10" height="10" fill="#3A5BC2" /><rect x="243" y="310" width="10" height="10" fill="#3A5BC2" /><rect x="254" y="288" width="10" height="10" fill="#22282B" /><rect x="254" y="310" width="10" height="10" fill="#C94B5C" /><rect x="254" y="321" width="10" height="10" fill="#C94B5C" /><rect x="265" y="288" width="10" height="10" fill="#22282B" /><rect x="265" y="299" width="10" height="10" fill="#8F999B" /><rect x="265" y="310" width="10" height="10" fill="#C7CECD" /><rect x="265" y="343" width="10" height="10" fill="#C94B5C" /><rect x="276" y="288" width="10" height="10" fill="#3A5BC2" /><rect x="276" y="299" width="10" height="10" fill="#22282B" /><rect x="276" y="321" width="10" height="10" fill="#22282B" /><rect x="276" y="332" width="10" height="10" fill="#22282B" /><rect x="287" y="321" width="10" height="10" fill="#C94B5C" /><rect x="298" y="288" width="10" height="10" fill="#3A5BC2" /><rect x="298" y="299" width="10" height="10" fill="#8F999B" /><rect x="298" y="310" width="10" height="10" fill="#22282B" /><rect x="298" y="343" width="10" height="10" fill="#22282B" /><rect x="309" y="321" width="10" height="10" fill="#2A3FFF" /><rect x="309" y="332" width="10" height="10" fill="#C94B5C" /><rect x="309" y="343" width="10" height="10" fill="#C94B5C" /><g class="chronicle-depth-card" xmlns="http://www.w3.org/2000/svg"><g xmlns=""><rect x="87" y="609" width="176" height="62" fill="none" stroke="#3A5BC2" stroke-width="1" opacity=".5" />
 <rect x="84" y="606" width="176" height="62" fill="#EFF1EF" fill-opacity=".86" stroke="#22282B" stroke-width="1" />
 <rect x="84" y="606" width="176" height="13" fill="#22282B" /><rect x="88" y="610" width="5" height="5" fill="#3A5BC2" />
 <text x="98" y="616" font-family="Consolas,Cascadia Mono,Menlo,monospace" font-size="7.5" font-weight="700" letter-spacing="1.2" fill="#EFF1EF">RECORD · 06</text>
