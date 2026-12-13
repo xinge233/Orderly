@@ -9,6 +9,8 @@ const MODES = [
 const MUSIC = "/api/music";
 const DOUBLE_CLICK_MS = 300;
 const HOLD_MS = 420;
+const VOLUME_STEP = 5;
+const VOLUME_SAVE_DELAY_MS = 180;
 const OPENING_MARKER = "orderly.music.opening-startup";
 
 function node(tag, className = "", text = "") {
@@ -44,28 +46,11 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
     popover.id = "music-popover";
     popover.hidden = true;
     popover.setAttribute("aria-label", "歌曲列表");
-    const heading = node("h2", "", "歌曲列表");
-    const refreshButton = button("刷新", () => void refresh());
-    const settingsButton = button("音乐设置", () => {
-        closeList();
-        openSettings();
-    });
-    const header = node("header", "music-popover-header");
-    header.append(heading, refreshButton, settingsButton);
+    popover.tabIndex = -1;
     const list = node("ul", "music-track-list");
     const feedback = node("p", "music-list-status", "正在读取音乐文件夹…");
     feedback.setAttribute("role", "status");
-    const footer = node("footer", "music-popover-footer");
-    const progressButton = button("进度", () => openSeek(true));
-    const muteButton = button("静音", () => void preferences({ muted: !snapshot.preferences.muted }));
-    const volume = node("input");
-    volume.type = "range";
-    volume.max = "100";
-    volume.setAttribute("aria-label", "音乐音量");
-    volume.addEventListener("input", () => { audio.volume = Number(volume.value) / 100; });
-    volume.addEventListener("change", () => void preferences({ volume: Number(volume.value) }));
-    footer.append(progressButton, muteButton, volume);
-    popover.append(header, feedback, list, footer);
+    popover.append(feedback, list);
 
     const seek = node("div", "music-seek");
     seek.hidden = true;
@@ -79,6 +64,7 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
     seek.append(currentTime, slider, duration);
     document.body.append(audio, popover, seek);
     trigger.setAttribute("aria-keyshortcuts", "ArrowDown ArrowLeft ArrowRight");
+    trigger.setAttribute("aria-description", "滚轮或加减键调节音量");
 
     let snapshot = null;
     let currentId = null;
@@ -92,6 +78,9 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
     let message = "";
     let playbackVersion = 0;
     let artworkKey = "";
+    let volumeDraft;
+    let volumeTimer;
+    let volumeVersion = 0;
     let settingsBody;
     let closeTimer;
     let clickTimer;
@@ -115,9 +104,7 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
     }
 
     function renderFeedback() {
-        const text = message || (activeTracks().length ? "" : snapshot
-            ? "没有可播放的歌曲。把 MP3、WAV 或 FLAC 放进音乐文件夹，再刷新列表。"
-            : "正在读取音乐文件夹…");
+        const text = activeTracks().length ? "" : message || (snapshot ? "还没有歌曲" : "正在读取音乐文件夹…");
         feedback.textContent = text;
         feedback.hidden = !text;
     }
@@ -125,14 +112,14 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
     function applySnapshot(data, { reloadArtwork = false } = {}) {
         const previous = activeTracks().map(({ id }) => id).join();
         const oldMode = snapshot?.preferences.mode;
+        const rowsChanged = reloadArtwork || data.openingTrackId !== snapshot?.openingTrackId
+            || JSON.stringify(data.tracks) !== JSON.stringify(snapshot?.tracks);
         snapshot = data;
         const tracks = activeTracks();
         if (previous !== tracks.map(({ id }) => id).join() || oldMode !== data.preferences.mode) {
             shuffle = [];
         }
-        audio.volume = data.preferences.volume / 100;
-        audio.muted = data.preferences.muted;
-        volume.value = data.preferences.volume;
+        syncVolume();
         if (currentId && !currentTrack()) {
             clearSong();
         }
@@ -143,7 +130,9 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
             artworkKey = "";
         }
         syncPlayer();
-        renderRows();
+        if (rowsChanged) {
+            renderRows();
+        }
         renderSettingsBody();
     }
 
@@ -204,9 +193,8 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
             try {
                 message = "";
                 applySnapshot(await api.request(`${MUSIC}${path}`, { method, body }));
+                return true;
             } catch (error) {
-                audio.volume = snapshot.preferences.volume / 100;
-                volume.value = snapshot.preferences.volume;
                 report(error.message || "保存音乐设置失败", true);
                 renderSettingsBody();
             } finally {
@@ -220,6 +208,33 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
 
     function preferences(change) {
         return mutate("/preferences", "PUT", change);
+    }
+
+    function syncVolume() {
+        audio.volume = (volumeDraft ?? snapshot.preferences.volume) / 100;
+        audio.muted = volumeDraft === undefined && snapshot.preferences.muted;
+    }
+
+    function adjustVolume(step) {
+        if (!snapshot) {
+            return;
+        }
+        const current = volumeDraft ?? snapshot.preferences.volume;
+        volumeDraft = Math.max(0, Math.min(100, current + step * VOLUME_STEP));
+        syncVolume();
+        clearTimeout(volumeTimer);
+        const version = ++volumeVersion;
+        volumeTimer = setTimeout(async () => {
+            const volume = volumeDraft;
+            const saved = await preferences({ volume, muted: false });
+            if (version === volumeVersion) {
+                volumeDraft = undefined;
+                syncVolume();
+                if (saved) {
+                    notice(`音量 ${volume}%`);
+                }
+            }
+        }, VOLUME_SAVE_DELAY_MS);
     }
 
     function trackOperation(operation, trackId) {
@@ -355,19 +370,7 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
         if (artworkKey !== key) {
             artworkKey = key;
             emblem.classList.toggle("is-playing", playing);
-            emblem.innerHTML = icon(playing ? "music" : "play", 19);
-            if (playing) {
-                const cover = node("img");
-                cover.alt = "";
-                cover.draggable = false;
-                cover.hidden = true;
-                cover.addEventListener("load", () => {
-                    cover.hidden = false;
-                    cover.previousElementSibling?.setAttribute("hidden", "");
-                });
-                cover.src = mediaUrl(track.id, "cover");
-                emblem.append(cover);
-            }
+            paintArtwork(emblem, playing ? track : null, 19);
         }
         updateMarquee();
         syncControls();
@@ -376,15 +379,28 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
     }
 
     function syncControls() {
-        volume.disabled = !snapshot || busy || loading;
-        muteButton.disabled = volume.disabled;
-        muteButton.textContent = snapshot?.preferences.muted ? "取消静音" : "静音";
-        muteButton.setAttribute("aria-pressed", String(Boolean(snapshot?.preferences.muted)));
-        progressButton.disabled = !canSeek();
-        refreshButton.disabled = busy || loading;
         popover.querySelectorAll("[data-music-mutation]").forEach((control) => {
             control.disabled = busy || loading || control.dataset.unavailable === "true";
         });
+    }
+
+    function paintArtwork(target, track, size, lazy = false) {
+        target.innerHTML = icon(track ? "music" : "play", size);
+        if (!track) {
+            return;
+        }
+        const cover = node("img");
+        cover.alt = "";
+        cover.draggable = false;
+        if (lazy) {
+            cover.loading = "lazy";
+        }
+        cover.addEventListener("load", () => {
+            cover.classList.add("is-loaded");
+            cover.previousElementSibling?.setAttribute("hidden", "");
+        });
+        cover.src = mediaUrl(track.id, "cover");
+        target.append(cover);
     }
 
     function updateMarquee() {
@@ -398,8 +414,12 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
         list.replaceChildren(...tracks.map((track, index) => {
             const row = node("li", "music-track");
             row.dataset.trackId = track.id;
-            const playButton = button(track.title, () => void play(track, { restart: true }), "music-track-play");
+            const playButton = button("", () => void play(track, { restart: true }), "music-track-play");
             playButton.title = track.title;
+            const artwork = node("span", "music-track-artwork");
+            artwork.setAttribute("aria-hidden", "true");
+            paintArtwork(artwork, track, 15, true);
+            playButton.append(artwork, node("span", "music-track-title", track.title));
             const menu = node("details", "music-track-menu");
             const summary = node("summary", "", "⋯");
             summary.setAttribute("aria-label", `${track.title}的更多选项`);
@@ -477,7 +497,7 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
             void refresh({ background: true });
         }
         if (focus) {
-            (list.querySelector("button") ?? refreshButton).focus();
+            (list.querySelector("button") ?? popover).focus();
         }
     }
 
@@ -515,10 +535,9 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
         slider.max = canSeek() ? String(audio.duration) : "0";
         slider.value = String(audio.currentTime);
         slider.setAttribute("aria-valuetext", `${currentTime.textContent} / ${duration.textContent}`);
-        progressButton.disabled = !canSeek();
     }
 
-    function openSeek(focus = false) {
+    function openSeek() {
         if (!canSeek()) {
             return false;
         }
@@ -526,9 +545,6 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
         seek.hidden = false;
         syncProgress();
         reposition();
-        if (focus) {
-            slider.focus();
-        }
         return true;
     }
 
@@ -628,6 +644,7 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
         mode.value = prefs.mode;
         mode.addEventListener("change", () => void preferences({ mode: mode.value }));
         settingsBody.append(field("播放顺序", mode));
+        settingsBody.append(checkField("音乐静音", "muted", prefs.muted));
         settingsBody.append(checkField("启用开场歌曲", "openingEnabled", prefs.openingEnabled));
         const stop = checkField("开场歌曲播完后停止", "stopAfterOpening", prefs.stopAfterOpening);
         stop.querySelector("input").disabled = !prefs.openingEnabled;
@@ -709,6 +726,12 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
     trigger.addEventListener("contextmenu", (event) => event.preventDefault());
     trigger.addEventListener("dragstart", (event) => event.preventDefault());
     trigger.addEventListener("click", click);
+    trigger.addEventListener("wheel", (event) => {
+        if (snapshot && event.deltaY && !event.ctrlKey) {
+            event.preventDefault();
+            adjustVolume(-Math.sign(event.deltaY));
+        }
+    }, { passive: false });
     trigger.addEventListener("keydown", (event) => {
         if (event.key === "ArrowDown") {
             event.preventDefault();
@@ -716,6 +739,9 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
         } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
             event.preventDefault();
             seekTo(audio.currentTime + (event.key === "ArrowLeft" ? -5 : 5));
+        } else if (event.key === "+" || event.key === "-") {
+            event.preventDefault();
+            adjustVolume(event.key === "+" ? 1 : -1);
         }
     });
     document.addEventListener("pointerdown", (event) => {
