@@ -33,6 +33,15 @@ export function chronicleViewMask(elapsed, width, height) {
     return `linear-gradient(${angle.toFixed(3)}deg, ${stops.join(", ")})`;
 }
 
+// Exactly one physical CSS pixel across the gradient normal, at the same progress as the wipe.
+export function chronicleViewStroke(elapsed, width, height) {
+    if (elapsed <= 0 || elapsed >= sweepMs) return "none";
+    const angle = 90 + Math.atan(0.17 * width / Math.max(1, height)) * 180 / Math.PI;
+    const progress = (sweepPosition(elapsed) * 100).toFixed(4);
+    const alpha = (0.34 * Math.min(1, elapsed / 30, (sweepMs - elapsed) / 30)).toFixed(3);
+    return `linear-gradient(${angle.toFixed(3)}deg, transparent calc(${progress}% - 0.5px), rgba(89, 108, 151, ${alpha}) calc(${progress}% - 0.5px) calc(${progress}% + 0.5px), transparent calc(${progress}% + 0.5px))`;
+}
+
 export function createChronicleViewTransition(doc = document, win = window) {
     const root = doc.documentElement;
     let active = null;
@@ -44,6 +53,8 @@ export function createChronicleViewTransition(doc = document, win = window) {
         win.clearTimeout(run.timeout);
         win.cancelAnimationFrame(run.frame);
         run.transition?.skipTransition();
+        run.marker?.remove();
+        root.style.removeProperty("--chronicle-view-stroke");
         root.removeAttribute("data-chronicle-view-sweep");
         root.style.removeProperty("--chronicle-view-mask");
     }
@@ -61,12 +72,24 @@ export function createChronicleViewTransition(doc = document, win = window) {
         const width = main.offsetWidth;
         const height = main.offsetHeight;
         if (!width || !height) return update();
-        const current = {};
+        const marker = doc.createElement("span");
+        marker.className = "chronicle-view-marker";
+        marker.setAttribute("aria-hidden", "true");
+        function placeMarker() {
+            const { top, left, width, height } = main.getBoundingClientRect();
+            Object.assign(marker.style, { top: `${top}px`, left: `${left}px`, width: `${width}px`, height: `${height}px` });
+        }
+        placeMarker();
+        doc.body.append(marker);
+        const current = { marker };
         active = current;
         root.dataset.chronicleViewSweep = "preparing";
         root.style.setProperty("--chronicle-view-mask", chronicleViewMask(0, width, height));
         try {
-            current.transition = doc.startViewTransition(update);
+            current.transition = doc.startViewTransition(async () => {
+                await update();
+                if (active === current) placeMarker();
+            });
         } catch {
             cancel();
             return update();
@@ -95,6 +118,7 @@ export function createChronicleViewTransition(doc = document, win = window) {
                 }
                 const elapsed = now - started;
                 root.style.setProperty("--chronicle-view-mask", chronicleViewMask(elapsed, measuredWidth, measuredHeight));
+                root.style.setProperty("--chronicle-view-stroke", chronicleViewStroke(elapsed, measuredWidth, measuredHeight));
                 if (elapsed < CHRONICLE_VIEW_DURATION) {
                     current.frame = win.requestAnimationFrame(paint);
                 } else {
