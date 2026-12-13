@@ -11,7 +11,8 @@
     "tokens.css",
     "motion.css",
     "workspace.css",
-    "funkierry-plate.css"
+    "funkierry-plate.css",
+    "display-type.css"
   ],
   "aiIconAssets": {
     "spark": "assets/ai/icons/spark.png",
@@ -36,6 +37,7 @@
     "assets/chronicle/dial-inscription.webp",
     "assets/chronicle/dial-halo.webp",
     "assets/chronicle/sanctum-backdrop.webp",
-    "assets/chronicle/feather-flight.webp"
+    "assets/chronicle/feather-flight.webp",
+    "assets/fonts/bodoni-moda-latin.woff2"
   ]
 }
