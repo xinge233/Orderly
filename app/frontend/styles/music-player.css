@@ -95,6 +95,10 @@
         display: none;
     }
 
+    .music-idle-label {
+        display: none;
+    }
+
     .music-title {
         min-inline-size: 0;
         overflow: hidden;

@@ -297,6 +297,12 @@
         transition: clip-path var(--duration-sidebar) var(--ease-out);
     }
 
+    /* The open list already has its own heading. Pausing keeps the song title. */
+    html[data-theme="living-chronicle"] .sidebar:is(.is-expanded, .is-open)
+        .sidebar-music:has(.music-popover[hidden]) .music-title > span:empty + .music-idle-label {
+        display: inline;
+    }
+
     /* Reveal the rail and the list together without moving their hit areas. */
     html[data-theme="living-chronicle"] .music-popover .music-popover-surface {
         animation: none;

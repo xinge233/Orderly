@@ -279,6 +279,19 @@ test("chronicle turntable preserves the cover and only spins on actual playback 
     assert.match(theme, /\[data-motion="gentle"\] \.music-trigger\[data-music-spinning\] \.music-rim\s*\{\s*animation-play-state: running;/);
 });
 
+test("chronicle labels idle music beside the dial only when the expanded rail has no visible list heading", async () => {
+    const html = await read("../index.html");
+    const js = await read("../src/music-player.js");
+    const base = await read("../styles/music-player.css");
+    const theme = await read("../../../themes/living-chronicle/motion.css");
+    const trigger = between(html, 'id="music-trigger"', "</button>");
+    assert.match(trigger, /class="music-title"><span><\/span><strong class="music-idle-label" aria-hidden="true">音乐<\/strong>/);
+    assert.match(base, /\.music-idle-label\s*\{\s*display: none;/);
+    assert.match(theme, /html\[data-theme="living-chronicle"\] \.sidebar:is\(\.is-expanded, \.is-open\)\s+\.sidebar-music:has\(\.music-popover\[hidden\]\) \.music-title > span:empty \+ \.music-idle-label\s*\{\s*display: inline;/);
+    assert.match(js, /const name = track\?\.title \?\? "";/);
+    assert.match(js, /node\("h2", "music-popover-heading", "音乐"\)/);
+});
+
 test("chronicle music hover bypasses the sidebar delay and uses the fast reveal only for gentle motion", async () => {
     const app = await read("../src/app.js");
     const theme = await read("../../../themes/living-chronicle/motion.css");
