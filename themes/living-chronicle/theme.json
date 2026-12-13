@@ -24,6 +24,8 @@
     "assets/ai/icons/route.png",
     "assets/ai/icons/shield.png",
     "assets/ai/icons/modules.png",
+    "assets/ai/icons/sanctum-launcher.png",
+    "assets/ai/icons/sanctum-launcher-halo.png",
     "assets/chronicle/dial.webp",
     "assets/chronicle/dial-ring.webp",
     "assets/chronicle/archive-edge.webp",
@@ -33,6 +35,7 @@
     "assets/chronicle/dial-graduations.webp",
     "assets/chronicle/dial-inscription.webp",
     "assets/chronicle/dial-halo.webp",
-    "assets/chronicle/sanctum-backdrop.webp"
+    "assets/chronicle/sanctum-backdrop.webp",
+    "assets/chronicle/feather-flight.webp"
   ]
 }

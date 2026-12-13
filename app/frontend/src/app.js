@@ -1,3 +1,5 @@
+import { bindChronicleFeatherFlight, chronicleFeatherFlight, chronicleFeatherFlightForeground } from "./chronicle-feather-flight.js";
+import { bindChronicleFallingBirds, chronicleFallingBirds } from "./chronicle-falling-birds.js";
 import { bindChronicleFlock } from "./chronicle-flock.js";
 import { bindChronicleNodeField } from "./chronicle-node-field.js";
 import { bindChronicleReticle } from "./chronicle-reticle.js";
@@ -3272,6 +3274,8 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
                         <span>本地工作台</span>
                     </header>
                     <div class="chronicle-stage">
+                        ${chronicleFeatherFlight}
+                        ${chronicleFallingBirds}
                         <div class="chronicle-archive" aria-hidden="true">工作区索引</div>
                         <div class="chronicle-dial">
                             <div class="chronicle-dial__half chronicle-dial__half--upper" aria-hidden="true"></div>
@@ -3289,6 +3293,7 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
                             <h1 id="overview-title" class="sr-only">归序工作台</h1>
                         </div>
                         <div class="chronicle-scale" aria-hidden="true">圣堂星盘</div>
+                        ${chronicleFeatherFlightForeground}
                     </div>
                     <div class="chronicle-composer-slot"></div>
                     <div class="chronicle-planning"></div>
@@ -3302,6 +3307,8 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
             bindChronicleNodeField(workspace.querySelector(".chronicle-stage"), finePointer);
             const composerSlot = workspace.querySelector(".chronicle-composer-slot");
             bindChronicleFlock(workspace, stage, composerSlot);
+            bindChronicleFallingBirds(workspace, stage, composerSlot);
+            bindChronicleFeatherFlight(workspace, stage, composerSlot);
             let pointerFrame = 0;
             let pendingParallax = null;
             const resetParallax = () => {
