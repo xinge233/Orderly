@@ -265,3 +265,196 @@ def test_waiting_and_cancelled_duplicates_keep_one_active_request_lock():
         assert len(provider.calls) == 1
 
     asyncio.run(scenario())
+
+
+class PausedProvider(FakeProvider):
+    """记录指定的模拟调用后暂停返回，由测试精确控制两个请求的先后。"""
+
+    def __init__(self, *responses, pause_at=1):
+        super().__init__()
+        self.responses.extend(responses)
+        self.pause_at = pause_at
+        self.entered, self.release = asyncio.Event(), asyncio.Event()
+
+    async def complete(self, *args, **kwargs):
+        try:
+            return await super().complete(*args, **kwargs)
+        finally:
+            if len(self.calls) == self.pause_at:
+                self.entered.set()
+                await self.release.wait()
+
+
+def configured_service(provider):
+    service = AIService(provider=provider)
+    service.put_settings(SettingsPutRequest(mode="DEEPSEEK", apiKey="offline-only"))
+    return service
+
+
+@pytest.mark.parametrize("first_output", [QUESTION, "invalid json"], ids=["valid", "needs-repair"])
+def test_stale_owner_and_waiter_cannot_prune_new_version_or_send_a_repair(first_output):
+    async def scenario():
+        provider = PausedProvider(first_output, *[QUESTION] * 5)
+        service = configured_service(provider)
+        owner = asyncio.create_task(service.turn(turn_request(goal="A")))
+        await provider.entered.wait()
+        duplicate = asyncio.create_task(service.turn(turn_request(goal="A")))
+        await asyncio.sleep(0)
+        assert not duplicate.done()
+        service.put_settings(SettingsPutRequest(mode="DEEPSEEK", allowDeleteDirect=True))
+        # 同一会话和请求 ID 在新代次不能等待旧锁，也不能被旧请求清掉。
+        current = turn_request(goal="B")
+        first = await service.turn(current)
+        provider.release.set()
+        for task in (owner, duplicate):
+            with pytest.raises(ServiceError) as error:
+                await task
+            assert (error.value.status_code, error.value.code) == (409, "AI_SETTINGS_CHANGED")
+        assert await service.turn(current) == first
+        assert [call.messages[-1]["content"] for call in provider.calls] == ["A", "B"]
+        await service.turn(turn_request(goal="C", request_id="next"))
+        assert [msg["content"] for msg in provider.calls[-1].messages] == ["B", QUESTION, "C"]
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=4))
+
+
+@pytest.mark.parametrize(
+    "repair_output", [QUESTION, "still invalid", ProviderError("offline")],
+    ids=["valid", "invalid", "provider-failure"],
+)
+def test_settings_cleared_during_repair_discards_response(repair_output):
+    async def scenario():
+        provider = PausedProvider("invalid", repair_output, pause_at=2)
+        service = configured_service(provider)
+        owner = asyncio.create_task(service.turn(turn_request()))
+        await provider.entered.wait()
+        service.delete_settings()
+        provider.release.set()
+        with pytest.raises(ServiceError) as error:
+            await owner
+        assert error.value.code == "AI_SETTINGS_CHANGED"
+        assert len(provider.calls) == 2
+        assert not service._conversations and not service._replays
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=4))
+
+
+@pytest.mark.parametrize("continuation", [False, True])
+def test_same_conversation_serializes_turns_and_query_results_without_losing_history(continuation):
+    async def scenario():
+        query = '{"kind":"QUERY","queries":[{"moduleId":"module_fs","queryId":"fs.summary","arguments":{}}]}'
+        responses = ([query] if continuation else []) + [QUESTION] * 3
+        provider = PausedProvider(*responses, pause_at=2 if continuation else 1)
+        service = configured_service(provider)
+        if continuation:
+            body = turn_body(goal="A")
+            assert (await service.turn(TurnRequest.model_validate(body))).kind == "QUERY"
+            result = {"moduleId": "module_fs", "queryId": "fs.summary", "status": "OK", "payload": {"files": 2}}
+            first = service.query_results(QueryResultsRequest.model_validate({
+                **body, "clientRequestId": "A-results", "queryResults": [result],
+            }))
+        else:
+            first = service.turn(turn_request(goal="A"))
+        owner = asyncio.create_task(first)
+        await provider.entered.wait()
+        second = turn_request(goal="B", request_id="second")
+        queued = asyncio.create_task(service.turn(second))
+        await asyncio.sleep(0)
+        provider.release.set()
+        await asyncio.gather(owner, queued)
+        assert await service.turn(second) == queued.result()
+        await service.turn(turn_request(goal="C", request_id="third"))
+        assert len(provider.calls) == 3 + int(continuation)
+        a, b, c = provider.calls[-3:]
+        assert a.messages[0]["content"] == "A"
+        if continuation:
+            assert '"files":2' in a.messages[-1]["content"]
+        reply = {"role": "assistant", "content": QUESTION}
+        assert b.messages == [*a.messages, reply, {"role": "user", "content": "B"}]
+        assert c.messages == [*b.messages, reply, {"role": "user", "content": "C"}]
+        assert not service._locks
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=4))
+
+
+@pytest.mark.parametrize("conversation_id", ["session", None])
+def test_cancelled_owner_releases_duplicates_without_blocking_another_session(conversation_id):
+    async def scenario():
+        provider = PausedProvider(QUESTION, QUESTION, QUESTION)
+        service = configured_service(provider)
+        request = turn_request(goal="A", conversation_id=conversation_id)
+        owner = asyncio.create_task(service.turn(request))
+        await provider.entered.wait()
+        duplicate = asyncio.create_task(service.turn(request))
+        await asyncio.sleep(0)
+        assert not duplicate.done()
+        other = await service.turn(turn_request(
+            goal="B", conversation_id="other" if conversation_id else None, request_id="other",
+        ))
+        owner.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await owner
+        retried = await duplicate
+        assert retried.conversation_id != other.conversation_id
+        assert await service.turn(request) == retried
+        assert [[m["content"] for m in call.messages] for call in provider.calls] == [["A"], ["B"], ["A"]]
+        assert len(service._conversations) == len(service._replays) == 2
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=4))
+
+
+def test_completed_replay_does_not_wait_for_a_later_turn_in_the_same_conversation():
+    async def scenario():
+        provider = PausedProvider(QUESTION, QUESTION, pause_at=2)
+        service = configured_service(provider)
+        first = await service.turn(turn_request())
+        owner = asyncio.create_task(service.turn(turn_request(request_id="next")))
+        await provider.entered.wait()
+        assert await service.turn(turn_request()) == first
+        provider.release.set()
+        await owner
+        assert len(provider.calls) == 2 and not service._locks
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=4))
+
+
+@pytest.mark.parametrize("change", ["replace", "clear"])
+def test_only_global_settings_generation_changes_purge_cached_turns(provider, change):
+    async def scenario():
+        service = configured_service(provider)
+        provider.responses.append(QUESTION)
+        first = await service.turn(turn_request())
+        service.put_settings(SettingsPutRequest(mode="DEEPSEEK", apiKey="offline-module"), "module")
+        service.put_settings(SettingsPutRequest(codegenMaxOutputTokens=1024))
+        assert await service.turn(turn_request()) == first
+        assert len(service._conversations) == len(service._replays) == len(provider.calls) == 1
+        if change == "clear":
+            service.delete_settings()
+        else:
+            service.put_settings(SettingsPutRequest(allowDeleteDirect=True))
+        assert not service._conversations and not service._replays
+
+    asyncio.run(scenario())
+
+
+def test_waiting_duplicate_cannot_replay_a_plan_after_capabilities_changed():
+    async def scenario():
+        provider = PausedProvider(
+            '{"kind":"PLAN","actions":[{"moduleId":"module_fs","actionId":"fs.mkdir","arguments":{"path":"A"}}]}'
+        )
+        service = configured_service(provider)
+        request = TurnRequest.model_validate(turn_body())
+        owner = asyncio.create_task(service.turn(request))
+        await provider.entered.wait()
+        changed = asyncio.create_task(service.turn(TurnRequest.model_validate(turn_body(ai_plan_enabled=False))))
+        await asyncio.sleep(0)
+        assert not changed.done()
+        provider.release.set()
+        assert (await owner).kind == "PLAN"
+        with pytest.raises(ServiceError) as error:
+            await changed
+        assert error.value.code == "AI_CLIENT_REQUEST_ID_CONFLICT"
+        assert await service.turn(request) == owner.result()
+        assert len(provider.calls) == 1
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=4))
