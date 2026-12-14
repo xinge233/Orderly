@@ -32,6 +32,16 @@ public interface ModuleRuntime {
      */
     Path resolveAuthorizedPath(String rootId, String relativePath);
 
+    /** 持久化默认关闭的规则草案。后续启用、每次确认均由宿主单独管理。 */
+    default ModuleResult registerLocalRule(ModuleInvocation invocation) {
+        throw new UnsupportedOperationException("当前宿主不支持本地规则");
+    }
+
+    /** 仅撤销同一执行步骤创建的登记；已确认的独立写入依其执行记录回退。 */
+    default void revokeLocalRule(ModuleInvocation invocation, String ruleId) {
+        throw new UnsupportedOperationException("当前宿主不支持本地规则");
+    }
+
     /** 仅在用户于本机界面单独授权的范围内查找，返回有限的定位元数据。 */
     default java.util.Map<String, Object> searchLocalText(String category, String format, String keyword) {
         throw new UnsupportedOperationException("未启用本地正文查询");

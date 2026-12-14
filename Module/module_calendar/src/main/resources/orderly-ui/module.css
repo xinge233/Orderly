@@ -475,6 +475,29 @@
     box-shadow: var(--shadow-soft);
 }
 
+.calendar-local-rules {
+    width: min(41rem, calc(100vw - 2rem));
+    max-height: min(85vh, 48rem);
+    overflow: auto;
+}
+
+.calendar-rule-list, .calendar-rule-card {
+    display: grid;
+    gap: var(--space-2);
+    overflow-wrap: anywhere;
+}
+
+.calendar-rule-card {
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-sm);
+    padding: var(--space-3);
+}
+
+.calendar-rule-card .calendar-dialog-footer { flex-wrap: wrap; }
+.calendar-rule-card p { white-space: pre-wrap; margin: 0; }
+.calendar-rule-card details { color: var(--color-text-soft); }
+.calendar-rule-card summary { cursor: pointer; }
+
 .calendar-dialog::backdrop {
     background: color-mix(in srgb, var(--color-overlay) 54%, transparent);
 }

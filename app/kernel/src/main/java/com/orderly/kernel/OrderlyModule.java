@@ -19,6 +19,9 @@ public interface OrderlyModule {
      */
     String moduleId();
 
+    /** 只声明当前动作能登记的固定规则与允许使用的接口，不得写入、读取工作区或自行启用。 */
+    default LocalRuleSpec localRuleSpec(ModuleInvocation invocation) { return null; }
+
     /** 本模块声明的授权后本地正文查询。默认不具备正文索引能力。 */
     default String localTextQuery() { return ""; }
 

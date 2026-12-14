@@ -2988,6 +2988,7 @@ async function mountModule(module, isCurrent = () => true, recycleEntryId = "", 
                 authorizeReadOnly: (volumeId, options) =>
                     api.authorizeFileVolume(volumeId, options)
             },
+            localRules: (id, operation, planId) => api.localRules(module.moduleId, id, operation, planId),
             localTextScopes: (update) => api.localTextScopes(module.moduleId, update),
             originals: {
                 preview: (actionId, args) => api.previewOriginalTransfer({

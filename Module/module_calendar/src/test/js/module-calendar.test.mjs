@@ -2,6 +2,15 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
+test("规则面板只提交服务端待确认标识，必须预览并经人工确认", async () => {
+    const source = await readFile(new URL("../../main/resources/orderly-ui/module.js", import.meta.url), "utf8");
+    assert.match(source, /context\.localRules\(rule\.id, operation, rule\.plan\?\.id\)/);
+    assert.match(source, /if \(busy \|\| \(prompt && !window\.confirm\(prompt\)\)\) return/);
+    assert.match(source, /"confirm", "确认这次"/);
+    assert.match(source, /"revoke", "撤销规则"/);
+    assert.doesNotMatch(source, /executeAction\(rule\./);
+});
+
 test("周期日程只拉取月视窗，提交当地时间含明确偏移", async () => {
     const { calendarSeriesWindow, calendarLocalOffset } = await import(
         new URL("../../main/resources/orderly-ui/module.js", import.meta.url));
@@ -137,7 +146,7 @@ test("module_calendar publishes the reviewed single-rail agenda layout", async (
     assert.match(calendar, /now\.append\(clock, weatherLine\)/);
     assert.match(calendar, /scheduleHead\.append\(scheduleTitle, addEventButton, now\)/);
     assert.match(calendar, /const agendaHead = make\("header", "calendar-concept-agenda-head"\)/);
-    assert.match(calendar, /agendaHead\.append\(agendaTitle, agendaStatus\)/);
+    assert.match(calendar, /agendaHead\.append\(agendaTitle, agendaStatus, rulesButton\)/);
     assert.match(calendar, /scheduleTitle\.textContent = fullDate\(state\.selectedDate\)/);
     assert.match(calendar, /scheduleTitle\.append\(` · 星期\$\{selectedWeekday\}`\)/);
     assert.match(calendar, /appendAgendaSlots\(byHour\)/);

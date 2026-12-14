@@ -370,6 +370,15 @@ export class OrderlyApi {
         });
     }
 
+    localRules(moduleId, id, operation, planId) {
+        const url = `/api/local-rules/${encodeURIComponent(moduleId)}`;
+        if (!id) return this.request(url);
+        return this.request(url + "/" + encodeURIComponent(id), {
+            method: "POST", headers: { "X-Orderly-Action": "manage-local-rule" },
+            body: { operation, planId, confirmed: true }
+        });
+    }
+
     localTextScopes(moduleId, update) {
         return this.request(`/api/local-text/${encodeURIComponent(moduleId)}/scopes`, !update ? {} : {
             method: "POST", headers: { "X-Orderly-Action": "set-local-text-scope" },

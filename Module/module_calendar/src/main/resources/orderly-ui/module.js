@@ -200,7 +200,10 @@ export default async function mount(root, context) {
     const agendaHead = make("header", "calendar-concept-agenda-head");
     const agendaTitle = make("h2", "", "日程表");
     const agendaStatus = make("small");
-    agendaHead.append(agendaTitle, agendaStatus);
+    const rulesButton = make("button", "calendar-secondary-button", "联动规则");
+    rulesButton.type = "button";
+    rulesButton.addEventListener("click", () => void openLocalRules().catch(showError));
+    agendaHead.append(agendaTitle, agendaStatus, rulesButton);
     schedulePanel.append(scheduleHead, dateStrip, agendaHead, agenda);
 
     const todoDialog = createTodoDialog();
@@ -245,8 +248,110 @@ export default async function mount(root, context) {
     }
 
     await refreshData();
+    void refreshRuleNotice();
+
+    async function refreshRuleNotice() {
+        try {
+            const payload = await context.localRules();
+            if (!workspace.isConnected) return;
+            const pending = payload.items.filter((row) => row.plan).length;
+            const blocked = payload.items.filter((row) => row.status === "BLOCKED").length;
+            rulesButton.textContent = pending ? "待确认 " + pending : blocked ? "联动需检查 " + blocked : "联动规则";
+        } catch {
+            rulesButton.textContent = "检查联动规则";
+        }
+    }
+
+    async function openLocalRules() {
+        const dialog = make("dialog", "calendar-dialog calendar-local-rules");
+        const body = make("section", "calendar-dialog-form");
+        const records = make("div", "calendar-rule-list");
+        const status = make("small");
+        status.setAttribute("role", "status");
+        const actions = make("div", "calendar-dialog-footer");
+        const close = make("button", "calendar-secondary-button", "关闭");
+        const refresh = make("button", "calendar-secondary-button", "刷新");
+        close.type = refresh.type = "button";
+        actions.append(refresh, close);
+        body.append(make("h2", "calendar-dialog-title", "联动规则"),
+            make("p", "", "规则初始关闭，仅应用运行时检查。退出后须重新启用。每次写入单独预览确认，不会自动覆盖冲突。"),
+            status, records, actions);
+        dialog.append(body);
+        workspace.append(dialog);
+        dialog.addEventListener("close", () => dialog.remove(), { once: true });
+        close.addEventListener("click", () => dialog.close());
+        refresh.addEventListener("click", () => void reload());
+        let busy = false;
+        function add(footer, rule, operation, label, prompt) {
+            const button = make("button", operation === "confirm" ? "calendar-primary-button" : "calendar-secondary-button", label);
+            button.type = "button";
+            button.addEventListener("click", async () => {
+                if (busy || (prompt && !window.confirm(prompt))) return;
+                busy = true;
+                status.textContent = "正在处理…";
+                let note = "";
+                try {
+                    const result = await context.localRules(rule.id, operation, rule.plan?.id);
+                    if (result.execution) {
+                        note = result.execution.status === "COMPLETED" ? "本次已执行，可在历史中撤销。" :
+                            "本次未全部成功，请核对执行与回滚记录。";
+                        await refreshData();
+                    }
+                } catch (error) {
+                    note = error?.message || "操作未完成，请核对计划。";
+                } finally {
+                    busy = false;
+                    await reload(note);
+                    void refreshRuleNotice();
+                }
+            });
+            footer.append(button);
+        }
+        async function reload(note = "") {
+            if (busy || !dialog.open) return;
+            busy = true;
+            try {
+                const { items } = await context.localRules();
+                if (!dialog.open) return;
+                records.replaceChildren();
+                status.textContent = note || (items.length ? "共 " + items.length + " 条规则" :
+                    "还没有规则。可让助手先登记，核对后在此启用。");
+                for (const rule of items) {
+                    const card = make("section", "calendar-rule-card");
+                    const footer = make("div", "calendar-dialog-footer");
+                    card.append(make("strong", "", rule.summary), make("p", "", rule.note));
+                    if (rule.plan) {
+                        const preview = rule.plan.summary + " · 有效至 " + new Date(rule.plan.expiresAt).toLocaleTimeString();
+                        card.append(make("p", "", preview));
+                        add(footer, rule, "confirm", "确认这次", "仅执行以下计划？\n" + preview);
+                        add(footer, rule, "skip", "跳过这次", "跳过本次变更，保留现状？");
+                    }
+                    if (rule.enabled) {
+                        add(footer, rule, "check", "立即检查", "");
+                        add(footer, rule, "pause", "暂停", "暂停此规则并作废当前计划？");
+                    } else {
+                        add(footer, rule, "enable", "启用", "本次运行期间开启观测，后续仍逐次确认。\n" + rule.summary);
+                    }
+                    add(footer, rule, "revoke", "撤销规则", "撤销规则并清除待确认计划？已执行的更改需在历史中单独撤销。");
+                    const details = make("details");
+                    details.append(make("summary", "", "最近记录"));
+                    if (rule.executionId) details.append(make("p", "", "最近执行：" + rule.executionId + "，可在历史记录中核对和撤销。"));
+                    for (const entry of [...rule.audit].reverse()) {
+                        details.append(make("p", "", new Date(entry.at).toLocaleString() + " · " + entry.note));
+                    }
+                    card.append(footer, details);
+                    records.append(card);
+                }
+            } catch (error) {
+                status.textContent = error.message || "规则读取失败。";
+            } finally { busy = false; }
+        }
+        dialog.showModal();
+        await reload();
+    }
 
     function handleFrameworkEvent(event) {
+        if (event?.type === "LOCAL_RULE" && event.moduleId === context.module.moduleId) void refreshRuleNotice();
         if (!workspace.isConnected) {
             cleanupDataRefresh();
             return;
