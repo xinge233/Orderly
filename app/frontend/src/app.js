@@ -2980,6 +2980,12 @@ async function mountModule(module, isCurrent = () => true, recycleEntryId = "") 
                 authorizeReadOnly: (volumeId, options) =>
                     api.authorizeFileVolume(volumeId, options)
             },
+            originals: {
+                preview: (actionId, args) => api.previewOriginalTransfer({
+                    moduleId: module.moduleId, actionId, arguments: args
+                }),
+                confirm: (token) => api.confirmOriginalTransfer(token)
+            },
             fileBrowser: {
                 cancelScan: (scanId) => api.cancelFileBrowserScan(scanId),
                 prepareMutation: (request) => api.prepareFileBrowserMutation({ ...request, moduleId: module.moduleId }),

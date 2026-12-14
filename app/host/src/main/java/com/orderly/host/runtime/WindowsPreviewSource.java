@@ -59,6 +59,16 @@ final class WindowsPreviewSource implements AutoCloseable {
         }
     }
 
+    /** JDK 在 Windows 可不提供 BasicFileAttributes.fileKey；用已锁定句柄获取卷号和文件 ID。 */
+    String objectKey() throws IOException {
+        var id = new WinBase.FILE_ID_INFO();
+        if (!Kernel32.INSTANCE.GetFileInformationByHandleEx(handles.getLast(), WinBase.FileIdInfo,
+                id.getPointer(), new WinDef.DWORD(id.size()))) {
+            throw new IOException("无法核对本机文件身份");
+        }
+        return java.util.HexFormat.of().formatHex(id.getPointer().getByteArray(0, id.size()));
+    }
+
     @Override
     public void close() {
         for (WinNT.HANDLE handle : handles.reversed()) {

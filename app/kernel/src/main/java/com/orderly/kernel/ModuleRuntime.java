@@ -32,6 +32,21 @@ public interface ModuleRuntime {
      */
     Path resolveAuthorizedPath(String rootId, String relativePath);
 
+    /** 原件流转只能使用宿主确认计划绑定的本次、单步、单用途权限。 */
+    default void requireOriginalReview(ModuleInvocation invocation) {
+        throw new UnsupportedOperationException("当前宿主不支持原件预览确认");
+    }
+
+    /** 确认后逐字节复制，拒绝覆盖；返回仅供回滚核对的对象身份。 */
+    default String copyReviewedOriginal(ModuleInvocation invocation, OriginalTransfer spec, Path managedResource) {
+        throw new UnsupportedOperationException("当前宿主不支持原件传递");
+    }
+
+    /** 只回收身份未变化的本次副本。导出时不允许模块另传目标，由执行记录确定。 */
+    default java.util.Optional<TrashEntry> rollbackOriginal(ModuleInvocation invocation, Path importedDirectory) {
+        throw new UnsupportedOperationException("当前宿主不支持原件回滚");
+    }
+
     /** 列出授权根目录的直接子项；结果路径相对于该根。 */
     List<FileEntry> listAuthorizedDirectory(Path directory);
 

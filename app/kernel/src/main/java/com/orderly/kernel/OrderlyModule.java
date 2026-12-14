@@ -19,6 +19,11 @@ public interface OrderlyModule {
      */
     String moduleId();
 
+    /** 若此动作会在模块自有资源与显式授权根间传递原件，声明待复核的约束；禁止写入。 */
+    default OriginalTransfer reviewOriginal(ModuleInvocation invocation, ModuleRuntime runtime) {
+        return null;
+    }
+
     /**
      * 在宿主运行时和契约校验就绪后初始化模块自有状态。
      *

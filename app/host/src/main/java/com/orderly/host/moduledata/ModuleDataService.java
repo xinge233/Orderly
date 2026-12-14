@@ -29,7 +29,7 @@ import java.util.regex.Pattern;
 @Service
 public class ModuleDataService {
 
-    private static final long MAX_BYTES = 64L * 1024L * 1024L;
+    public static final long MAX_BYTES = 64L * 1024L * 1024L;
     private static final Pattern SAFE_SEGMENT = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
     private static final Map<String, ContentRule> CONTENT_RULES = Map.ofEntries(
             Map.entry("pdf", new ContentRule(
@@ -247,7 +247,7 @@ public class ModuleDataService {
     }
 
     /** 校验文件头或文本编码与扩展名一致，不把客户端 MIME 当作可信内容证明。 */
-    private void requireContentSignature(String relativePath, byte[] content) {
+    public static void requireContentSignature(String relativePath, byte[] content) {
         String extension = extension(relativePath);
         boolean valid = switch (extension) {
             case "pdf" -> startsWith(content, '%', 'P', 'D', 'F', '-');
@@ -282,13 +282,13 @@ public class ModuleDataService {
     }
 
     /** 提取并小写最后一个点之后的扩展名。 */
-    private String extension(String value) {
+    private static String extension(String value) {
         int dot = value.lastIndexOf('.');
         return dot < 0 ? "" : value.substring(dot + 1).toLowerCase(Locale.ROOT);
     }
 
     /** 比较固定文件头；长度不足时返回 false。 */
-    private boolean startsWith(byte[] content, int... prefix) {
+    private static boolean startsWith(byte[] content, int... prefix) {
         if (content.length < prefix.length) {
             return false;
         }
@@ -301,7 +301,7 @@ public class ModuleDataService {
     }
 
     /** 校验任意偏移处的固定字节序列。 */
-    private boolean matchesAt(byte[] content, int offset, int... expected) {
+    private static boolean matchesAt(byte[] content, int offset, int... expected) {
         if (offset < 0 || content.length < offset + expected.length) {
             return false;
         }
@@ -314,7 +314,7 @@ public class ModuleDataService {
     }
 
     /** 只接受无 NUL 的合法 UTF-8 文本。 */
-    private boolean isUtf8Text(byte[] content) {
+    private static boolean isUtf8Text(byte[] content) {
         try {
             String text = StandardCharsets.UTF_8.newDecoder()
                     .onMalformedInput(CodingErrorAction.REPORT)

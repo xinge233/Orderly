@@ -326,6 +326,9 @@ public class ActionExecutionCore {
             } else {
                 result = isControlAction(moduleId, actionId)
                         ? moduleControlActions.rollback(invocation, savedSnapshot, savedOutput)
+                        : savedOutput.containsKey("originalIdentity")
+                        ? runtime.withOriginalRollback(invocation, savedOutput,
+                            () -> target.module().rollback(invocation, savedSnapshot, savedOutput, runtime.bindModule(moduleId)))
                         : target.module().rollback(invocation, savedSnapshot, savedOutput, runtime.bindModule(moduleId));
             }
             if (result == null) {

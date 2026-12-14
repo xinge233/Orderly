@@ -8,6 +8,8 @@ import com.orderly.kernel.FileReadResult;
 import com.orderly.kernel.FileWriteResult;
 import com.orderly.kernel.ModuleReminder;
 import com.orderly.kernel.ModuleRuntime;
+import com.orderly.kernel.ModuleInvocation;
+import com.orderly.kernel.OriginalTransfer;
 import com.orderly.host.reminder.ReminderScheduler;
 import com.orderly.kernel.TrashEntry;
 import jakarta.annotation.PostConstruct;
@@ -127,6 +129,9 @@ public class WorkspaceRuntime implements ModuleRuntime {
     private final Map<UUID, Runnable> fileScanCancellations = new ConcurrentHashMap<>();
     private final Map<String, FileRootRegistration> sessionFileRoots = new LinkedHashMap<>();
     private final Map<String, ReadGrant> readGrants = new ConcurrentHashMap<>();
+    private record OriginalRollback(ModuleInvocation invocation, String identity) {}
+    private final ThreadLocal<OriginalRollback> originalRollback = new ThreadLocal<>();
+
     private final ThreadLocal<FileBrowserMutation> fileBrowserMutation = new ThreadLocal<>();
     private final ThreadLocal<ConfirmedFileTarget> confirmedFileTarget = new ThreadLocal<>();
     private final ThreadLocal<String> activeReminderOwner = new ThreadLocal<>();
@@ -448,6 +453,81 @@ public class WorkspaceRuntime implements ModuleRuntime {
         readGrants.entrySet().removeIf(entry -> entry.getValue().rootId().equals(removed.id()));
         this.fileRoots = List.copyOf(updated);
         return removed.descriptor();
+    }
+
+    /** 校验用户选择的唯一授权根，不能借用文件浏览器单次变更或嵌套授权。 */
+    FileRootRegistration originalGrant(String rootId, String relative, boolean writing) {
+        if (relative == null || relative.isBlank() || relative.indexOf('\\') >= 0 || relative.indexOf(':') >= 0
+                || !relative.equals(relative.strip())) throw new IllegalArgumentException("只允许根内规范相对路径");
+        for (String part : relative.split("/", -1)) {
+            if (part.isBlank() || part.equals(".") || part.equals("..") || part.endsWith(".")
+                    || part.length() > 255 || !part.equals(part.strip()) || WINDOWS_DEVICE_NAME.matcher(part).matches()
+                    || part.chars().anyMatch(c -> c < 32 || "*?\"<>|".indexOf(c) >= 0)) {
+                throw new IllegalArgumentException("文件路径含不支持的名称");
+            }
+        }
+        var grant = requireFileRoot(rootId);
+        Path path = resolveAuthorizedPath(rootId, relative);
+        if (!grant.equals(requireReadableRootFor(path)) || isProtectedFileBrowserPath(path)
+                || (writing && (!grant.write() || !grant.equals(requireMutableRootFor(path))))) {
+            throw new IllegalArgumentException("原件传递的授权根或读写权限不符");
+        }
+        requireCanonicalMutationPath(path);
+        return grant;
+    }
+
+    @Override
+    public void requireOriginalReview(ModuleInvocation invocation) {
+        OriginalReview.require(activeReminderOwner.get(), invocation);
+    }
+
+    @Override
+    public synchronized String copyReviewedOriginal(ModuleInvocation invocation, OriginalTransfer spec, Path managed) {
+        return OriginalReview.copy(this, activeReminderOwner.get(), invocation, spec, managed);
+    }
+
+    /** 只有宿主回滚入口可以绑定执行记录中的目标身份，不接受调用者自报的身份或新目标。 */
+    public <T> T withOriginalRollback(ModuleInvocation invocation, Map<String, Object> output, Supplier<T> operation) {
+        if (originalRollback.get() != null) throw new IllegalStateException("禁止嵌套原件回滚");
+        originalRollback.set(new OriginalRollback(invocation, Objects.toString(output.get("originalIdentity"), "")));
+        try {
+            return operation.get();
+        } finally {
+            originalRollback.remove();
+        }
+    }
+
+    @Override
+    public synchronized Optional<TrashEntry> rollbackOriginal(ModuleInvocation invocation, Path importedDirectory) {
+        OriginalRollback evidence = originalRollback.get();
+        boolean exporting = importedDirectory == null;
+        String prefix = exporting ? "OUT:" : "IN:";
+        if (evidence == null || !evidence.invocation().equals(invocation)
+                || !invocation.moduleId().equals(activeReminderOwner.get())
+                || !evidence.identity().startsWith(prefix)) {
+            throw new IllegalArgumentException("缺少原件传递的撤销凭据");
+        }
+        originalRollback.remove();
+        Path target = importedDirectory;
+        Path base = workspaceRoot;
+        if (exporting) {
+            String rootId = Objects.toString(invocation.arguments().get("rootId"), "");
+            String path = Objects.toString(invocation.arguments().get("path"), "");
+            base = originalGrant(rootId, path, true).rootPath();
+            target = resolveAuthorizedPath(rootId, path);
+        }
+        if (Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) return Optional.empty();
+        try (var locked = FileCopyTree.lockDirectory(target.getParent())) {
+            if (exporting) OriginalReview.requirePlainPath(base, target);
+            else OriginalReview.checkManaged(this, invocation.moduleId(), target);
+            return Optional.of(moveToTrashInternal(target, base, invocation.planId(), invocation.stepId(), candidate -> {
+                if (!evidence.identity().equals(prefix + FileCopyTree.identity(candidate))) {
+                    throw new IOException("副本已变化");
+                }
+            }));
+        } catch (IOException exception) {
+            throw new IllegalStateException("副本已变化或无法核实，保留当前内容，未撤销");
+        }
     }
 
     @Override

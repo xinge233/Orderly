@@ -55,6 +55,12 @@ public class AiInterpretService {
     private final ModuleControlService moduleControl;
     private final AiActionService actions;
     private final AiPlanService plans;
+    private com.orderly.host.runtime.OriginalTransfers originals;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void useOriginalTransfers(com.orderly.host.runtime.OriginalTransfers originals) {
+        this.originals = originals;
+    }
     private final SystemFeatureService systemFeatures;
     private final AiQueryService queries;
     private final AiMemoryService memory;
@@ -594,6 +600,10 @@ public class AiInterpretService {
         }
 
         boolean needsConfirmation = preview.highestRisk() != RiskLevel.READ_ONLY;
+        if (needsConfirmation && !aiPlanEnabled && originals != null && originals.needsReview(calls)) {
+            throw new ApiException(HttpStatus.CONFLICT, "ORIGINAL_REVIEW_REQUIRED",
+                    "传递原件需启用计划预览确认，或从本地模块手动发起");
+        }
         if (needsConfirmation && aiPlanEnabled) {
             return planResponse(conversationId, goal, decision, queryResults);
         }

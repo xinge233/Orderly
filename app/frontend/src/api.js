@@ -370,6 +370,18 @@ export class OrderlyApi {
         });
     }
 
+    previewOriginalTransfer(request) {
+        return this.request("/api/original-transfers", {
+            method: "POST", headers: { "X-Orderly-Action": "preview-original-transfer" }, body: request
+        });
+    }
+
+    confirmOriginalTransfer(token) {
+        return this.request(`/api/original-transfers/${encodeURIComponent(token)}/confirm`, {
+            method: "POST", headers: { "X-Orderly-Action": "confirm-original-transfer" }, body: { confirmed: true }
+        });
+    }
+
     prepareFileBrowserMutation(request) {
         return this.request("/api/file-browser-mutations", {
             method: "POST",

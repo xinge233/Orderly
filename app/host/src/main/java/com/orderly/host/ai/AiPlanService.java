@@ -1,6 +1,9 @@
 package com.orderly.host.ai;
 
 import com.orderly.host.api.ApiException;
+import com.orderly.host.runtime.OriginalReview;
+import com.orderly.host.runtime.OriginalTransfers;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.orderly.host.event.ExecutionJournal;
 import com.orderly.host.execution.AiActionService;
 import com.orderly.host.execution.ExecutionRecord;
@@ -28,6 +31,13 @@ public class AiPlanService {
 
     /** 未确认的 AI 计划只在宿主内存中保留 30 分钟。 */
     private static final Duration PLAN_TTL = Duration.ofMinutes(30);
+
+    private OriginalTransfers originals;
+
+    @Autowired
+    void useOriginalTransfers(OriginalTransfers originals) {
+        this.originals = originals;
+    }
 
     private final AiActionService actions;
     private final InterfaceUsageRegistry usage;
@@ -72,6 +82,8 @@ public class AiPlanService {
         AiActionService.Preview preview = actions.preview(calls);
         String planId = UUID.randomUUID().toString();
         Instant now = Instant.now();
+        OriginalReview review = originals == null ? null : originals.review(planId, calls, null);
+        Instant expiresAt = review == null ? now.plus(PLAN_TTL) : review.expiresAt();
         List<AiContracts.PlanStep> steps = new ArrayList<>();
         for (int index = 0; index < preview.steps().size(); index++) {
             AiActionService.PreviewStep step = preview.steps().get(index);
@@ -80,7 +92,7 @@ public class AiPlanService {
                     step.moduleId(),
                     step.actionId(),
                     step.title(),
-                    step.description(),
+                    review == null ? step.description() : review.description(index, step.description()),
                     step.risk(),
                     step.arguments()
             ));
@@ -92,12 +104,12 @@ public class AiPlanService {
                 preview.highestRisk(),
                 steps,
                 now,
-                now.plus(PLAN_TTL)
+                expiresAt
         );
-        plans.put(planId, new StoredPlan(plan, calls, now.plus(PLAN_TTL)));
+        plans.put(planId, new StoredPlan(plan, calls, expiresAt, review));
         usage.registerPlan(
                 planId,
-                now.plus(PLAN_TTL),
+                expiresAt,
                 calls.stream()
                         .map(action -> new InterfaceUsageRegistry.ActionRef(
                                 action.moduleId(),
@@ -159,7 +171,8 @@ public class AiPlanService {
         try (var ignored = usage.beginPlanExecution(planId)) {
             plans.put(planId, stored.withStatus("CONFIRMING"));
             try {
-                ExecutionRecord record = actions.executeAiPlan(stored.actions());
+                ExecutionRecord record = stored.review() == null ? actions.executeAiPlan(stored.actions())
+                        : originals.confirm(stored.review(), planId, null, () -> actions.executeAiPlan(stored.actions()));
                 plans.put(planId, stored.withStatus(record.status()));
                 return record;
             } catch (RuntimeException exception) {
@@ -185,7 +198,8 @@ public class AiPlanService {
     private record StoredPlan(
             AiContracts.Plan plan,
             List<AiActionService.ActionCall> actions,
-            Instant expiresAt
+            Instant expiresAt,
+            OriginalReview review
     ) {
         private StoredPlan {
             actions = List.copyOf(actions);
@@ -204,7 +218,8 @@ public class AiPlanService {
                             plan.expiresAt()
                     ),
                     actions,
-                    expiresAt
+                    expiresAt,
+                    review
             );
         }
     }
