@@ -17,6 +17,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Protocol, Sequence
+from weakref import WeakValueDictionary
 
 from .chat import ChatService
 from .decisions import parse_decision, validate_decision_tools
@@ -141,7 +142,8 @@ class AIService:
         self._local_now = local_now or (lambda: datetime.now().astimezone())
         self._conversations: dict[tuple[int, str], Conversation] = {}
         self._replays: dict[tuple[str, int, str, str], Replay] = {}
-        self._locks: dict[tuple[str, int, str, str], asyncio.Lock] = {}
+        # 持锁或等待中的请求各自强引用同一把锁。最后一个请求离开后，不再保留其请求和会话 ID。
+        self._locks: WeakValueDictionary[tuple[str, int, str, str], asyncio.Lock] = WeakValueDictionary()
         self._locks_guard = asyncio.Lock()
         self._catalogs: dict[ModelSource, tuple[ModelCatalogView, float]] = {}
         self._catalog_locks = {source: asyncio.Lock() for source in self._settings_by_source}

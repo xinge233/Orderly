@@ -231,7 +231,7 @@ class OpenAICompatibleProvider:
                                 if len(parts) > MAX_COMPLETION_BYTES:
                                     raise ProviderError("模型输出超过大小限制。")
                             finished = self._response_content(
-                                httpx.Response(200, content=bytes(parts)), diagnostics, metrics, reject_truncation=True,
+                                httpx.Response(200, content=bytes(parts)), diagnostics, metrics,
                             )
                             on_output()
                             if on_content_delta is not None:
@@ -296,7 +296,7 @@ class OpenAICompatibleProvider:
     @staticmethod
     def _response_content(
         response: httpx.Response, diagnostics: ModelDiagnostics | None = None,
-        metrics: ModelStreamMetrics | CompletionMetrics | None = None, *, reject_truncation: bool = False,
+        metrics: ModelStreamMetrics | CompletionMetrics | None = None,
     ) -> str:
         if not 200 <= response.status_code < 300:
             # 只保留状态码；上游正文可能回显请求内容或秘密。
@@ -308,9 +308,17 @@ class OpenAICompatibleProvider:
                 diagnostics.observe_completion(root)
             if metrics is not None and isinstance(root, dict):
                 metrics.observe(root)
+            if not isinstance(root, dict) or root.get("error") is not None:
+                raise ProviderError("模型服务返回错误或无效结果。")
             choice = root["choices"][0]
-            if reject_truncation and isinstance(choice, dict) and choice.get("finish_reason") == "length":
+            if not isinstance(choice, dict):
+                raise ProviderError("模型服务返回无法解析的响应。")
+            # 兼容未提供结束标记的旧端点。显式失败或截断不能因残留正文仍能解析而被采纳。
+            reason = choice.get("finish_reason", "stop")
+            if reason == "length":
                 raise ModelOutputTruncated("模型达到输出长度或上下文限制。")
+            if reason != "stop":
+                raise ProviderError("模型未能完整生成结果。")
             content = choice["message"]["content"]
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise ProviderError("模型服务返回无法解析的响应。") from exc

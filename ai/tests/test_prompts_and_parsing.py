@@ -58,7 +58,10 @@ def test_query_signatures_and_display_data_are_separated_by_stage():
     first = build_system_prompt(**common, allow_query=True)
     follow = build_system_prompt(**common, allow_query=False, allow_view=True,
                                  result_sources={("module_fs", "fs.summary")})
-    cards = [json.loads(prompt.split("可用工具卡：")[-1])[0] for prompt in (first, follow)]
+    now = common["now"]
+    clock = f"\n\n当前本地时间：{now.isoformat(timespec='seconds')}\n当前时区：{now.tzname() or 'local'}"
+    assert all(prompt.endswith(clock) for prompt in (first, follow))
+    cards = [json.loads(prompt.removesuffix(clock).split("可用工具卡：")[-1])[0] for prompt in (first, follow)]
     assert cards[0]["actions"] == cards[1]["actions"]
     assert len(cards[0]["queries"]) == 2
     assert all("parameters" in q and "display" not in q and "outputSchema" not in q

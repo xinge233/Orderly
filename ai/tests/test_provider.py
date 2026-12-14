@@ -461,3 +461,25 @@ def test_cancelled_stream_keeps_reasoning_count_and_marks_token_usage_unknown(ca
     assert record["usage"] is None
     assert "private reasoning" not in caplog.text
     assert stream.closed
+
+
+@pytest.mark.parametrize("reason", ["length", "content_filter", "insufficient_system_resource", "private-reason",
+                                    "top-level-error", None])
+def test_nonstream_rejects_unsuccessful_completion_even_with_usable_content(reason, caplog):
+    content = '{"kind":"QUESTION","question":{"prompt":"private-model-output"}}'
+
+    def handler(req):
+        choice = {"message": {"content": content}, "finish_reason": reason}
+        root = {"choices": [choice], "usage": {"prompt_tokens": 10, "completion_tokens": 2}}
+        if reason == "top-level-error":
+            root["error"] = {"message": "private-error"}
+            choice["finish_reason"] = "stop"
+        return httpx.Response(200, json=root)
+
+    provider = OpenAICompatibleProvider(transport=httpx.MockTransport(handler))
+    with pytest.raises(ProviderError) as exc, caplog.at_level("INFO", logger="uvicorn.error"):
+        asyncio.run(provider.complete(provider_config(), "private-system", [], diagnostics=ModelDiagnostics(str(uuid4()))))
+    assert provider.metrics.calls == provider.metrics.usage_samples == 1
+    assert provider.metrics.completed == 0
+    assert "private-" not in str(exc.value) + caplog.text
+    assert diagnostic_record(caplog)["outcome"] == "failure"
