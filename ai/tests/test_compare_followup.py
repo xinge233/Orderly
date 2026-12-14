@@ -217,7 +217,8 @@ def test_same_connection_balances_order_after_two_counted_primes(monkeypatch, ca
     ("changed", "connection_changed", 2), ("no_metrics", "incomplete_metrics", 1),
     ("wrong_day", "wrong_arguments", 3), ("timeout", "provider_error", 3),
 ])
-def test_same_connection_stops_on_missing_evidence_or_failure(capsys, failure, expected, calls):
+@pytest.mark.parametrize("clock_position", [False, True])
+def test_same_connection_stops_on_missing_evidence_or_failure(capsys, failure, expected, calls, clock_position):
     seen, stream = [], object()
 
     def handle(req):
@@ -231,7 +232,7 @@ def test_same_connection_stops_on_missing_evidence_or_failure(capsys, failure, e
 
     source = "live" if failure == "no_metrics" else "mock"
     assert asyncio.run(experiment._compare("test-only", lambda: httpx.MockTransport(handle), source,
-                                           same_connection=True)) == 1
+                                           same_connection=True, clock_position=clock_position)) == 1
     captured = capsys.readouterr()
     assert not captured.err and "test-only" not in captured.out and "private" not in captured.out
     rows = [json.loads(line) for line in captured.out.splitlines()]
@@ -263,13 +264,16 @@ def test_same_connection_does_not_implicitly_enable_live_or_increase_budget(monk
     ("zero_usage", "incomplete_metrics"), ("zero_prompt", "incomplete_metrics"),
     ("zero_completion", "incomplete_metrics"), ("only_reasoning", "incomplete_metrics"),
 ])
-def test_same_connection_aborts_on_invalid_third_sample(capsys, failure, expected):
+@pytest.mark.parametrize("clock_position", [False, True])
+def test_same_connection_aborts_on_invalid_third_sample(capsys, failure, expected, clock_position):
     stream = object()
     seen = []
 
     async def handle(req):
         seen.append(1)
         trace = req.extensions["trace"]
+        await trace("http11.receive_response_headers.started", {})
+        await trace("http11.receive_response_headers.complete", {"return_value": (b"HTTP/1.1", 200, b"OK", [])})
         await trace("http11.receive_response_body.started", {})
         await trace("http11.receive_response_body.complete", {})
         choice = {"message": {"content": experiment._agenda(14)}, "finish_reason": "stop"}
@@ -295,7 +299,7 @@ def test_same_connection_aborts_on_invalid_third_sample(capsys, failure, expecte
         return httpx.Response(200, extensions={"network_stream": stream}, json=root)
 
     result = asyncio.run(experiment._compare("test-only", lambda: httpx.MockTransport(handle), "live",
-                                             same_connection=True))
+                                             same_connection=True, clock_position=clock_position))
     captured = capsys.readouterr()
     assert not captured.err and "test-only" not in captured.out and "private" not in captured.out
     rows = [json.loads(line) for line in captured.out.splitlines()]
@@ -303,3 +307,151 @@ def test_same_connection_aborts_on_invalid_third_sample(capsys, failure, expecte
     assert [row["result"] for row in rows] == ["pass", "pass", expected]
     assert rows[-1]["phase"] == "measure" and rows[-1]["connection"] == "same"
     assert all(row["calls"] == 1 and row["repairs"] == 0 for row in rows)
+
+
+def test_clock_is_only_moved_and_current_variant_matches_three_normal_followups(monkeypatch, capsys):
+    reference = []
+    requests = []
+    stream = object()
+    created = []
+
+    def normal(req):
+        reference.append(json.loads(req.content))
+        return success(7 if len(reference) % 2 else 14)
+
+    async def handle(req):
+        assert req.method == "POST" and str(req.url) == "https://api.deepseek.com/chat/completions"
+        assert "cookie" not in req.headers
+        requests.append(json.loads(req.content))
+        trace = req.extensions["trace"]
+        await trace("http11.receive_response_headers.started", {})
+        await trace("http11.receive_response_headers.complete", {"return_value": (b"HTTP/1.1", 200, b"OK", [])})
+        await trace("http11.receive_response_body.started", {})
+        await trace("http11.receive_response_body.complete", {})
+        return httpx.Response(200, extensions={"network_stream": stream}, headers={"set-cookie": "private=1"},
+                              json={"choices": [{"message": {"content": experiment._agenda(14)},
+                                                  "finish_reason": "stop"}], "usage": {
+                                  "prompt_tokens": 200, "prompt_cache_hit_tokens": 150, "prompt_cache_miss_tokens": 50,
+                                  "completion_tokens": 99, "completion_tokens_details": {"reasoning_tokens": 31},
+                              }})
+
+    def wire(**options):
+        created.append(options)
+        return httpx.MockTransport(handle)
+
+    monkeypatch.setattr(run_live, "EvaluationProvider", lambda: EvaluationProvider(transport=httpx.MockTransport(normal)))
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", wire)
+    for minute in (0, 3, 6):
+        monkeypatch.setattr(run_live, "NOW", NOW.replace(minute=minute, second=1))
+        assert asyncio.run(run_live.run([experiment.CASE], "test-only")) == 0
+    capsys.readouterr()
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-only")
+    assert experiment.main(["--same-connection", "--clock-position", "--live-requests", "6"]) == 0
+    captured = capsys.readouterr()
+    assert not captured.err and "test-only" not in captured.out and "private" not in captured.out
+    rows = [json.loads(line) for line in captured.out.splitlines()]
+    assert created == [{"retries": 0, "trust_env": False}]
+    assert len(requests) == len(rows) == len(reference) == 6
+    assert [r["variant"] for r in rows] == ["after", "before", "before", "after", "after", "before"]
+    assert [r["connection"] for r in rows] == ["first"] + ["same"] * 5
+    assert [r["phase"] for r in rows] == ["prime", "prime"] + ["measure"] * 4
+    stripped = []
+    for i, (row, req) in enumerate(zip(rows, requests, strict=True)):
+        pair, position = divmod(i, 2)
+        stamp = NOW.replace(minute=3 * pair, second=1).isoformat()
+        assert (row["pair"], row["position"], row["synthetic_time"]) == (pair, position + 1, stamp)
+        assert row["result"] == "pass" and row["calls"] == row["completed"] == 1 and not row["repairs"]
+        assert row["usage_by_attempt"][0]["reasoning_tokens"] == 31
+        assert req["model"] == "deepseek-flash" and req["temperature"] == 0.1 and req["stream"] is False
+        system = req["messages"][0]["content"]
+        block = f"\n\n当前本地时间：{stamp}\n当前时区：UTC+08:00"
+        assert system.count(block) == system.count("当前本地时间：") == 1
+        if row["variant"] == "after":
+            assert req == reference[2 * pair + 1]
+            assert system.index("可用工具卡：") < system.index(block)
+        else:
+            assert system.index(block) < system.index("允许的 kind：") < system.index("可用工具卡：")
+        req["messages"][0]["content"] = system.replace(block, "")
+        stripped.append(req)
+    assert all(req == stripped[0] for req in stripped)
+
+
+def test_clock_position_requires_fixed_shared_budget_and_is_offline_by_default(monkeypatch, capsys):
+    def no_network(*args, **kwargs):
+        pytest.fail("unexpected live transport")
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", no_network)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "unused-test-key")
+    flags = ["--same-connection", "--clock-position"]
+    assert experiment.main(flags) == 0
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert len(rows) == 6 and all(r["source"] == "mock" for r in rows)
+    for args in (["--clock-position"], ["--clock-position", "--live-requests", "4"],
+                 [*flags, "--live-requests", "4"], [*flags, "--live-requests", "7"]):
+        with pytest.raises(SystemExit):
+            experiment.main(args)
+    monkeypatch.delenv("DEEPSEEK_API_KEY")
+    with pytest.raises(SystemExit):
+        experiment.main([*flags, "--live-requests", "6"])
+
+
+def test_clock_preflight_rejects_template_drift_before_opening_transport(monkeypatch):
+    original = experiment.build_system_prompt
+
+    def drift(**kwargs):
+        text = original(**kwargs)
+        return text + "unexpected" if kwargs["now"].minute == 6 else text
+
+    monkeypatch.setattr(experiment, "build_system_prompt", drift)
+    with pytest.raises(ValueError, match="时钟"):
+        asyncio.run(experiment._compare("test-only", lambda: pytest.fail("unexpected transport"),
+                                        "live", same_connection=True, clock_position=True))
+
+
+def test_clock_requires_observed_headers_not_just_valid_usage_and_body(capsys):
+    sent = []
+
+    async def handle(req):
+        sent.append(1)
+        trace = req.extensions["trace"]
+        await trace("http11.receive_response_body.started", {})
+        await trace("http11.receive_response_body.complete", {})
+        return httpx.Response(200, extensions={"network_stream": object()}, json={
+            "choices": [{"message": {"content": experiment._agenda(14)}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 100, "prompt_cache_hit_tokens": 64, "prompt_cache_miss_tokens": 36,
+                      "completion_tokens": 78, "completion_tokens_details": {"reasoning_tokens": 9}},
+        })
+
+    result = asyncio.run(experiment._compare("test-only", lambda: httpx.MockTransport(handle), "live",
+                                             same_connection=True, clock_position=True))
+    row = json.loads(capsys.readouterr().out)
+    assert result == 1 and len(sent) == 1 and row["result"] == "incomplete_metrics"
+    assert row["transport_ms"][0]["response_headers"] is None
+    assert row["transport_ms"][0]["response_body"] is not None
+
+
+def test_transport_rejects_other_destinations_and_never_refunds_failed_dispatches():
+    sent = []
+    url = "https://api.deepseek.com/chat/completions"
+
+    def fail(req):
+        sent.append(1)
+        raise httpx.ReadTimeout("offline")
+
+    async def check():
+        async with experiment._GuardedTransport(httpx.MockTransport(fail), iter(range(1))) as wire:
+            for method, endpoint in (("GET", url), ("POST", url + "?redirect=1"),
+                                     ("POST", "https://example.invalid/chat/completions")):
+                wire.armed = True
+                with pytest.raises(httpx.RequestError, match="非预期"):
+                    await wire.handle_async_request(httpx.Request(method, endpoint))
+            assert not sent
+            wire.armed = True
+            with pytest.raises(httpx.ReadTimeout):
+                await wire.handle_async_request(httpx.Request("POST", url))
+            wire.armed = True
+            with pytest.raises(httpx.RequestError, match="上限"):
+                await wire.handle_async_request(httpx.Request("POST", url))
+
+    asyncio.run(check())
+    assert len(sent) == 1

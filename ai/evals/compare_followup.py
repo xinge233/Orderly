@@ -1,9 +1,10 @@
-"""固定 followup-03 的首轮历史，只比较查询工具卡详略。默认仅在内存模拟。"""
+"""固定 followup-03 的首轮历史，单独比较查询工具卡详略或时钟位置。默认仅在内存模拟。"""
 
 import argparse
 import asyncio
 import json
 import os
+from datetime import timedelta
 
 import httpx
 
@@ -19,6 +20,7 @@ from .timing import EvaluationProvider
 
 CASE = next(case for case in CASES if case.id == "followup-03")
 ORDER = (("detailed", "compact"), ("compact", "detailed"))
+CLOCK_ORDER = (("after", "before"), ("before", "after"), ("after", "before"))
 MAX_REQUESTS = 4
 SHARED_MAX_REQUESTS = 6
 
@@ -49,6 +51,32 @@ def _prompts():
     if compact == detailed or system.count(compact) != 1:
         raise ValueError("无法隔离工具卡差异，停止对照")
     return {"compact": system, "detailed": system.replace(compact, detailed)}
+
+
+def _clock_prompts():
+    """每组使用同一合成时刻，组间推进三分钟。只移动完整段落，不回退其他规则。"""
+    modules = load_modules(CASE)
+    memory, help_text = load_prompt_template("系统记忆.md"), build_product_help(None)
+    anchor = "\n\n允许的 kind："
+    prompts = {}
+    baseline = None
+    for pair in range(len(CLOCK_ORDER)):
+        now = NOW + timedelta(minutes=3 * pair, seconds=1)
+        stamp = now.isoformat(timespec="seconds")
+        options = dict(modules=modules, now=now, ai_plan_enabled=True, allow_query=True, allow_delete_direct=False)
+        after = build_system_prompt(**options)
+        cards = build_system_prompt(**options, prompt_template="{{TOOL_CARDS}}")
+        clock = f"\n\n当前本地时间：{stamp}\n当前时区：{now.tzname()}"
+        static = after.removesuffix(clock)
+        if (not after.endswith(clock) or after.count("当前本地时间：") != 1 or static.count(anchor) != 1
+                or not static.endswith("\n\n可用工具卡：\n" + cards)
+                or (baseline is not None and static != baseline)):
+            raise ValueError("无法隔离时钟位置差异，停止对照")
+        baseline = static
+        before = static.replace(anchor, clock + anchor)
+        for name, prompt in (("before", before), ("after", after)):
+            prompts[pair, name] = ("\n\n".join((memory, prompt, help_text)), stamp)
+    return prompts
 
 
 class _GuardedTransport(httpx.AsyncBaseTransport):
@@ -84,9 +112,14 @@ class _GuardedTransport(httpx.AsyncBaseTransport):
         await self.inner.aclose()
 
 
-async def _compare(key, transport_factory, source, *, same_connection=False):
+async def _compare(key, transport_factory, source, *, same_connection=False, clock_position=False):
+    if clock_position and not same_connection:
+        raise ValueError("时钟对照必须使用同连接模式")
     limit = SHARED_MAX_REQUESTS if same_connection else MAX_REQUESTS
-    orders = (("compact", "detailed"), *ORDER) if same_connection else ORDER
+    if clock_position:
+        orders = CLOCK_ORDER
+    else:
+        orders = (("compact", "detailed"), *ORDER) if same_connection else ORDER
     pairs = [
         [(pair, pos, variant) for pos, variant in enumerate(order, start=1)]
         for pair, order in enumerate(orders, start=0 if same_connection else 1)
@@ -94,7 +127,12 @@ async def _compare(key, transport_factory, source, *, same_connection=False):
     if sum(map(len, pairs)) != limit:
         raise ValueError("对照组与请求上限不一致")
     config = SettingsStore().prepare(SettingsPutRequest(mode="DEEPSEEK", apiKey=key))
-    prompts = _prompts()
+    # 先构造全部样本；最后一组若无法隔离差异，也不能先发前两组。
+    if clock_position:
+        prompts = _clock_prompts()
+    else:
+        cards = _prompts()
+        prompts = {(pair, name): (cards[name], None) for group in pairs for pair, _, name in group}
     history = [
         {"role": "user", "content": CASE.previous},
         {"role": "assistant", "content": _agenda(7)},
@@ -108,12 +146,13 @@ async def _compare(key, transport_factory, source, *, same_connection=False):
         provider = EvaluationProvider(transport=wire)
         async with provider.connection_pool():
             for pair, position, variant in samples:
+                system, stamp = prompts[pair, variant]
                 provider.begin_case()
                 wire.armed = True
                 try:
                     # 每项只发一次追问；无首轮、探测、格式修复或计划外预热。
                     with provider.measure("followup"):
-                        raw = await provider.complete(config, prompts[variant], history)
+                        raw = await provider.complete(config, system, history)
                     reply = parse_decision(raw, ("PLAN", "ACTIONS", "QUESTION", "QUERY"))
                     result = score(CASE, reply)
                 except ProviderError:
@@ -128,6 +167,7 @@ async def _compare(key, transport_factory, source, *, same_connection=False):
                         result = "connection_changed" if wire.connection == "changed" else "connection_unknown"
                     elif source == "live" and (
                         phases["response_body"] is None or not usage or None in usage.values()
+                        or (clock_position and phases["response_headers"] is None)
                         # 已发非空消息且收到了可判分的决策；输入和非推理输出都不可能为空。
                         or usage["prompt_tokens"] == 0 or usage["completion_tokens"] <= usage["reasoning_tokens"]
                     ):
@@ -136,6 +176,7 @@ async def _compare(key, transport_factory, source, *, same_connection=False):
                     "id": CASE.id, "source": source, "model": config.model, "stream": False,
                     "pair": pair, "position": position, "variant": variant, "result": result or "pass",
                     "phase": "prime" if pair == 0 else "measure", "connection": wire.connection,
+                    **({"synthetic_time": stamp} if clock_position else {}),
                     "first_byte_ms": None, "first_content_ms": None,
                     "response_complete_ms": round(turn["seconds"] * 1000, 3) if turn["completed"] else None,
                     **turn,
@@ -148,8 +189,12 @@ async def _compare(key, transport_factory, source, *, same_connection=False):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--same-connection", action="store_true", help="同连接预置后反向配对，共六次")
+    parser.add_argument("--clock-position", action="store_true", help="同连接模式中固定简卡，仅比较动态时钟位置")
     parser.add_argument("--live-requests", type=int, help="明确启用计费实验并锁定总上限")
     args = parser.parse_args(argv)
+    if args.clock_position and not args.same_connection:
+        parser.error("--clock-position 须与 --same-connection 一起使用")
+    options = dict(same_connection=args.same_connection, clock_position=args.clock_position)
     limit = SHARED_MAX_REQUESTS if args.same_connection else MAX_REQUESTS
     if args.live_requests is None:
         def mock_transport():
@@ -161,14 +206,14 @@ def main(argv=None):
 
             return httpx.MockTransport(mock)
 
-        return asyncio.run(_compare("offline-placeholder", mock_transport, "mock", same_connection=args.same_connection))
+        return asyncio.run(_compare("offline-placeholder", mock_transport, "mock", **options))
     if args.live_requests != limit:
         parser.error(f"所选对照须明确指定 --live-requests {limit}")
     key = os.environ.pop("DEEPSEEK_API_KEY", "").strip()
     if not key:
         parser.error("缺少临时模型凭据")
     return asyncio.run(_compare(key, lambda: httpx.AsyncHTTPTransport(retries=0, trust_env=False),
-                                "live", same_connection=args.same_connection))
+                                "live", **options))
 
 
 if __name__ == "__main__":
