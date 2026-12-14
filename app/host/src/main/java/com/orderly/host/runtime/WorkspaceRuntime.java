@@ -151,6 +151,56 @@ public class WorkspaceRuntime implements ModuleRuntime {
     @Autowired
     private org.springframework.beans.factory.ObjectProvider<LocalRuleService> rules;
 
+    private record RuleRollback(ModuleInvocation call, Map<String, Object> proof) {}
+    private final ThreadLocal<RuleRollback> ruleRollback = new ThreadLocal<>();
+
+    private void verifyRuleOwner(ModuleInvocation invocation) {
+        if (!invocation.moduleId().equals(activeReminderOwner.get())) throw new IllegalArgumentException("归档归属不一致");
+    }
+
+    @Override
+    public Optional<com.orderly.kernel.RuleArchive> ruleArchive(ModuleInvocation call) {
+        verifyRuleOwner(call);
+        return RuleTextWrite.selected(call);
+    }
+
+    @Override
+    public synchronized Map<String, Object> publishRuleArchive(ModuleInvocation call, Runnable register) {
+        verifyRuleOwner(call);
+        return RuleTextWrite.publish(this, call, register);
+    }
+
+    public <T> T withRuleRollback(ModuleInvocation call, Map<String, Object> output, Supplier<T> operation) {
+        if (ruleRollback.get() != null) throw new IllegalArgumentException("禁止嵌套归档回退");
+        ruleRollback.set(new RuleRollback(call, LocalRuleService.map(output.get("ruleArchive"))));
+        try { return operation.get(); } finally { ruleRollback.remove(); }
+    }
+
+    @Override
+    public synchronized void undoRuleArchive(ModuleInvocation call) {
+        verifyRuleOwner(call);
+        var selected = ruleRollback.get();
+        if (selected == null || !selected.call().equals(call)) throw new IllegalArgumentException("缺少归档回退凭据");
+        ruleRollback.remove();
+        RuleTextWrite.undo(this, call, selected.proof());
+    }
+
+    TrashEntry recycleRuleVersion(Path source, String proof, boolean directory, ModuleInvocation call, String stage) {
+        var base = requireManagedMutablePath(source);
+        if (isProtectedMutationPath(source)) throw new IllegalArgumentException("归档位于受保护范围");
+        return moveToTrashInternal(source, base, call.planId(), stage + "-" + call.stepId(),
+                candidate -> RuleTextWrite.verify(candidate, proof, directory));
+    }
+
+    void verifyRuleBackup(String id, Path target, String proof) throws IOException {
+        var saved = readTrashManifest().stream().filter(entry -> id.equals(entry.entry().id())).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("原归档备份已变化，拒绝修改当前文件"));
+        var stored = restoreStoredPath(saved.entry().storedPath());
+        validateTrashPath(stored);
+        if (!target.equals(restoreOriginalPath(saved.entry().originalPath()))) throw new IOException("备份目标不一致");
+        RuleTextWrite.verify(stored, proof, false);
+    }
+
     @Override
     public String confirmedRule(ModuleInvocation invocation) {
         if (!invocation.moduleId().equals(activeReminderOwner.get())) return "";

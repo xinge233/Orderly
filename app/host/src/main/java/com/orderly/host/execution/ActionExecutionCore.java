@@ -326,6 +326,9 @@ public class ActionExecutionCore {
             } else {
                 result = isControlAction(moduleId, actionId)
                         ? moduleControlActions.rollback(invocation, savedSnapshot, savedOutput)
+                        : savedOutput.containsKey("ruleArchive")
+                        ? runtime.withRuleRollback(invocation, savedOutput,
+                            () -> target.module().rollback(invocation, savedSnapshot, savedOutput, runtime.bindModule(moduleId)))
                         : savedOutput.containsKey("originalIdentity")
                         ? runtime.withOriginalRollback(invocation, savedOutput,
                             () -> target.module().rollback(invocation, savedSnapshot, savedOutput, runtime.bindModule(moduleId)))

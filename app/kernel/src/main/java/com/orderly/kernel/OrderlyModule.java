@@ -19,6 +19,11 @@ public interface OrderlyModule {
      */
     String moduleId();
 
+    /** 只计算受支持动作将生成的本地文档，不接收文件路径、不能读取原件。 */
+    default String renderRuleDocument(ModuleInvocation invocation) {
+        throw new UnsupportedOperationException("该动作不能生成联动文档");
+    }
+
     /** 只声明当前动作能登记的固定规则与允许使用的接口，不得写入、读取工作区或自行启用。 */
     default LocalRuleSpec localRuleSpec(ModuleInvocation invocation) { return null; }
 

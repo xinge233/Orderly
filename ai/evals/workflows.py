@@ -401,7 +401,7 @@ def run(selected):
                      12: revoke_after_preview, 15: workflow_single.series_boundary,
                      22: workflow_single.large_library_boundary, 42: workflow_pairs.import_boundary,
                      43: workflow_pairs.export_boundary, 35: workflow_pairs.link_boundary,
-                     28: workflow_pairs.watch_boundary}.get(number)
+                     28: workflow_pairs.watch_boundary, 56: workflow_triple.sync_boundary}.get(number)
             if extra:
                 fixture.begin()
                 extra(fixture)

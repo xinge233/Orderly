@@ -32,6 +32,21 @@ public interface ModuleRuntime {
      */
     Path resolveAuthorizedPath(String rootId, String relativePath);
 
+    /** 当前经人工确认的双归档目标。常规调用不持有该凭据。 */
+    default java.util.Optional<RuleArchive> ruleArchive(ModuleInvocation invocation) {
+        return java.util.Optional.empty();
+    }
+
+    /** 按服务端的既定目标和旧版本证明发布一份 Markdown；登记失败须自动恢复。 */
+    default java.util.Map<String, Object> publishRuleArchive(ModuleInvocation invocation, Runnable register) {
+        throw new UnsupportedOperationException("缺少双归档确认凭据");
+    }
+
+    /** 只撤销历史凭据所指向且未被用户修改的副本。 */
+    default void undoRuleArchive(ModuleInvocation invocation) {
+        throw new UnsupportedOperationException("缺少双归档回退凭据");
+    }
+
     /** 仅在宿主刚复核并确认的精确步骤中返回本地规则标识；不得凭模型参数伪造。 */
     default String confirmedRule(ModuleInvocation invocation) { return ""; }
 

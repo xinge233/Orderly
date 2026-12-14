@@ -296,7 +296,7 @@ public final class CalendarModule implements OrderlyModule {
                 case "calendar.event.reschedule", "calendar.reschedule" ->
                         rescheduleEvent(invocation, runtime);
                 case "calendar.event.cancel" -> cancelEvent(invocation, runtime);
-                case "calendar.rule.watch" -> runtime.registerLocalRule(invocation);
+                case "calendar.rule.watch", "calendar.rule.sync" -> runtime.registerLocalRule(invocation);
                 case "calendar.todo.create" -> createTodo(invocation, runtime);
                 case "calendar.todo.update" -> updateTodo(invocation, runtime);
                 case "calendar.todo.complete" -> changeTodoStatus(invocation, runtime, "COMPLETED");

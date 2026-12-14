@@ -5,6 +5,30 @@
   "order": 30,
   "actions": [
     {
+      "id": "calendar.rule.sync",
+      "title": "登记日程双归档同步规则（默认关闭）",
+      "description": "绑定已明确选择的一条单次日程，新建并只更新本规则创建的一对 Markdown 文档。已有同名文件或资料不接管。仅应用运行期间检查；须在联动规则面板另行启用，每次新建和改期同步均须确认。",
+      "risk": "WRITE",
+      "confirmationRequired": true,
+      "parameters": [
+        { "name": "eventId", "type": "string", "required": true, "description": "唯一单次日程 ID，同名要询问具体场次" },
+        { "name": "eventTitle", "type": "string", "required": true, "description": "原日程的准确标题" },
+        { "name": "startAt", "type": "string", "required": true, "description": "选择该场时的开始时间，含时区偏移" },
+        { "name": "rootId", "type": "string", "required": true, "description": "可写授权根 ID" },
+        { "name": "path", "type": "string", "required": true, "description": "该根内尚不存在的 .md 相对路径，父目录须存在" },
+        { "name": "category", "type": "string", "required": true, "description": "已有的完整资料分类名" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["ruleId", "enabled", "summary"],
+        "properties": {
+          "ruleId": { "type": "string" },
+          "enabled": { "type": "boolean" },
+          "summary": { "type": "string" }
+        }
+      }
+    },
+    {
       "id": "calendar.rule.watch",
       "title": "登记新文件转待办规则（默认关闭）",
       "description": "仅登记关闭的规则。请用户到日程的联动规则面板启用；只在本次应用运行期间观察授权子目录直接新增的普通文件，不处理已有或嵌套文件，后续每个待办仍需逐次确认。",

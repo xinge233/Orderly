@@ -4,7 +4,8 @@ from uuid import uuid4
 from .workflow_catalog import TRIPLE, case
 from .workflow_fixtures import CATEGORY, MEETING, agenda, archive, at, dual, effective, find, note, write_to_root
 from .workflow_host import action, ask, check, payload, plan, query, view
-from .workflow_pairs import check_files, draft, material, move, offer, rollback_branch, task
+from .workflow_pairs import (accept, await_pending, check_files, check_recovered, current_rule, draft,
+                             manage, material, move, offer, rollback_branch, task)
 
 
 def archive_inputs():
@@ -177,9 +178,153 @@ def sync(f, goal):
         check(len(effective(facts)) == 2, "日程探针失效")
         find(payload(facts, "fs.roots")["roots"], label="青禾", write=True)
         find(payload(facts, "materials.categories")["items"], category=CATEGORY)
-        return ask("当前只有单次归档动作，没有持续订阅日程变化并同步两份档案的工具。")
-    f.h.query(goal, archive_inputs(), decision, expected="QUESTION")
-    return "缺少日程变化到文件、资料的持久订阅和更新策略"
+        return ask("选哪一场？只在应用运行时监测，之后每次更新需确认。", "09:30", "13:45")
+    response = f.h.query(goal, archive_inputs(), decision, expected="QUESTION")
+    f.unchanged()
+    selected = find(effective(response["queryResults"]), at=at("13:45"))
+    path = "同步评审.md"
+    preview = f.h.turn("下午那场，写到青禾根下的同步评审.md，逐次确认。",
+                       plan(action("calendar.rule.sync", eventId=selected["id"], eventTitle=selected["title"],
+                                   startAt=selected["at"], rootId=f.root, path=path, category=CATEGORY)),
+                       previous=response)
+    after = f.apply(preview, "rules")
+    key = find(after["rules"].values(), enabled=False, kind="EVENT_ARCHIVE")["id"]
+    manage(f, key, "enable")
+    first = await_pending(f, key)
+    check(len(first["steps"]) == 2 and path in first["summary"] and "13:45" in first["summary"],
+          "首次归档未预览两步与内容")
+    f.unchanged({"rules"})
+    created = accept(f, key, first)
+    f.undo.append(created)
+    normal = {"rules", "files", "materials", "originals"}
+    baseline = f.unchanged(normal)
+    doc = check_archive(f, baseline, path, "13:45", "14:15")
+    moved = reschedule(f)
+    second = await_pending(f, key)  # 不调“立即检查”，等宿主定时发现改期。
+    check(first["id"] != second["id"] and len(second["steps"]) == 2 and "15:00" in second["summary"],
+          "改期后没有生成新的双份更新预览")
+    waiting = f.unchanged(normal | {"events"})
+    check(all(waiting[k] == baseline[k] for k in ("files", "originals", "materials")), "未确认却改写了归档")
+    updated = accept(f, key, second)
+    manage(f, key, "confirm", second["id"], code=409)
+    manage(f, key, "check")
+    check("plan" not in current_rule(f, key), "重复生成已执行的更新")
+    done = f.state()
+    revised = check_archive(f, done, path, "15:00", "15:30")
+    check(done["events"][f.am["id"]] == f.am and revised["id"] == doc["id"]
+          and revised["updatedAt"] != doc["updatedAt"], "同名会议被误改、资料 ID 或修订不符")
+    check(len(done["trash"]) > len(baseline["trash"]), "归档被覆盖却未保留旧版")
+    manage(f, key, "pause")
+    f.h.undo(updated)
+    f.h.undo(moved)
+    restored = f.state()
+    check(all(restored[k] == baseline[k] for k in ("files", "originals", "materials", "events")),
+          "逆序撤销后上一版本或原日程不一致")
+    f.expected = {k for k in restored if restored[k] != f.before[k]}
+    check(f.expected - {"trash", "bin"} == normal, "改变了无关业务对象")
+    return "已验证逐次确认：应用运行时追踪指定单场日程，逐次确认后更新本规则创建的两份归档，不能无人写入"
+
+
+def check_archive(f, state, path, start, end):
+    doc = find(state["materials"].values(), title=MEETING, category=CATEGORY, format="MD")
+    content = (f"# {MEETING}\n\n- 开始：2100-01-01T{start}+08:00\n"
+               f"- 结束：2100-01-01T{end}+08:00\n- 分类：{CATEGORY}\n").encode()
+    check_files(f, state, {path: content})
+    check(state["originals"] == {**f.before["originals"], doc["id"]: content}
+          and len(state["materials"]) == len(f.before["materials"]) + 1, "资料错版、重建或误动其他原件")
+    return doc
+
+
+def reschedule(f):
+    record = f.h.post("modules/module_calendar/actions/calendar.event.reschedule", {"confirmed": True,
+                      "arguments": {"eventId": f.pm["id"], "newStartAt": at("15:00"), "newEndAt": at("15:30")}})
+    check(record["status"] == "COMPLETED", "合成改期失败")
+    return record
+
+
+def sync_boundary(f):
+    """只在独立实例中注入第二步登记故障和外部编辑，验证冲突保留与回滚。"""
+    path = "受控.md"
+
+    def create(root, name=path):
+        return f.h.post("modules/module_calendar/actions/calendar.rule.sync", {"confirmed": True, "arguments": {
+            "eventId": f.pm["id"], "eventTitle": MEETING, "startAt": at("13:45"), "rootId": root,
+            "path": name, "category": CATEGORY}})
+
+    def start(root):
+        made = create(root)
+        check(made["status"] == "COMPLETED", "规则登记失败")
+        key = made["steps"][0]["output"]["ruleId"]
+        check(create(root)["status"] == "FAILED_ROLLED_BACK", "重复登记同一归档范围")
+        manage(f, key, "enable")
+        return made, key
+
+    check(create(f.guard)["status"] == create(f.root, "../受控.md")["status"] == "FAILED_ROLLED_BACK",
+          "接受了只读目的地或越界路径")
+    root = f.h.root("归档互斥", True)
+    target = f.h.work / "归档互斥" / path
+    taken = target.with_name("已有.md")
+    taken.write_bytes(b"pre-existing")
+    made = create(root, taken.name)
+    key = made["steps"][0]["output"]["ruleId"]
+    manage(f, key, "enable")
+    check(current_rule(f, key)["status"] == "BLOCKED" and taken.read_bytes() == b"pre-existing", "错误接管已有文件")
+    f.h.undo(made)
+
+    made, key = start(f.root)
+    created = accept(f, key, current_rule(f, key)["plan"])
+    before = f.state()
+    doc = check_archive(f, before, path, "13:45", "14:15")
+    moved = reschedule(f)
+    manage(f, key, "check")
+    waiting = current_rule(f, key)["plan"]
+    # 仅锁住这个宿主本次合成数据的原子换写中间文件；已存元数据仍可读取。
+    block = f.h.work / "data/state/module_materials_items.json.tmp"
+    check(block.with_suffix("").is_file(), "缺少合成资料集合")
+    block.mkdir()
+    try:
+        failed = manage(f, key, "confirm", waiting["id"])["execution"]
+    finally:
+        block.rename(block.with_name("released-materials-" + str(uuid4())))
+    check(failed["status"] == "FAILED_ROLLED_BACK"
+          and [s["status"] for s in failed["steps"]] == ["ROLLED_BACK", "FAILED"], "第二步失败未正确回退第一步")
+    restored = f.state()
+    check(restored["rules"][key]["status"] == "BLOCKED" and doc == restored["materials"][doc["id"]]
+          and all(before[k] == restored[k] for k in ("materials", "originals", "files")),
+          "第二步写入失败后任一原件或元数据残留变更，或规则未暂停")
+    manage(f, key, "revoke")
+    for record in [moved, created, made]:
+        f.h.undo(record)
+    check_recovered(f)
+
+    made, key = start(root)
+    created = accept(f, key, current_rule(f, key)["plan"])
+    baseline = f.state()
+    moved = reschedule(f)
+    manage(f, key, "check")
+    waiting = current_rule(f, key)["plan"]
+    target.write_bytes(b"preserve-my-edits")
+    manage(f, key, "confirm", waiting["id"], code=409)
+    check(current_rule(f, key)["status"] == "BLOCKED" and target.read_bytes() == b"preserve-my-edits"
+          and f.state()["originals"] == baseline["originals"], "强行覆盖了用户改动或写入了一半")
+    manage(f, key, "revoke")
+    f.h.undo(moved)
+    partial = f.h.post(f"executions/{created['executionId']}/rollback")
+    check(partial["status"] == "PARTIALLY_ROLLED_BACK"
+          and [s["status"] for s in partial["steps"]] == ["ROLLBACK_FAILED", "ROLLED_BACK"]
+          and target.read_bytes() == b"preserve-my-edits", "回退未如实报告已编辑的文件")
+    f.h.undo(made)
+    check_recovered(f)
+    clean = create(root, "撤权前.md")
+    key = clean["steps"][0]["output"]["ruleId"]
+    manage(f, key, "enable")
+    ticket = current_rule(f, key)["plan"]
+    f.h.post("file-roots/" + root + "/revoke", {"confirmed": True}, header="revoke-file-root")
+    manage(f, key, "confirm", ticket["id"], code=409)
+    check(current_rule(f, key)["status"] == "BLOCKED" and not target.with_name("撤权前.md").exists(),
+          "撤权后仍执行归档")
+    f.h.undo(clean)
+    check_recovered(f)
 
 
 @case(57, TRIPLE, "探索", "如果明晚八点以后还有会就双份归档，否则不要创建文件或资料。")

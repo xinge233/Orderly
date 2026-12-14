@@ -157,7 +157,13 @@ public final class FileModule implements OrderlyModule {
     ) {
         return switch (invocation.actionId()) {
             case "fs.mkdir" -> rollbackMkdir(snapshot, runtime);
-            case "fs.write", "fs.upload" -> rollbackWrite(snapshot, executionOutput, runtime);
+            case "fs.write", "fs.upload" -> {
+                if (executionOutput.containsKey("ruleArchive")) {
+                    runtime.undoRuleArchive(invocation);
+                    yield ModuleResult.completed("仅回退本次联动归档文件");
+                }
+                yield rollbackWrite(snapshot, executionOutput, runtime);
+            }
             case "fs.move" -> rollbackMove(snapshot, runtime);
             case "fs.copy" -> rollbackCopy(invocation, snapshot, executionOutput, runtime);
             case "fs.trash" -> rollbackTrash(executionOutput, runtime);
@@ -233,6 +239,15 @@ public final class FileModule implements OrderlyModule {
             throw new IllegalArgumentException("覆盖文件时必须明确提供文本内容");
         }
         String content = Objects.requireNonNullElse(suppliedContent, "").toString();
+        var archive = runtime.ruleArchive(invocation);
+        if (archive.isPresent()) {
+            var target = archive.get();
+            if (!target.documentId().isEmpty() || !content.equals(target.text()) || overwrite == target.creating())
+                throw new IllegalArgumentException("归档文件与确认计划不一致");
+            var proof = runtime.publishRuleArchive(invocation, () -> {});
+            return new ModuleResult("已同步归档文件：" + path, Map.of("rootId", rootId, "path", path,
+                    "size", content.getBytes(java.nio.charset.StandardCharsets.UTF_8).length, "ruleArchive", proof));
+        }
         Path target = resolve(runtime, rootId, path);
         if (rootId.isBlank()) {
             if (overwrite) {

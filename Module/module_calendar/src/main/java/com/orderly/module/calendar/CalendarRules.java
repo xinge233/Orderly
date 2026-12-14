@@ -20,6 +20,24 @@ final class CalendarRules {
                     "files", new Tool("module_fs", "fs.list", true),
                     "todo", new Tool(CalendarModule.MODULE_ID, "calendar.todo.create", false)));
         }
+        if ("calendar.rule.sync".equals(call.actionId())) {
+            String root = required(call, "rootId");
+            String path = required(call, "path");
+            String id = required(call, "eventId");
+            String title = required(call, "eventTitle");
+            String start = required(call, "startAt");
+            String category = required(call, "category");
+            return new LocalRuleSpec("EVENT_ARCHIVE", "单场「" + title + "」" + start + " → " + root + " / " + path
+                    + " 与资料分类「" + category + "」。先创建，改期仅更新本规则创建且未被改动的两份归档，逐次确认。",
+                    id + ":" + root + ":" + path.toLowerCase(Locale.ROOT), Map.of(
+                    "events", new Tool(CalendarModule.MODULE_ID, "calendar.list", true),
+                    "files", new Tool("module_fs", "fs.list", true),
+                    "file", new Tool("module_fs", "fs.write", false),
+                    "documents", new Tool("module_materials", "materials.search", true),
+                    "categories", new Tool("module_materials", "materials.categories", true),
+                    "document", new Tool("module_materials", "materials.createCalendarMarkdown", false),
+                    "edit", new Tool("module_materials", "materials.update", false)));
+        }
         return null;
     }
 

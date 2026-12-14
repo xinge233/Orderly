@@ -123,6 +123,8 @@ public final class MaterialsModule implements OrderlyModule {
             ModuleInvocation invocation,
             ModuleRuntime runtime
     ) {
+        if ("materials.createCalendarMarkdown".equals(invocation.actionId()) && runtime.ruleArchive(invocation).isPresent())
+            return Map.of("targeted", true);
         if ("materials.importFile".equals(invocation.actionId()) || "materials.exportOriginal".equals(invocation.actionId())) {
             runtime.requireOriginalReview(invocation);
             return Map.of("createsOnly", true);
@@ -291,9 +293,9 @@ public final class MaterialsModule implements OrderlyModule {
                     castItems(snapshot.get("items")),
                     runtime
             );
-            case "materials.createCalendarMarkdown" -> rollbackCreatedMarkdown(
-                    invocation, executionOutput, runtime
-            );
+            case "materials.createCalendarMarkdown" -> executionOutput.containsKey("ruleArchive")
+                    ? rollbackRuleDocument(invocation, executionOutput, runtime)
+                    : rollbackCreatedMarkdown(invocation, executionOutput, runtime);
             case "materials.trash" -> rollbackTrash(
                     executionOutput,
                     castItems(snapshot.get("items")),
@@ -349,8 +351,10 @@ public final class MaterialsModule implements OrderlyModule {
         );
     }
 
-    /** 使用已确认的结构化日程字段生成模块自有 Markdown 文件。 */
-    private ModuleResult createCalendarMarkdown(ModuleInvocation invocation, ModuleRuntime runtime) {
+    @Override
+    public String renderRuleDocument(ModuleInvocation invocation) {
+        requireModule(invocation);
+        if (!"materials.createCalendarMarkdown".equals(invocation.actionId())) throw new IllegalArgumentException("非归档动作");
         String title = singleLine(required(invocation, "title"), "日程标题", MAX_TITLE);
         String category = singleLine(required(invocation, "category"), "分类", MAX_CATEGORY);
         OffsetDateTime start = OffsetDateTime.parse(required(invocation, "startAt"));
@@ -358,15 +362,95 @@ public final class MaterialsModule implements OrderlyModule {
         if (end.isBefore(start)) {
             throw new IllegalArgumentException("日程结束时间不能早于开始时间");
         }
-        String content = "# " + markdownText(title) + "\n\n"
+        return "# " + markdownText(title) + "\n\n"
                 + "- 开始：" + start + "\n"
                 + "- 结束：" + end + "\n"
                 + "- 分类：" + markdownText(category) + "\n";
+    }
+
+    /** 使用已确认的结构化日程字段生成模块自有 Markdown 文件。 */
+    private ModuleResult createCalendarMarkdown(ModuleInvocation invocation, ModuleRuntime runtime) {
+        String content = renderRuleDocument(invocation);
+        String title = required(invocation, "title");
+        String category = required(invocation, "category");
+        OffsetDateTime start = OffsetDateTime.parse(required(invocation, "startAt"));
+        var archive = runtime.ruleArchive(invocation);
+        if (archive.isPresent()) return syncRuleDocument(invocation, runtime, archive.get(), content);
         return storeMaterial(
                 invocation, runtime, title, "日程-" + start.toLocalDate() + ".md",
                 "md", category, "", List.of(), "text/markdown",
                 target -> runtime.createTextFile(target, content), "已创建日程资料："
         );
+    }
+
+    /** 只有经宿主绑定的规则确认步骤可复用历史资料 ID。普通创建不能指定或接管它。 */
+    private ModuleResult syncRuleDocument(ModuleInvocation call, ModuleRuntime runtime,
+            com.orderly.kernel.RuleArchive archive, String content) {
+        if (!content.equals(archive.text())) throw new IllegalArgumentException("文档内容与计划不一致");
+        String id = safeId(archive.documentId());
+        String title = required(call, "title");
+        String category = required(call, "category");
+        String location = "files/" + id + "/file.md";
+        var rows = new ArrayList<>(runtime.readItems(ITEMS));
+        int index = findById(rows, id);
+        boolean conflict = rows.stream().anyMatch(row -> "ACTIVE".equals(row.get("status"))
+                && !id.equals(row.get("id")) && title.equalsIgnoreCase(text(row.get("title")))
+                && category.equalsIgnoreCase(text(row.get("category"))));
+        if (conflict || archive.creating() != (index < 0)) throw new IllegalStateException("重名资料或归档归属已变化");
+        Map<String, Object> before = index < 0 ? Map.of() : rows.get(index);
+        if (!archive.creating() && (!archive.expectedRevision().equals(before.get("updatedAt"))
+                || !location.equals(before.get("storagePath")) || !"ACTIVE".equals(before.get("status"))
+                || !title.equals(before.get("title")) || !category.equals(before.get("category"))))
+            throw new IllegalStateException("归档资料已被改动，保留现状");
+        var row = new LinkedHashMap<String, Object>(before);
+        String now = Instant.now().toString();
+        if (archive.creating()) {
+            row.put("id", id);
+            row.put("title", title);
+            row.put("description", "");
+            row.put("category", category);
+            row.put("tags", List.of());
+            row.put("format", "MD");
+            row.put("contentType", "text/markdown");
+            row.put("storagePath", location);
+            row.put("status", "ACTIVE");
+            row.put("createdAt", now);
+        }
+        row.put("updatedAt", now);
+        row.put("fileName", "日程-" + OffsetDateTime.parse(required(call, "startAt")).toLocalDate() + ".md");
+        row.put("sizeBytes", content.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+        if (index < 0) rows.add(Map.copyOf(row)); else rows.set(index, Map.copyOf(row));
+        var proof = runtime.publishRuleArchive(call, () -> runtime.writeItems(ITEMS, rows));
+        return new ModuleResult("已同步日程归档资料：" + title,
+                Map.of("item", Map.copyOf(row), "previousItem", before, "ruleArchive", proof));
+    }
+
+    private ModuleResult rollbackRuleDocument(ModuleInvocation call, Map<String, Object> output, ModuleRuntime runtime) {
+        var current = nestedMap(output, "item");
+        var before = nestedMap(output, "previousItem");
+        String id = safeId(text(current.get("id")));
+        var original = runtime.readItems(ITEMS);
+        var rows = new ArrayList<>(original);
+        int index = findById(rows, id);
+        if (index < 0 || !rows.get(index).equals(current)) throw new IllegalStateException("资料已编辑，拒绝回退");
+        if (before.isEmpty()) {
+            if (runtime.readItems(RELATIONS).stream().anyMatch(row ->
+                    id.equals(row.get("sourceItemId")) || id.equals(row.get("targetItemId"))))
+                throw new IllegalStateException("资料已有关系，保留当前资料");
+            rows.remove(index);
+        } else rows.set(index, before);
+        runtime.writeItems(ITEMS, rows);
+        try {
+            runtime.undoRuleArchive(call);
+        } catch (RuntimeException failure) {
+            try { runtime.writeItems(ITEMS, original); }
+            catch (RuntimeException recovery) {
+                failure.addSuppressed(recovery);
+                throw new IllegalStateException("归档回退失败，请核对资料登记和文档版本", failure);
+            }
+            throw failure;
+        }
+        return ModuleResult.completed("已回退本次归档资料");
     }
 
     /** 文件与资料记录由同一动作创建，失败时只回收本次创建的目录。 */
