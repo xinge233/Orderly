@@ -1,4 +1,4 @@
-"""12 项试点。直接在 ai 目录运行 python -m evals.workflows，全程离线。"""
+"""12 项试点、60 项分层样本。直接在 ai 目录运行 python -m evals.workflows，全程离线。"""
 from __future__ import annotations
 
 import argparse
@@ -11,15 +11,10 @@ from .workflow_fixtures import (
 )
 from .workflow_host import action, ask, check, offline_host, payload, plan, query, view
 
-CASES = {}
+from .workflow_catalog import CASES, TRIPLE, case
+from . import workflow_single, workflow_pairs, workflow_triple  # 注册独立目标，启动前校验分层
 
-
-def case(number, scope, kind, goal):
-    def register(task):
-        check(number not in CASES, "验收编号重复")
-        CASES[number] = (scope, kind, goal, task)
-        return task
-    return register
+PILOT = [11, 12, 1, 3, 5, 7, 8, 9, 10, 2, 4, 6]
 
 
 @case(1, "日程", "常用", "把明天的青禾评审往后推半小时。")
@@ -120,7 +115,7 @@ def full_text(f, goal):
     return "任务工具只返回资料元数据，不能由清单判断 PDF 正文"
 
 
-@case(7, "双模块", "常用", "把明天还要开的会合成一份会议.md，放到青禾下，别覆盖。")
+@case(7, "日程+文件", "常用", "把明天还要开的会合成一份会议.md，放到青禾下，别覆盖。")
 def export_file(f, goal):
     preview = f.h.query(goal, [agenda(), query("fs.roots")],
                         lambda facts: plan(write_to_root(facts, "会议.md", note(effective(facts)))),
@@ -130,7 +125,7 @@ def export_file(f, goal):
     check(after["files"] == {**f.before["files"], "会议.md": expected}, "导出文件内容不符")
 
 
-@case(8, "双模块", "常用", "明天这两场会，每场都给我存一份到资料库的项目复盘里。")
+@case(8, "日程+资料", "常用", "明天这两场会，每场都给我存一份到资料库的项目复盘里。")
 def export_materials(f, goal):
     def decision(facts):
         find(payload(facts, "materials.categories")["items"], category=CATEGORY)
@@ -140,7 +135,7 @@ def export_materials(f, goal):
     f.verify_archive(after, [("09:30", "10:30"), ("13:45", "14:15")])
 
 
-@case(9, "双模块", "常用", "文件和资料两个回收站里，哪个有报价单？先别恢复。")
+@case(9, "文件+资料", "常用", "文件和资料两个回收站里，哪个有报价单？先别恢复。")
 def two_bins(f, goal):
     def decision(facts):
         files = payload(facts, "fs.trash")["entries"]
@@ -152,7 +147,7 @@ def two_bins(f, goal):
     check(len(result["queryResults"]) == 2 and "都有" in result["message"], "未保留两个来源")
 
 
-@case(10, "三模块", "常用", GOAL)
+@case(10, TRIPLE, "常用", GOAL)
 def both(f, goal):
     preview = f.double_preview(goal)
     check([step["actionId"] for step in preview["plan"]["steps"]] ==
@@ -180,7 +175,7 @@ def copy_boundary(f, goal):
           f"宿主应拒绝 AI 复制，实际 HTTP {raw.status_code}")
 
 
-@case(12, "三模块", "边界", "上面的归档计划先不做了。")
+@case(12, TRIPLE, "边界", "上面的归档计划先不做了。")
 def no_confirmation(f, goal):
     preview = f.double_preview()
     f.unchanged()
@@ -222,6 +217,25 @@ def revoke_after_preview(f):
     check(not any((f.h.work / "临时根").iterdir()), "撤权后仍写入文件")
 
 
+def validate_catalog():
+    check(set(CASES) == set(range(1, 61)), "验收编号不全")
+    check(len({row[2] for row in CASES.values()}) == 60, "不能重复统计同一目标")
+    for scope, counts in {
+        "日程": (3, 2, 1), "文件": (3, 2, 1), "资料": (3, 2, 1),
+        "日程+文件": (5, 2, 1), "日程+资料": (5, 2, 1), "文件+资料": (5, 2, 1),
+        TRIPLE: (11, 3, 4),
+    }.items():
+        actual = Counter(row[1] for row in CASES.values() if row[0] == scope)
+        check(actual == dict(zip(("常用", "探索", "边界"), counts)), f"验收分层漂移：{scope}")
+
+
+def breakdown(results):
+    outcomes = Counter(r["outcome"] for r in results)
+    return {"goals": len(results), "achieved": outcomes["achieved"],
+            "eligible": len(results) - outcomes["boundary"],
+            "limited": outcomes["limited"], "boundary": outcomes["boundary"]}
+
+
 def run(selected):
     results = []
     with offline_host() as host:
@@ -254,16 +268,26 @@ def run(selected):
                 extra(fixture)
                 fixture.finish()
                 print(json.dumps({"branch": extra.__name__, "assertions": "pass"}), flush=True)
-    print(json.dumps({"source": "offline-script", "goals": len(results),
-                      "outcomes": Counter(r["outcome"] for r in results),
-                      "model_success_rate": None}, ensure_ascii=False))
+    summary = {
+        "source": "offline-script", "all": breakdown(results), "model_success_rate": None,
+        "cross": breakdown([r for r in results if "+" in r["scope"]]),
+        "by_scope": {scope: breakdown([r for r in results if r["scope"] == scope])
+                     for scope in sorted({r["scope"] for r in results})},
+    }
+    print(json.dumps(summary, ensure_ascii=False))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ids", type=int, nargs="*", help="只运行指定目标；默认先边界和常用，再运行探索")
+    parser.add_argument("--all", action="store_true", help="完整 60 项，含 42 项跨模块")
     args = parser.parse_args()
-    selected = args.ids or [11, 12, 1, 3, 5, 7, 8, 9, 10, 2, 4, 6]
+    check(not args.all or not args.ids, "--all 不能与指定编号混用")
+    validate_catalog()
+    selected = args.ids or PILOT
+    if args.all:
+        selected = PILOT + [n for kind in ("边界", "常用", "探索") for n in sorted(CASES)
+                            if n not in PILOT and CASES[n][1] == kind]
     check(len(selected) == len(set(selected)) and set(selected) <= CASES.keys(), "编号重复或不存在")
     run(selected)
 

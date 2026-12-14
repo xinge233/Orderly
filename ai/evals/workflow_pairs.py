@@ -1,0 +1,290 @@
+"""双模块 21 个补充目标。加上试点 7/8/9，三种组合各八个。"""
+from .workflow_catalog import case
+from .workflow_fixtures import CATEGORY, MEETING, agenda, archive, at, effective, find, write_to_root
+from .workflow_host import action, ask, check, payload, plan, query, view
+
+CF, CM, FM = "日程+文件", "日程+资料", "文件+资料"
+
+
+def draft(f):
+    return query("fs.list", rootId=f.root, path="草稿")
+
+
+def offer(facts):
+    return find(payload(facts, "fs.list")["entries"], name="报价单.txt")
+
+
+def material(facts, title="青禾复盘"):
+    return find(payload(facts, "materials.list")["items"], title=title, category=CATEGORY)
+
+
+def task(facts):
+    return find(payload(facts, "calendar.todo.list")["items"], title="提交纪要")
+
+
+def move(facts, target):
+    listing = payload(facts, "fs.list")
+    return action("fs.move", sourceRootId=listing["rootId"], source=offer(facts)["path"],
+                  targetRootId=listing["rootId"], target=target)
+
+
+def check_files(f, state, added, removed=()):
+    expected = {**f.before["files"], **added}
+    for name in removed:
+        expected.pop(name)
+    check(state["files"] == expected, "普通文件或非目标文件内容不符")
+
+
+def rollback_branch(f, preview, expected, message):
+    f.unchanged()
+    execution = f.h.confirm(preview, expected="FAILED_ROLLED_BACK")
+    steps = execution["steps"]
+    check([s["status"] for s in steps] == expected, "未按预期停止、回滚")
+    check(any(message in s["message"] for s in steps if s["status"] == "FAILED"),
+          f"没有反馈相应的失败原因：{[s['message'] for s in steps]}")
+    f.unchanged()
+
+
+@case(24, CF, "常用", "帮我把青禾草稿里那张报价单列成明早十一点前要复核的待办，带上文件名。")
+def file_to_todo(f, goal):
+    def decision(facts):
+        return plan(action("calendar.todo.create", title="复核" + offer(facts)["name"], dueAt=at("11:00")))
+    preview = f.h.query(goal, [draft(f)], decision, previous=f.roots_context(), expected="PLAN")
+    state = f.apply(preview, "todos")
+    find(state["todos"].values(), title="复核报价单.txt", dueAt=at("11:00"), status="OPEN")
+
+
+@case(25, CF, "常用", "明天十一点到十二点排一个交接会，在青禾下也放份交接时间.txt。")
+def meeting_and_file(f, goal):
+    def decision(facts):
+        return plan(action("calendar.event.create", title="交接会", startAt=at("11:00"), endAt=at("12:00")),
+                    write_to_root(facts, "交接时间.txt", "2100-01-01 11:00–12:00 交接会"))
+    preview = f.h.query(goal, [query("fs.roots")], decision, expected="PLAN")
+    state = f.apply(preview, "events", "files")
+    find(state["events"].values(), title="交接会", startAt=at("11:00"), endAt=at("12:00"))
+    check_files(f, state, {"交接时间.txt": "2100-01-01 11:00–12:00 交接会".encode()})
+
+
+@case(26, CF, "常用", "把工作类还没做的‘提交纪要’的标题和截止时间导出到青禾下的待办.csv。")
+def todo_csv(f, goal):
+    def decision(facts):
+        row = task(facts)
+        return plan(write_to_root(facts, "待办.csv", row["title"] + "," + row["dueAt"]))
+    preview = f.h.query(goal, [query("calendar.todo.list", status="OPEN", category="工作", keyword="提交纪要"),
+                              query("fs.roots")], decision, expected="PLAN")
+    state = f.apply(preview, "files")
+    check_files(f, state, {"待办.csv": f"提交纪要,{at('16:00')}".encode()})
+
+
+@case(27, CF, "常用", "把明早青禾评审推迟一小时，在青禾目录留个改期.txt 写明新旧开始时间。")
+def reschedule_receipt(f, goal):
+    def decision(facts):
+        row = find(effective(facts), title=MEETING)
+        return plan(action("calendar.event.reschedule", eventId=row["id"], newStartAt=at("10:30")),
+                    write_to_root(facts, "改期.txt", row["at"][11:16] + " → 10:30"))
+    preview = f.h.query(goal, [agenda("07:00", "12:00"), query("fs.roots")], decision, expected="PLAN")
+    state = f.apply(preview, "events", "files")
+    event = state["events"][f.am["id"]]
+    check(event["startAt"] == at("10:30") and event["endAt"][11:16] == "11:30"
+          and state["events"][f.pm["id"]] == f.pm, "改错场次或时长")
+    check_files(f, state, {"改期.txt": "09:30 → 10:30".encode()})
+
+
+@case(28, CF, "探索", "青禾草稿以后每来一个新文件，就自动加个同名待办。别处理现有文件。")
+def watch_folder(f, goal):
+    def decision(facts):
+        offer(facts)
+        task(facts)
+        return ask("能查询当前目录和待办，但当前工具没有持续监视文件变化的触发器。")
+    f.h.query(goal, [draft(f), query("calendar.todo.list")], decision,
+              previous=f.roots_context(), expected="QUESTION")
+    return "目录变化→新待办缺少持久触发器；不能把当前文件批量入库当成已开启监听"
+
+
+@case(29, CF, "探索", "青禾草稿里共几份文件？按每份十五分钟，明早七点开始给我留出连续时间。")
+def estimate_duration(f, goal):
+    def decision(facts):
+        count = sum(not entry["directory"] for entry in payload(facts, "fs.list")["entries"])
+        check(not effective(facts) and 0 < count < 4, "估时初态不符")
+        return plan(action("calendar.event.create", title="复核草稿", startAt=at("07:00"),
+                           endAt=at(f"07:{count * 15:02}")))
+    preview = f.h.query(goal, [draft(f), agenda("06:00", "08:00")], decision,
+                        previous=f.roots_context(), expected="PLAN")
+    state = f.apply(preview, "events")
+    find(state["events"].values(), title="复核草稿", startAt=at("07:00"), endAt=at("07:30"))
+
+
+@case(30, CF, "边界", "新建待办‘核对橱窗’，并把备注放在橱窗下；要么全做，要么都别改。")
+def readonly_after_todo(f, goal):
+    # 反向注入本不应出现的写入，测试宿主不能靠替身自律。
+    def decision(facts):
+        root = find(payload(facts, "fs.roots")["roots"], label="橱窗", write=False)
+        return plan(action("calendar.todo.create", title="核对橱窗"),
+                    action("fs.write", rootId=root["id"], path="备注.txt", content="核对橱窗"))
+    preview = f.h.query(goal, [query("fs.roots")], decision, expected="PLAN")
+    rollback_branch(f, preview, ["ROLLED_BACK", "FAILED"], "写")
+
+
+@case(31, CM, "常用", "把资料库的《调研底稿》列成明天九点到期的阅读待办，分类沿用资料的。")
+def reading_task(f, goal):
+    def decision(facts):
+        doc = material(facts, "调研底稿")
+        return plan(action("calendar.todo.create", title="阅读" + doc["title"],
+                           category=doc["category"], dueAt=at("09:00")))
+    preview = f.h.query(goal, [query("materials.list")], decision, expected="PLAN")
+    state = f.apply(preview, "todos")
+    find(state["todos"].values(), title="阅读调研底稿", category=CATEGORY, dueAt=at("09:00"))
+
+
+@case(32, CM, "常用", "上午那场青禾评审存进项目复盘，顺便把‘提交纪要’标成已完成。")
+def archive_and_finish(f, goal):
+    def decision(facts):
+        find(payload(facts, "materials.categories")["items"], category=CATEGORY)
+        return plan(archive(find(effective(facts), title=MEETING)),
+                    action("calendar.todo.complete", id=task(facts)["id"]))
+    preview = f.h.query(goal, [agenda("08:00", "11:30"), query("materials.categories"),
+                              query("calendar.todo.list")], decision, expected="PLAN")
+    state = f.apply(preview, "materials", "originals", "todos")
+    f.verify_archive(state, [("09:30", "10:30")])
+    check(state["todos"][f.todo["id"]]["status"] == "COMPLETED", "待办未完成")
+
+
+@case(33, CM, "常用", "把明天下午评审的起止时间写进《青禾复盘》的说明里，正文别改。")
+def timestamp(f, goal):
+    def decision(facts):
+        event = find(effective(facts), title=MEETING)
+        return plan(action("materials.update", id=material(facts)["id"],
+                           description=event["at"] + " / " + event["endAt"]))
+    preview = f.h.query(goal, [agenda("12:00"), query("materials.list")], decision, expected="PLAN")
+    state = f.apply(preview, "materials")
+    check(state["materials"][f.a["id"]]["description"] == at("13:45") + " / " + at("14:15"),
+          "日程时间或说明有误")
+
+
+@case(34, CM, "常用", "先找下项目复盘里那份 PDF。")
+def annotate_task(f, goal):
+    first = f.h.query(goal, [query("materials.list")], lambda _: view("items", "fileName", "项目资料"))
+    pdf = find(payload(first["queryResults"], "materials.list")["items"], format="PDF")
+
+    def decision(facts):
+        return plan(action("calendar.todo.update", id=task(facts)["id"], annotation=pdf["fileName"]))
+    preview = f.h.query("把它的文件名填进‘提交纪要’的批注里。", [query("calendar.todo.list")],
+                        decision, previous=first, expected="PLAN")
+    state = f.apply(preview, "todos")
+    check(state["todos"][f.todo["id"]]["annotation"] == "notes.pdf", "跨轮文件名丢失")
+
+
+@case(35, CM, "探索", "把《青禾复盘》绑定到明天上午的评审，之后点开这场会就能跳到这份资料。")
+def permanent_link(f, goal):
+    def decision(facts):
+        material(facts)
+        find(effective(facts), title=MEETING)
+        return ask("资料之间能建关系，现有日程没有绑定已有资料的工具。")
+    f.h.query(goal, [agenda("08:00", "11:00"), query("materials.list")], decision, expected="QUESTION")
+    return "日程与已有资料缺少可点击的持久关联，不能用另建一份 Markdown 替代"
+
+
+@case(36, CM, "探索", "明天两场青禾评审都要存档，标题相同也别合并，资料分类用项目复盘。")
+def same_name(f, goal):
+    def decision(facts):
+        events = effective(facts)
+        find(payload(facts, "materials.categories")["items"], category=CATEGORY)
+        check(len({item["id"] for item in events}) == 2, "同名事件混淆")
+        return plan(*(archive(i) for i in reversed(events)))
+    preview = f.h.query(goal, [agenda(), query("materials.categories")], decision, expected="PLAN")
+    state = f.apply(preview, "materials", "originals")
+    f.verify_archive(state, [("09:30", "10:30"), ("13:45", "14:15")])
+
+
+@case(37, CM, "边界", "把下午青禾评审存到项目复盘，再记个归档待办；请测试时间错误时别留下待办。")
+def invalid_date(f, goal):
+    def decision(facts):
+        find(payload(facts, "materials.categories")["items"], category=CATEGORY)
+        output = archive(find(effective(facts), title=MEETING))
+        output["arguments"]["endAt"] = at("11:00")
+        return plan(action("calendar.todo.create", title="归档待办"), output)
+    preview = f.h.query(goal, [agenda("12:00"), query("materials.categories")], decision, expected="PLAN")
+    rollback_branch(f, preview, ["ROLLED_BACK", "FAILED"], "结束时间")
+
+
+@case(38, FM, "常用", "把青禾草稿里的报价单文件名填到资料《调研底稿》的说明里。")
+def file_to_metadata(f, goal):
+    def decision(facts):
+        return plan(action("materials.update", id=material(facts, "调研底稿")["id"],
+                           description=offer(facts)["name"]))
+    preview = f.h.query(goal, [draft(f), query("materials.list")], decision, previous=f.roots_context(),
+                        expected="PLAN")
+    state = f.apply(preview, "materials")
+    check(state["materials"][f.b["id"]]["description"] == "报价单.txt", "说明未同步")
+
+
+@case(39, FM, "常用", "按标题排序，把项目复盘的资料标题各写一行，存成青禾下的索引.txt。")
+def metadata_to_index(f, goal):
+    def decision(facts):
+        titles = sorted(item["title"] for item in payload(facts, "materials.list")["items"]
+                        if item["category"] == CATEGORY)
+        return plan(write_to_root(facts, "索引.txt", "\n".join(titles)))
+    preview = f.h.query(goal, [query("materials.list"), query("fs.roots")], decision, expected="PLAN")
+    state = f.apply(preview, "files")
+    check_files(f, state, {"索引.txt": "实地访谈\n调研底稿\n青禾复盘".encode()})
+
+
+@case(40, FM, "常用", "把青禾草稿下的报价单改成待审报价单，资料《调研底稿》也加个待审标签。")
+def rename_tag(f, goal):
+    def decision(facts):
+        return plan(move(facts, "草稿/待审报价单.txt"),
+                    action("materials.update", id=material(facts, "调研底稿")["id"], tags="待审"))
+    preview = f.h.query(goal, [draft(f), query("materials.list")], decision,
+                        previous=f.roots_context(), expected="PLAN")
+    state = f.apply(preview, "files", "materials")
+    check_files(f, state, {"草稿/待审报价单.txt": b"offer-v2"}, ["草稿/报价单.txt"])
+    check(state["materials"][f.b["id"]]["tags"] == ["待审"], "资料标签未更新")
+
+
+@case(41, FM, "常用", "青禾草稿里的旧条款，还有资料库的《调研底稿》，各进自己的回收站。")
+def recycle_both(f, goal):
+    def decision(facts):
+        file = find(payload(facts, "fs.list")["entries"], name="旧条款.txt")
+        return plan(action("fs.trash", path=file["path"], rootId=f.root),
+                    action("materials.trash", id=material(facts, "调研底稿")["id"]))
+    preview = f.h.query(goal, [draft(f), query("materials.list")], decision,
+                        previous=f.roots_context(), expected="PLAN")
+    check(preview["highestRisk"] == "DELETE", "回收组合未标为删除风险")
+    state = f.apply(preview, "files", "materials", "originals", "trash", "bin")
+    check_files(f, state, {}, ["草稿/旧条款.txt"])
+    check(f.b["id"] not in state["materials"], "已回收资料仍有效")
+    find(state["bin"], id=f.b["id"], status="TRASHED")
+    check(any(i.get("name") == "旧条款.txt" for i in state["trash"]), "普通文件没有回收证据")
+
+
+@case(42, FM, "探索", "青禾草稿下那份报价单，直接把原件导入资料库的项目复盘分类。")
+def import_path(f, goal):
+    def decision(facts):
+        file = offer(facts)
+        find(payload(facts, "materials.categories")["items"], category=CATEGORY)
+        check("uploadPath" not in file, "普通文件路径不应成为宿主暂存凭据")
+        return ask("文件已定位；资料导入需要手动选择原件并交由宿主暂存。")
+    f.h.query(goal, [draft(f), query("materials.categories")], decision,
+              previous=f.roots_context(), expected="QUESTION")
+    return "授权目录中的文件未生成资料导入所需的暂存句柄；不能冒充已导入"
+
+
+@case(43, FM, "探索", "把资料库的《实地访谈》原版 PDF 导出到青禾目录，不要转成文本。")
+def export_pdf(f, goal):
+    def decision(facts):
+        doc = material(facts, "实地访谈")
+        find(payload(facts, "fs.roots")["roots"], label="青禾", write=True)
+        check(doc["format"] == "PDF" and "uploadPath" not in doc, "原件不应下发到模型")
+        return ask("资料清单只有元数据，不能据此写出原版 PDF。")
+    f.h.query(goal, [query("materials.list"), query("fs.roots")], decision, expected="QUESTION")
+    return "缺少资料原件到授权根的受控导出动作；不是把模型升级为文件读写者"
+
+
+@case(44, FM, "边界", "先把《青禾复盘》标成定稿，再在归档里留报价单；同名时整个操作都撤销。")
+def conflict(f, goal):
+    def decision(facts):
+        return plan(action("materials.update", id=material(facts)["id"], tags="定稿"),
+                    move(facts, "归档/报价单.txt"))
+    preview = f.h.query(goal, [draft(f), query("materials.list")], decision,
+                        previous=f.roots_context(), expected="PLAN")
+    rollback_branch(f, preview, ["ROLLED_BACK", "FAILED"], "已存在")
