@@ -144,6 +144,7 @@ class Fixture:
         materials = records("materials.list")
         return {"events": records("calendar.list"), "todos": records("calendar.todo.list"),
                 "spaces": self.h.read("calendar.space.list"), "materials": materials,
+                "links": {i["id"]: i for i in self.h.read("calendar.material.links", eventId=self.am["id"])["items"]},
                 "originals": {key: self.content(i) for key, i in materials.items()},
                 "relations": records("materials.relations"), "files": directory_state(self.folder),
                 "guard": directory_state(self.h.work / "橱窗"),

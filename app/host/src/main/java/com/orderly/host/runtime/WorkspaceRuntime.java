@@ -148,6 +148,16 @@ public class WorkspaceRuntime implements ModuleRuntime {
         this(dataDirectory, objectMapper, null, new WindowsShellFileOpener());
     }
 
+    // 延迟解析避免目录加载及生命周期服务互相依赖。直接构造的受限运行时默认拒绝。
+    @Autowired
+    private org.springframework.beans.factory.ObjectProvider<ReferenceBroker> referenceBroker;
+
+    @Override
+    public Optional<com.orderly.kernel.ResourceReference> resolveReference(String peer, String query, String id) {
+        return referenceBroker == null ? Optional.empty() :
+                referenceBroker.getObject().resolve(this, activeReminderOwner.get(), peer, query, id);
+    }
+
     /** 兼容直接构造提醒运行时的测试；系统文件打开使用生产实现。 */
     public WorkspaceRuntime(
             String dataDirectory,

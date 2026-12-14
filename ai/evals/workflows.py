@@ -352,7 +352,7 @@ def run(selected):
             extra = {4: recursive_search_boundary, 7: cross_offset_export, 10: second_step_failure,
                      12: revoke_after_preview,
                      22: workflow_single.large_library_boundary, 42: workflow_pairs.import_boundary,
-                     43: workflow_pairs.export_boundary}.get(number)
+                     43: workflow_pairs.export_boundary, 35: workflow_pairs.link_boundary}.get(number)
             if extra:
                 fixture.begin()
                 extra(fixture)

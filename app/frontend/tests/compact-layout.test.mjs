@@ -231,9 +231,12 @@ test("view navigation focuses bounded headings without framing the main canvas",
         app.indexOf("function updateHistoryView")
     );
 
-    assert.match(navigate, /async function navigate\(view, \{ focusView = false, recycleEntryId = "" \} = \{\}\)/);
+    assert.match(navigate, /async function navigate\(view, \{ focusView = false, recycleEntryId = "", referenceId = "" \} = \{\}\)/);
     assert.match(navigate, /const isCurrent = navigationSequencer\.begin\(\)/);
-    assert.match(navigate, /await mountModule\(selectedModule, isCurrent, recycleEntryId\)/);
+    assert.match(navigate, /await mountModule\(selectedModule, isCurrent, recycleEntryId, referenceId\)/);
+    assert.match(app, /openReference: \(moduleId, id\) => \{/);
+    assert.match(app, /entry\.moduleId === moduleId && isModuleVisible\(entry\)/);
+    assert.match(app, /navigate\(moduleNavigationItem\(target\)\.id, \{ referenceId: id, focusView: true \}\)/);
     assert.match(navigate, /if \(!isCurrent\(\)\) return;\s*main\.dataset\.motionState = "view-change";/);
     assert.match(navigate, /if \(focusView && \(!main\.querySelector\("\.chronicle-workspace"\)\s*\|\| window\.matchMedia\("\(max-width: 820px\)"\)\.matches\)\) \{\s*focusViewHeading\(\);/);
     assert.doesNotMatch(navigate, /main\.focus\(/);

@@ -779,6 +779,16 @@ export default async function mount(root, context) {
     }
 
     await refreshData();
+    if (context.referenceId && workspace.isConnected && !state.error) {
+        const selected = state.activeItems.find((item) => item.id === context.referenceId);
+        state.selectedId = selected?.id || "";
+        renderView();
+        if (!selected) {
+            showError(new Error("关联资料已不可用，未打开其他资料。"));
+        } else {
+            list.querySelector('.materials-ui-row[data-selected="true"]')?.scrollIntoView({ block: "nearest" });
+        }
+    }
 
     function handleFrameworkEvent(event) {
         if (!workspace.isConnected) {
@@ -844,7 +854,7 @@ export default async function mount(root, context) {
             state.error = "";
             ensureSelection();
             renderView();
-            void maybeRunAutoSummaries();
+            if (!context.referenceId) void maybeRunAutoSummaries();
         } catch (error) {
             state.loading = false;
             state.error = error?.message || "资料读取失败";

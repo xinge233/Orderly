@@ -19,6 +19,15 @@ public interface OrderlyModule {
      */
     String moduleId();
 
+    /** 声明本模块允许引用的其他模块查询。默认无外部依赖；宿主只允许单向读取导航元数据。 */
+    default boolean acceptsReference(String peer, String queryId) { return false; }
+
+    /** 目标模块显式提供最少量的可导航资源描述，失效、无权或不支持时不返回资源。 */
+    default java.util.Optional<ResourceReference> describeReference(
+            String queryId, String id, ModuleRuntime runtime) {
+        return java.util.Optional.empty();
+    }
+
     /** 若此动作会在模块自有资源与显式授权根间传递原件，声明待复核的约束；禁止写入。 */
     default OriginalTransfer reviewOriginal(ModuleInvocation invocation, ModuleRuntime runtime) {
         return null;

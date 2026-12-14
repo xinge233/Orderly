@@ -98,6 +98,14 @@ const WEATHER_LABELS = new Map([
  * @param {object} context 宿主 mount context，所有模块数据访问和动作执行都由此注入。
  * @returns {Promise<void>} 首次查询与局部渲染完成后结束，后续交互由监听器处理。
  */
+export async function openLinkedMaterial(context, eventId, selected) {
+    const latest = await context.query("calendar.material.links", { eventId });
+    const link = latest.items?.find((item) => item.id === selected.id && item.available
+        && item.eventId === eventId && item.materialId === selected.materialId);
+    if (!link) throw new Error("关联资料已不可用，请重新查看日程。");
+    await context.openReference("module_materials", link.materialId);
+}
+
 export default async function mount(root, context) {
     const make = context.element;
     const settings = context.settings ?? {};
@@ -570,6 +578,38 @@ export default async function mount(root, context) {
         todoDialog.dialog.showModal();
     }
 
+    async function renderLinkedMaterials(eventId) {
+        const { dialog, links } = eventDialog;
+        links.replaceChildren();
+        if (!eventId) return;
+        const result = await context.query("calendar.material.links", { eventId });
+        if (!dialog.open || dialog.dataset.id !== eventId) return;
+        if (!result.items?.length) return;
+        links.append(make("strong", "", "关联资料"));
+        for (const link of result.items) {
+            const row = make("div", "calendar-dialog-footer");
+            const open = make("button", "calendar-secondary-button", link.title);
+            open.type = "button";
+            open.disabled = !link.available;
+            open.addEventListener("click", () => void openLinkedMaterial(context, eventId, link).catch(showError));
+            const remove = make("button", "calendar-secondary-button", "解除关联");
+            remove.type = "button";
+            remove.addEventListener("click", async () => {
+                if (!window.confirm("解除与「" + link.title + "」的关联？不会删除资料。")) return;
+                remove.disabled = true;
+                try {
+                    await runAction("calendar.material.unlink", { id: link.id });
+                    if (dialog.open && dialog.dataset.id === eventId) await renderLinkedMaterials(eventId);
+                } catch (error) {
+                    remove.disabled = false;
+                    showError(error);
+                }
+            });
+            row.append(open, remove);
+            links.append(row);
+        }
+    }
+
     function openEventDialog(event = null) {
         eventDialog.dialog.dataset.id = event?.id || "";
         eventDialog.heading.textContent = event ? "编辑日程" : "新增日程";
@@ -580,6 +620,7 @@ export default async function mount(root, context) {
         eventDialog.reminder.setValues(event);
         eventDialog.cancel.hidden = !event;
         eventDialog.dialog.showModal();
+        void renderLinkedMaterials(event?.id).catch(showError);
     }
 
     function createTodoDialog() {
@@ -658,6 +699,7 @@ export default async function mount(root, context) {
         endAt.step = "1";
         const reminder = createReminderControl();
         const footer = make("footer", "calendar-dialog-footer");
+        const links = make("section", "calendar-linked-materials");
         const cancelEvent = make("button", "calendar-danger-button", "取消日程");
         cancelEvent.type = "button";
         const cancel = make("button", "calendar-secondary-button", "关闭");
@@ -671,6 +713,7 @@ export default async function mount(root, context) {
             labeled("开始时间", startAt),
             labeled("结束时间", endAt),
             reminder.container,
+            links,
             footer
         );
         dialog.append(form);
@@ -718,7 +761,7 @@ export default async function mount(root, context) {
                 submit.disabled = false;
             }
         });
-        return { dialog, heading, title, startAt, endAt, reminder, cancel: cancelEvent };
+        return { dialog, heading, title, startAt, endAt, reminder, links, cancel: cancelEvent };
     }
 
     async function loadWeather() {

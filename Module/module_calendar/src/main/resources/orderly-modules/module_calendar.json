@@ -5,6 +5,50 @@
   "order": 30,
   "actions": [
     {
+      "id": "calendar.material.link",
+      "title": "关联资料到日程",
+      "description": "保留日程和资料原件，在这场日程详情添加可跳转的关联。先查询唯一日程与有效资料，已有关联不重复创建。",
+      "risk": "WRITE",
+      "confirmationRequired": true,
+      "parameters": [
+        { "name": "eventId", "type": "string", "required": true, "description": "所选日程 ID，来自 calendar.agenda 或 calendar.list" },
+        { "name": "startAt", "type": "string", "required": true, "description": "原日程开始时间，须与所选日程一致" },
+        { "name": "materialId", "type": "string", "required": true, "description": "已查实的有效资料 ID" },
+        { "name": "materialRevision", "type": "string", "required": true, "description": "原资料的 updatedAt，来自 materials.search" },
+        { "name": "materialTitle", "type": "string", "required": true, "description": "资料原题名，用于预览并核对选择" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["id", "eventId", "materialId", "changed"],
+        "properties": {
+          "id": { "type": "string" },
+          "eventId": { "type": "string" },
+          "materialId": { "type": "string" },
+          "changed": { "type": "boolean" }
+        }
+      }
+    },
+    {
+      "id": "calendar.material.unlink",
+      "title": "解除日程资料关联",
+      "description": "只解除指定日程与资料的关联，不删除资料或日程。",
+      "risk": "WRITE",
+      "confirmationRequired": true,
+      "parameters": [
+        { "name": "id", "type": "string", "required": true, "description": "由 calendar.material.links 查得的关联 ID" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["id", "eventId", "materialId", "changed"],
+        "properties": {
+          "id": { "type": "string" },
+          "eventId": { "type": "string" },
+          "materialId": { "type": "string" },
+          "changed": { "type": "boolean" }
+        }
+      }
+    },
+    {
       "id": "calendar.event.create",
       "title": "创建日程",
       "description": "创建一条本地日程。",
@@ -238,6 +282,45 @@
     }
   ],
   "queries": [
+    {
+      "id": "calendar.material.links",
+      "title": "查看日程关联资料",
+      "description": "通过单个日程 ID 查看关联资料。资料失效或不可访问时仅可解除关联。",
+      "parameters": [
+        { "name": "eventId", "type": "string", "required": true, "description": "日程 ID" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["items", "count"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "eventId", "materialId", "title", "available"],
+              "properties": {
+                "id": { "type": "string" },
+                "eventId": { "type": "string" },
+                "materialId": { "type": "string" },
+                "title": { "type": "string" },
+                "available": { "type": "boolean" }
+              }
+            }
+          },
+          "count": { "type": "integer" }
+        }
+      },
+      "display": {
+        "prompt": "按日程显示已关联的资料和可用性；不可用不能当成已删除。",
+        "fallbackLayout": "table",
+        "rowPath": "items",
+        "fields": [
+          { "key": "title", "label": "关联资料", "format": "text" },
+          { "key": "available", "label": "可跳转", "format": "text" }
+        ],
+        "emptyText": "尚无关联资料"
+      }
+    },
     {
       "id": "calendar.list",
       "title": "日程列表",

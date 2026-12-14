@@ -132,6 +132,15 @@ public final class MaterialsModule implements OrderlyModule {
     }
 
     @Override
+    public java.util.Optional<com.orderly.kernel.ResourceReference> describeReference(
+            String query, String id, ModuleRuntime runtime) {
+        if (!"materials.search".equals(query)) return java.util.Optional.empty();
+        return runtime.readItems(ITEMS).stream().filter(row -> id.equals(row.get("id")) && "ACTIVE".equals(row.get("status")))
+                .findFirst().map(row -> new com.orderly.kernel.ResourceReference(id,
+                        text(row.get("title")), text(row.get("updatedAt"))));
+    }
+
+    @Override
     public synchronized OriginalTransfer reviewOriginal(ModuleInvocation invocation, ModuleRuntime runtime) {
         if ("materials.exportOriginal".equals(invocation.actionId())) {
             requireModule(invocation);

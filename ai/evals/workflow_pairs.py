@@ -177,11 +177,54 @@ def annotate_task(f, goal):
 @case(35, CM, "探索", "把《青禾复盘》绑定到明天上午的评审，之后点开这场会就能跳到这份资料。")
 def permanent_link(f, goal):
     def decision(facts):
-        material(facts)
-        find(effective(facts), title=MEETING)
-        return ask("资料之间能建关系，现有日程没有绑定已有资料的工具。")
-    f.h.query(goal, [agenda("08:00", "11:00"), query("materials.list")], decision, expected="QUESTION")
-    return "日程与已有资料缺少可点击的持久关联，不能用另建一份 Markdown 替代"
+        item = find(payload(facts, "materials.search")["items"], title="青禾复盘")
+        event = find(effective(facts), title=MEETING)
+        return plan(action("calendar.material.link", eventId=event["id"], startAt=event["at"],
+                           materialId=item["id"], materialTitle=item["title"], materialRevision=item["updatedAt"]))
+    preview = f.h.query(goal, [agenda("08:00", "11:00"), query("materials.search", title="青禾复盘")],
+                        decision, expected="PLAN")
+    state = f.apply(preview, "links")
+    link = find(state["links"].values(), eventId=f.am["id"], title=f.a["title"], available=True)
+    check(link["materialId"] == f.a["id"] and len(state["links"]) == 1, "未链接到原资料")
+    check(f.h.read("calendar.material.links", eventId=f.pm["id"])["count"] == 0, "同名日程被误关联")
+    check("storagePath" not in link and "description" not in link, "关联不得泄漏内部路径或正文")
+    check(state["materials"][link["materialId"]] == f.a, "关联不是有效原资料")
+
+
+def link_boundary(f):
+    def direct(tool, **args):
+        return f.h.post("modules/module_calendar/actions/calendar.material." + tool,
+                        {"confirmed": True, "arguments": args})
+
+    args = dict(eventId=f.am["id"], startAt=f.am["startAt"], materialId=f.a["id"],
+                materialTitle=f.a["title"], materialRevision=f.a["updatedAt"])
+    for change in ({"startAt": at("08:00")}, {"materialRevision": "stale"}, {"materialId": f.old["id"]}):
+        check(direct("link", **{**args, **change})["status"] == "FAILED_ROLLED_BACK", "误接受失效关联")
+    f.unchanged()
+    done = direct("link", **args)
+    duplicate = direct("link", **args)
+    check(duplicate["status"] == "COMPLETED" and not duplicate["steps"][0]["output"]["changed"], "重复建链")
+    f.h.undo(duplicate)
+    linked = f.unchanged({"links"})["links"]
+    link = find(linked.values(), materialId=f.a["id"], available=True)
+    path = "modules/module_materials/interfaces/query/materials.search/ai-callable"
+    f.h.request("PATCH", path, json={"aiCallable": False})
+    try:
+        blocked = f.state()["links"][link["id"]]
+        check(not blocked["available"] and blocked["title"] == "关联不可用", "查询关闭后仍可借关联读题名")
+    finally:
+        f.h.request("PATCH", path, json={"aiCallable": True})
+    deleted = f.h.post("modules/module_materials/actions/materials.trash",
+                       {"confirmed": True, "arguments": {"id": f.a["id"]}})
+    check(not f.state()["links"][link["id"]]["available"], "回收后仍可跳转")
+    f.h.undo(deleted)
+    check(f.state()["links"] == linked, "还原后关联没有按稳定 ID 恢复")
+    removed = direct("unlink", id=link["id"])
+    check(not f.state()["links"], "解除未生效")
+    f.h.undo(removed)
+    check(f.state()["links"] == linked, "解除关联未按单条撤销")
+    f.h.undo(done)
+    check_recovered(f)
 
 
 @case(36, CM, "探索", "明天两场青禾评审都要存档，标题相同也别合并，资料分类用项目复盘。")

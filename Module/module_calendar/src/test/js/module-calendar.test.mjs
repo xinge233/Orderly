@@ -2,6 +2,20 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
+test("跳转前复核稳定 ID，不误开同名、回收、已解除或已禁用的目标", async () => {
+    const { openLinkedMaterial } = await import(new URL("../../main/resources/orderly-ui/module.js", import.meta.url));
+    const selected = { id: "link", title: "同名", eventId: "event", materialId: "right", available: true };
+    const calls = [];
+    let items = [selected];
+    const ctx = { query: async () => ({ items }), openReference: (...args) => calls.push(args) };
+    await openLinkedMaterial(ctx, "event", selected);
+    for (const bad of [[], [{ ...selected, materialId: "wrong" }], [{ ...selected, available: false }]]) {
+        items = bad;
+        await assert.rejects(openLinkedMaterial(ctx, "event", selected), /不可用/);
+    }
+    assert.deepEqual(calls, [["module_materials", "right"]]);
+});
+
 test("module_calendar orders mixed offsets, equal instants and sub-millisecond times consistently", async () => {
     const calendarUrl = new URL("../../main/resources/orderly-ui/module.js", import.meta.url);
     const { compareCalendarTimes } = await import(calendarUrl);

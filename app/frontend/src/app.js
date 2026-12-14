@@ -2795,7 +2795,7 @@ function syncAiModuleActivity(button, moduleId) {
  * @param {string} view 视图名
  * @param {{focusView?: boolean}} options 焦点配置
  */
-async function navigate(view, { focusView = false, recycleEntryId = "" } = {}) {
+async function navigate(view, { focusView = false, recycleEntryId = "", referenceId = "" } = {}) {
     const isCurrent = navigationSequencer.begin();
     const previousView = state.activeView;
     state.activeView = view;
@@ -2833,7 +2833,7 @@ async function navigate(view, { focusView = false, recycleEntryId = "" } = {}) {
         if (view === "history") {
             await loadHistory({ isCurrent });
         } else if (selectedModule) {
-            await mountModule(selectedModule, isCurrent, recycleEntryId);
+            await mountModule(selectedModule, isCurrent, recycleEntryId, referenceId);
         } else if (buildSource) {
             renderModuleBuildView(buildSource);
         } else {
@@ -2903,7 +2903,7 @@ function renderLoadError(error) {
  * @param {() => boolean} isCurrent 当前导航令牌是否仍然有效
  * @returns {Promise<void>}
  */
-async function mountModule(module, isCurrent = () => true, recycleEntryId = "") {
+async function mountModule(module, isCurrent = () => true, recycleEntryId = "", referenceId = "") {
     const ui = state.moduleUi[module.moduleId];
     if (!ui) {
         if (isCurrent()) {
@@ -2940,6 +2940,14 @@ async function mountModule(module, isCurrent = () => true, recycleEntryId = "") 
             module,
             ui,
             recycleEntryId,
+            referenceId,
+            openReference: (moduleId, id) => {
+                const target = state.modules.find((entry) => entry.moduleId === moduleId && isModuleVisible(entry));
+                if (!isCurrent() || !target || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+                    throw new Error("关联的模块或资料不可用。");
+                }
+                return navigate(moduleNavigationItem(target).id, { referenceId: id, focusView: true });
+            },
             moduleCatalog: state.modules.map((entry) => ({ ...entry })),
             themeCatalog: state.themes.map((entry) => ({ ...entry })),
             listMotionScopes: () => [...document.querySelectorAll("[data-motion-scope]")]

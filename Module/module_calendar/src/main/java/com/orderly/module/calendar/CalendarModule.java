@@ -44,6 +44,11 @@ import java.util.regex.Pattern;
 public final class CalendarModule implements OrderlyModule {
 
     public static final String MODULE_ID = "module_calendar";
+
+    @Override
+    public boolean acceptsReference(String peer, String query) {
+        return CalendarLinks.PEER.equals(peer) && CalendarLinks.QUERY.equals(query);
+    }
     /** 仅属于本模块的日程运行态集合。 */
     private static final String EVENTS = "calendar";
     /** 日历模块独立待办集合，不与待办模块共享。 */
@@ -217,6 +222,8 @@ public final class CalendarModule implements OrderlyModule {
             ModuleRuntime runtime
     ) {
         return switch (queryId) {
+            case "calendar.material.links" -> CalendarLinks.listing(
+                    parameters.get("eventId"), runtime.readItems(EVENTS), runtime);
             case "calendar.list" -> eventList(runtime);
             case "calendar.todo.list" -> todoList(parameters, runtime);
             case "calendar.space.list" -> spaceList(runtime);
@@ -237,6 +244,7 @@ public final class CalendarModule implements OrderlyModule {
             ModuleInvocation invocation,
             ModuleRuntime runtime
     ) {
+        if (invocation.actionId().startsWith("calendar.material.")) return Map.of("targeted", true);
         if (invocation.actionId().startsWith("calendar.todo.")) {
             return Map.of("items", copy(runtime.readItems(TODOS)));
         }
@@ -265,6 +273,8 @@ public final class CalendarModule implements OrderlyModule {
                 : copy(runtime.readItems(collection));
         try {
             return switch (actionId) {
+                case "calendar.material.link", "calendar.material.unlink" ->
+                        CalendarLinks.execute(invocation, runtime.readItems(EVENTS), runtime);
                 case "calendar.event.create" -> createEvent(invocation, runtime);
                 case "calendar.event.reschedule", "calendar.reschedule" ->
                         rescheduleEvent(invocation, runtime);
@@ -304,6 +314,9 @@ public final class CalendarModule implements OrderlyModule {
             Map<String, Object> executionOutput,
             ModuleRuntime runtime
     ) {
+        if (invocation.actionId().startsWith("calendar.material.")) {
+            return CalendarLinks.undo(invocation, executionOutput, runtime);
+        }
         if (invocation.actionId().equals("calendar.space.create")) {
             String spaceId = nestedText(executionOutput, "space", "id");
             if (spaceId != null) {

@@ -32,6 +32,11 @@ public interface ModuleRuntime {
      */
     Path resolveAuthorizedPath(String rootId, String relativePath);
 
+    /** 只读校验另一模块主动公开的导航目标，不授予文件或模块集合的读写权。 */
+    default java.util.Optional<ResourceReference> resolveReference(String peer, String queryId, String id) {
+        return java.util.Optional.empty();
+    }
+
     /** 原件流转只能使用宿主确认计划绑定的本次、单步、单用途权限。 */
     default void requireOriginalReview(ModuleInvocation invocation) {
         throw new UnsupportedOperationException("当前宿主不支持原件预览确认");
