@@ -4,7 +4,7 @@ import { bindChronicleFlock } from "./chronicle-flock.js";
 import { bindChronicleInscriptions } from "./chronicle-inscriptions.js";
 import { bindChronicleNodeField } from "./chronicle-node-field.js";
 import { bindChronicleReticle } from "./chronicle-reticle.js";
-import { chronicleStarChart } from "./chronicle-star-chart.js";
+import { bindChronicleSignal, chronicleStarChart } from "./chronicle-star-chart.js";
 import { funkierryBlueprint } from "./chronicle-funkierry-plate.js";
 import { renderRecycleBin } from "./history-recycle.js";
 /**
@@ -3321,6 +3321,7 @@ function renderOverview({ playEntrance = false, transferBall = false } = {}) {
             const stage = workspace.querySelector(".chronicle-dial");
             // Orderly triggers one upstream-style sweep at the existing centre hit box.
             const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
+            bindChronicleSignal(workspace, stage);
             bindChronicleReticle(workspace, finePointer);
             bindChronicleNodeField(workspace.querySelector(".chronicle-stage"), finePointer);
             const composerSlot = workspace.querySelector(".chronicle-composer-slot");

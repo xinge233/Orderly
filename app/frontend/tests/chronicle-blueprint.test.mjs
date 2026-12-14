@@ -62,6 +62,21 @@ test("one scan clock moves both reveal masks without changing the original disc 
 });
 
 
+test("disc interference is clipped below the seal and yields to scans and motion preferences", () => {
+    const start = chronicleStarChart.indexOf('<g class="chronicle-signal-field"');
+    const halftone = chronicleStarChart.indexOf('fill="url(#chronicle-friks-halftone)"');
+    const seal = chronicleStarChart.indexOf('class="chronicle-blueprint-ink"');
+    const paper = chronicleStarChart.indexOf('class="chronicle-blueprint-paper"');
+    assert.ok(halftone >= 0 && halftone < start && start < seal && seal < paper);
+    const field = chronicleStarChart.slice(start, seal);
+    assert.match(field, /clip-path="url\(#chronicle-blueprint-circle\)" pointer-events="none" visibility="hidden"/);
+    assert.equal(field.match(/<g class="chronicle-signal[ "]/g)?.length, 3);
+    assert.match(app, /bindChronicleSignal\(workspace, stage\)/);
+    assert.match(css, /\[data-motion="gentle"\] \.chronicle-dial\[data-idle\]:not\(\[data-signal-quiet\]\)\s*\{[^}]*--chronicle-signal-clock: chronicle-signal/);
+    assert.match(css, /\.chronicle-dial\[data-idle\]\.home-scan\s*\{[^}]*--chronicle-signal-visibility: hidden/);
+    assert.match(css, /animation: var\(--chronicle-signal-clock, none\)/);
+});
+
 test("parallax moves the shared art instead of its input or hover target", () => {
     assert.match(app, /class="chronicle-dial-art"[\s\S]*\$\{chronicleStarChart\}[\s\S]*\$\{funkierryBlueprint\}[\s\S]*<\/div>\s*<\/div>\s*<svg class="chronicle-reference-hit"/);
     assert.match(app, /workspace\.addEventListener\("pointermove"/);

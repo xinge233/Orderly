@@ -23,6 +23,32 @@
         position: absolute; inset: 0; pointer-events: none;
     }
 
+    /* Bare selectors also match the SVG <use> copies. Only the rear plate supplies the clock. */
+    .chronicle-signal-field {
+        visibility: var(--chronicle-signal-visibility, hidden);
+    }
+    .chronicle-signal {
+        opacity: 0;
+        animation: var(--chronicle-signal-clock, none) 15s ease-in-out -.8s infinite;
+    }
+    .chronicle-signal--west { animation-delay: -10.8s; }
+    .chronicle-signal--south { animation-delay: -5.8s; }
+
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle]:not([data-signal-quiet]) {
+        --chronicle-signal-clock: chronicle-signal;
+        --chronicle-signal-visibility: visible;
+    }
+    html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle].home-scan {
+        --chronicle-signal-visibility: hidden;
+    }
+
+    @keyframes chronicle-signal {
+        0%, 28%, 100% { opacity: 0; }
+        5%, 22% { opacity: .68; }
+        10%, 15% { transform: translateX(0); }
+        11%, 14% { transform: translateX(2px); }
+    }
+
     @media (hover: hover) and (pointer: fine) {
         /* Rear plane: keep the disc, seal and scan registered. */
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-dial[data-idle] .chronicle-dial-art {
@@ -45,6 +71,10 @@
         .chronicle-depth-card {
             translate: calc(var(--chronicle-layer-x, 0) * -1 * min(100px, 14vmin)) calc(var(--chronicle-layer-y, 0) * -1 * min(68px, 9vmin));
             transition: translate 160ms var(--chronicle-parallax-ease);
+        }
+        /* The lower-right plate shares the disc's split, but stays clear of the entry and S. */
+        .chronicle-nameplate {
+            translate: calc(var(--chronicle-layer-x, 0) * -24px) calc(var(--chronicle-layer-y, 0) * -16px);
         }
         .chronicle-depth-bird {
             translate: calc(var(--chronicle-layer-x, 0) * -1 * min(144px, 18vmin)) calc(var(--chronicle-layer-y, 0) * -1 * min(94px, 12vmin));
@@ -126,11 +156,16 @@
     @media (hover: hover) and (pointer: fine) {
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-reticle { display: block; }
         html[data-theme="living-chronicle"][data-motion="gentle"] .has-chronicle-reticle,
-        html[data-theme="living-chronicle"][data-motion="gentle"] .has-chronicle-reticle * {
+        html[data-theme="living-chronicle"][data-motion="gentle"] .has-chronicle-reticle *,
+        html[data-theme="living-chronicle"][data-motion="gentle"] .has-chronicle-reticle .ai-dock[data-workspace] .chronicle-composer-entry {
             cursor: none;
         }
         html[data-theme="living-chronicle"][data-motion="gentle"] .has-chronicle-reticle :is(input:not([type="range"]), textarea, [contenteditable]):not(.chronicle-composer-slot *) {
             cursor: text;
+        }
+        /* Keep the original hunt and lock running; only its sample coordinates yield to live input. */
+        html[data-theme="living-chronicle"][data-motion="gentle"] .has-chronicle-reticle .chronicle-dial:hover .chronicle-friks-reticle-caption {
+            visibility: hidden;
         }
         /* A tiny perimeter tick, only on a locked target. */
         .chronicle-reticle.locked .r-box::before {
@@ -140,7 +175,13 @@
 
         .chronicle-reticle{position:fixed;inset:0;z-index:400;pointer-events:none;opacity:0;transition:opacity .2s}
         .chronicle-reticle.visible{opacity:1}
-        .chronicle-reticle .r-dot{position:absolute;left:0;top:0;width:5px;height:5px;margin:-2.5px 0 0 -2.5px;background:#3a5bc2;transform:translate(var(--x),var(--y))}
+        .chronicle-reticle .r-dot {
+            position: absolute; left: 0; top: 0;
+            width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px;
+            background: #3a5bc2;
+            box-shadow: 0 0 0 1px #f7f9fb;
+            transform: translate(var(--x), var(--y));
+        }
         .chronicle-reticle .r-box{position:absolute;left:0;top:0;width:30px;height:30px}
         .chronicle-reticle .r-box b{position:absolute;width:7px;height:7px;border:1.5px solid #22282b;transition:border-color .2s,width .2s,height .2s}
         .chronicle-reticle .r-box b:nth-child(1){left:0;top:0;border-right:0;border-bottom:0}
@@ -149,8 +190,20 @@
         .chronicle-reticle .r-box b:nth-child(4){right:0;bottom:0;border-left:0;border-top:0}
         .chronicle-reticle.locked .r-box b{border-color:#3a5bc2;width:10px;height:10px}
         .chronicle-reticle.press .r-box{scale:.92}
-        .chronicle-reticle .r-label{position:absolute;left:0;top:0;font:8px Consolas, "Cascadia Mono", monospace;letter-spacing:1px;padding:2px 5px;background:#22282bd9;color:#f2f4f2;white-space:nowrap;transition:opacity .2s}
-        .chronicle-reticle:not(.locked) .r-label{background:transparent;color:#22282b;opacity:.7}
+        /* Keep the readout inside the reticle's 14px vertical placement budget. */
+        .chronicle-reticle .r-label {
+            position: absolute; left: 0; top: 0;
+            font: 10px/12px Consolas, "Cascadia Mono", monospace;
+            font-variant-numeric: tabular-nums;
+            letter-spacing: .5px; white-space: nowrap;
+            padding: 1px 5px;
+            color: #22282b; background: rgba(247, 249, 251, .93);
+            box-shadow: inset 2px 0 #3a5bc2;
+        }
+        .chronicle-reticle.locked .r-label {
+            color: #f7f9fb; background: #22282b;
+            box-shadow: none;
+        }
     }
 
     /* Upstream node-field: an inert plane above the artwork, below the pointer and inputs. */
