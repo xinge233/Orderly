@@ -67,7 +67,11 @@ test("system settings render a host-backed 1-4 build concurrency control", async
 async function concurrencyFixture() {
     const source = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
     const implementation = source.match(/async function persistBuildConcurrency\([^]*?\n\}/)[0];
-    const result = Promise.withResolvers();
+    const result = {};
+    result.promise = new Promise((resolve, reject) => {
+        result.resolve = resolve;
+        result.reject = reject;
+    });
     const state = {
         settingsSection: "system", buildSettings: normalizeBuildSettings({ maxParallel: 2 }),
         buildSettingsLoading: false, buildSettingsSaving: false

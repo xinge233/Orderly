@@ -417,9 +417,14 @@ test("预检拒绝和导入失败不会误报全部成功，单批失败原因�
 });
 
 test("上一批列表刷新迟到时，不隐藏或覆盖下一批上传进度", async () => {
-    const refresh = Promise.withResolvers();
-    const staged = Promise.withResolvers();
-    const firstResult = Promise.withResolvers();
+    function deferred() {
+        let resolve;
+        const promise = new Promise((done) => { resolve = done; });
+        return { promise, resolve };
+    }
+    const refresh = deferred();
+    const staged = deferred();
+    const firstResult = deferred();
     const f = await uploadFixture({
         async stageModuleUpload(_, file) {
             if (file.name === "b.txt") await staged.promise;

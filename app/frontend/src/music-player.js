@@ -252,6 +252,7 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
                     }, 1600);
                 } else {
                     delete titleBox.dataset.volume;
+                    volumeStatus.textContent = "";
                 }
             }
         }, VOLUME_SAVE_DELAY_MS);

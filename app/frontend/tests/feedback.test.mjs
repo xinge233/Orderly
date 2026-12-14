@@ -89,13 +89,19 @@ test("music adjusts in place and announces only the settled value without a glob
     const timers = new Set();
     const host = { preferences: { volume: 40 } };
     const saves = [];
+    let allowed = true;
     const adjust = runInNewContext(
         "let volumeDraft, volumeHintTimer, volumeTimer, volumeVersion = 0;\n" + change + "\nadjustVolume", {
             snapshot: host, titleBox, volumeStatus, VOLUME_STEP: 5, VOLUME_SAVE_DELAY_MS: 180,
             syncVolume() {},
             setTimeout(fn) { timers.add(fn); return fn; },
             clearTimeout(fn) { timers.delete(fn); },
-            async preferences({ volume }) { saves.push(volume); host.preferences.volume = volume; return true; }
+            async preferences({ volume }) {
+                saves.push(volume);
+                if (!allowed) return false;
+                host.preferences.volume = volume;
+                return true;
+            }
         }
     );
     adjust(1);
@@ -109,8 +115,20 @@ test("music adjusts in place and announces only the settled value without a glob
     assert.deepEqual(saves, [50]);
     assert.equal(volumeStatus.textContent, "音量 50%");
     const [hide] = timers;
+    timers.delete(hide);
     hide();
     assert.equal(titleBox.dataset.volume, undefined);
+    adjust(1);
+    const [again] = timers;
+    timers.delete(again);
+    await again();
+    allowed = false;
+    adjust(1);
+    const [failed] = timers;
+    await failed();
+    assert.equal(titleBox.dataset.volume, undefined);
+    assert.equal(volumeStatus.textContent, "");
+    assert.equal(host.preferences.volume, 55);
     assert.match(source, /volumeStatus\.setAttribute\("role", "status"\)/);
     assert.match(source, /!popover\.matches\(":hover, :focus-within"\)/);
 });
@@ -221,4 +239,97 @@ test("众生行记的成功轻摆等入场完成，从中性姿态接上", async
     const css = await readFile(new URL("../../../themes/living-chronicle/motion.css", import.meta.url), "utf8");
     assert.match(css, /living-chronicle-nav-ai-result-sway var\(--duration-ai-activity\) var\(--ease-out\) var\(--duration-slow\) infinite/);
     assert.match(css, /@keyframes living-chronicle-nav-ai-result-sway\s*\{\s*0%,\s*100%\s*\{\s*translate: 0 0;\s*rotate: 0deg;/);
+});
+
+function switchFixture(key) {
+    const section = key === "aiChatEnabled" ? "ai" : "system";
+    const state = { settingsSection: section, [key]: false };
+    const notices = [], statuses = [];
+    const document = { body: {}, querySelector: (selector) => {
+        if (selector === "#settings-dialog") return { open: true };
+        if (selector === '#settings-panel input[data-setting-key="' + key + '"]' && state.settingsSection === section) {
+            return document.control;
+        }
+        return null;
+    } };
+    const makeControl = () => ({
+        dataset: { settingKey: key }, checked: true,
+        set disabled(value) {
+            this.locked = value;
+            if (value && document.activeElement === this) document.activeElement = document.body;
+        },
+        setAttribute(name, value) { this[name] = value; },
+        removeAttribute(name) { delete this[name]; },
+        getAttribute(name) { return this[name]; },
+        focus() { document.activeElement = this; }
+    });
+    const input = makeControl();
+    document.control = document.activeElement = input;
+    const result = {};
+    result.promise = new Promise((resolve, reject) => {
+        result.resolve = resolve;
+        result.reject = reject;
+    });
+    const persist = runInNewContext(
+        app.slice(app.indexOf("function beginSettingsSwitch("), app.indexOf("async function persistAiPlanFeature("))
+        + app.match(/async function persistPlanningFeature\([^]*?\n\}/)[0]
+        + "\n" + (section === "system" ? "persistPlanningFeature" : "persistAiChatFeature"), {
+            state, document, aiDialog: null,
+            api: { setPlanningEnabled: () => result.promise, setAiChatEnabled: () => result.promise },
+            normalizePlanningFeature: (payload) => payload.planningEnabled,
+            applyPlanningFeatureState: (enabled) => { state.planningEnabled = enabled; },
+            errorMessage: (error) => error.message,
+            setSettingsStatus: (text, options) => statuses.push({ text, error: options?.error }),
+            toast: (text, options) => notices.push({ text, error: options?.error })
+        }
+    );
+    const pending = persist(true, input);
+    return { state, document, input, makeControl, result, pending, notices, statuses };
+}
+
+test("普通开关只在设置内反馈；禁用期间 Tab 离开不会被抢回焦点", async () => {
+    for (const key of ["planningEnabled", "aiChatEnabled"]) {
+        const f = switchFixture(key);
+        const other = {};
+        assert.equal(f.input.locked, true);
+        f.document.activeElement = other;
+        f.result.resolve({ [key]: true });
+        await f.pending;
+        assert.equal(f.input.locked, false);
+        assert.equal(f.state[key], true);
+        assert.equal(f.document.activeElement, other);
+        assert.equal(f.notices.length, 0);
+        assert.match(f.statuses.at(-1).text, /开启/);
+        const failure = switchFixture(key);
+        failure.result.reject(new Error("暂不可用"));
+        await failure.pending;
+        assert.equal(failure.document.activeElement, failure.input);
+        assert.equal(failure.input.checked, false);
+        assert.equal(failure.statuses.at(-1).error, true);
+        assert.match(failure.statuses.at(-1).text, /暂不可用/);
+        assert.equal(failure.notices.length, 0);
+    }
+});
+
+test("设置切页重建后恢复当前开关；旧页错误不覆盖新页状态", async () => {
+    for (const key of ["planningEnabled", "aiChatEnabled"]) {
+        const f = switchFixture(key);
+        const current = f.makeControl();
+        f.document.control = current;
+        current.checked = false;
+        current.disabled = true;
+        f.result.resolve({ [key]: true });
+        await f.pending;
+        assert.equal(current.checked, true);
+        assert.equal(current.locked, false);
+        assert.notEqual(f.document.activeElement, f.input);
+        const away = switchFixture(key);
+        const count = away.statuses.length;
+        away.state.settingsSection = "music";
+        away.result.reject(new Error("无法保存"));
+        await away.pending;
+        assert.equal(away.statuses.length, count);
+        assert.equal(away.notices.length, 1);
+        assert.equal(away.notices[0].error, true);
+    }
 });

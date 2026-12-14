@@ -6131,30 +6131,50 @@ async function clearAiSettings(panel) {
     }
 }
 
-/**
- * 将 AI 计划返回开关写入宿主；失败时恢复开关并保留错误提示。
- *
- * @param {boolean} enabled 目标状态
- * @param {HTMLInputElement} input 开关控件
- */
-async function persistAiChatFeature(enabled, input) {
-    state.aiChatFeatureSaving = true;
+/** 异步开关只更新所属分区。切页后再切回时，同步当前控件而不是已移除的旧节点。 */
+function beginSettingsSwitch(input) {
+    const section = state.settingsSection;
+    const focused = document.activeElement === input;
+    const visible = () => state.settingsSection === section && document.querySelector("#settings-dialog")?.open;
     input.disabled = true;
+    input.removeAttribute("aria-invalid");
+    function finish(disabled = false) {
+        const current = document.querySelector(`#settings-panel input[data-setting-key="${input.dataset.settingKey}"]`);
+        if (!current) return;
+        current.checked = input.checked;
+        current.disabled = disabled;
+        if (input.getAttribute("aria-invalid") === "true") current.setAttribute("aria-invalid", "true");
+        // 只补回因临时禁用丢失的焦点；用户已 Tab 到别处时不抢焦点。
+        if (focused && current === input && !disabled && visible() && document.activeElement === document.body) {
+            current.focus({ preventScroll: true });
+        }
+    }
+    return { visible, finish };
+}
+
+/** 保存聊天模式偏好，失败时恢复宿主最后确认的状态。 */
+async function persistAiChatFeature(enabled, input) {
+    if (state.aiChatFeatureSaving) return;
+    state.aiChatFeatureSaving = true;
+    const feedback = beginSettingsSwitch(input);
     try {
         const updated = await api.setAiChatEnabled(enabled);
         if (typeof updated?.aiChatEnabled !== "boolean") throw new Error("聊天设置响应无效。");
         state.aiChatEnabled = updated.aiChatEnabled;
         aiDialog?.setChatEnabled(state.aiChatEnabled);
-        setSettingsStatus(state.aiChatEnabled ? "已开启 AI 聊天模式。" : "已关闭 AI 聊天模式。");
+        if (feedback.visible()) setSettingsStatus(state.aiChatEnabled ? "已开启 AI 聊天模式。" : "已关闭 AI 聊天模式。");
     } catch (error) {
-        setSettingsStatus(error.message || "无法保存聊天设置。");
+        const message = `聊天设置保存失败：${errorMessage(error)}`;
+        if (feedback.visible()) setSettingsStatus(message, { error: true });
+        else toast(message, { error: true });
     } finally {
         state.aiChatFeatureSaving = false;
         input.checked = state.aiChatEnabled;
-        input.disabled = false;
+        feedback.finish();
     }
 }
 
+/** 将 AI 计划返回开关写入宿主；失败时恢复开关并保留错误提示。 */
 async function persistAiPlanFeature(enabled, input) {
     if (state.aiPlanFeatureSaving) {
         return;
@@ -6348,8 +6368,7 @@ async function persistPlanningFeature(enabled, input) {
     }
     const previous = state.planningEnabled;
     state.planningFeatureSaving = true;
-    input.disabled = true;
-    input.removeAttribute("aria-invalid");
+    const feedback = beginSettingsSwitch(input);
     setSettingsStatus("正在保存计划功能设置…");
     try {
         const payload = await api.setPlanningEnabled(enabled);
@@ -6364,22 +6383,22 @@ async function persistPlanningFeature(enabled, input) {
         state.planningFeatureLoading = false;
         applyPlanningFeatureState(authoritative);
         input.checked = authoritative;
-        setSettingsStatus(
-            authoritative
+        if (feedback.visible()) {
+            setSettingsStatus(authoritative
                 ? "计划功能已开启，由宿主保存。"
-                : "计划功能已关闭，由宿主保存。"
-        );
-        toast(authoritative ? "计划功能已开启。" : "计划功能已关闭。");
+                : "计划功能已关闭，由宿主保存。");
+        } else {
+            toast(authoritative ? "计划功能已开启。" : "计划功能已关闭。", "success");
+        }
     } catch (error) {
         input.checked = previous;
         input.setAttribute("aria-invalid", "true");
         const message = `计划功能设置失败：${errorMessage(error)}`;
-        setSettingsStatus(message, { error: true });
-        toast(message, { error: true });
+        if (feedback.visible()) setSettingsStatus(message, { error: true });
+        else toast(message, { error: true });
     } finally {
         state.planningFeatureSaving = false;
-        input.disabled = false;
-        input.focus({ preventScroll: true });
+        feedback.finish(state.planningFeatureLoading || state.planBusy || state.executing);
     }
 }
 
