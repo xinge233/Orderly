@@ -20,6 +20,7 @@ from .timing import EvaluationProvider
 CASE = next(case for case in CASES if case.id == "followup-03")
 ORDER = (("detailed", "compact"), ("compact", "detailed"))
 MAX_REQUESTS = 4
+SHARED_MAX_REQUESTS = 6
 
 
 def _agenda(day):
@@ -56,6 +57,8 @@ class _GuardedTransport(httpx.AsyncBaseTransport):
     def __init__(self, inner, slots):
         self.inner = inner
         self.slots = slots
+        self._first_stream = None
+        self.connection = "unobserved"
         self.armed = False
 
     async def handle_async_request(self, request):
@@ -64,14 +67,31 @@ class _GuardedTransport(httpx.AsyncBaseTransport):
         self.armed = False
         if next(self.slots, None) is None:
             raise httpx.RequestError("已达到总请求上限")
-        return await self.inner.handle_async_request(request)
+        first = self.connection == "unobserved"
+        self.connection = "unknown"
+        response = await self.inner.handle_async_request(request)
+        # 只比较当前池内底层传输对象的身份；不记录对象、地址或标识符。
+        stream = response.extensions.get("network_stream")
+        if first:
+            self._first_stream = stream
+            if stream is not None:
+                self.connection = "first"
+        elif stream is not None and self._first_stream is not None:
+            self.connection = "same" if stream is self._first_stream else "changed"
+        return response
 
     async def aclose(self):
         await self.inner.aclose()
 
 
-async def _compare(key, transport_factory, source):
-    if sum(map(len, ORDER)) != MAX_REQUESTS:
+async def _compare(key, transport_factory, source, *, same_connection=False):
+    limit = SHARED_MAX_REQUESTS if same_connection else MAX_REQUESTS
+    orders = (("compact", "detailed"), *ORDER) if same_connection else ORDER
+    pairs = [
+        [(pair, pos, variant) for pos, variant in enumerate(order, start=1)]
+        for pair, order in enumerate(orders, start=0 if same_connection else 1)
+    ]
+    if sum(map(len, pairs)) != limit:
         raise ValueError("对照组与请求上限不一致")
     config = SettingsStore().prepare(SettingsPutRequest(mode="DEEPSEEK", apiKey=key))
     prompts = _prompts()
@@ -80,16 +100,18 @@ async def _compare(key, transport_factory, source):
         {"role": "assistant", "content": _agenda(7)},
         {"role": "user", "content": CASE.goal},
     ]
-    slots = iter(range(MAX_REQUESTS))
-    for pair, order in enumerate(ORDER, start=1):
+    slots = iter(range(limit))
+    # 同连接模式把两个预置样本和两对正式样本放在一个池内，预置计入总上限。
+    pools = [[sample for pair in pairs for sample in pair]] if same_connection else pairs
+    for samples in pools:
         wire = _GuardedTransport(transport_factory(), slots)
         provider = EvaluationProvider(transport=wire)
         async with provider.connection_pool():
-            for position, variant in enumerate(order, start=1):
+            for pair, position, variant in samples:
                 provider.begin_case()
                 wire.armed = True
                 try:
-                    # 不经正式服务的自动格式修复，也不发首轮、预热或连通性测试请求。
+                    # 每项只发一次追问；无首轮、探测、格式修复或计划外预热。
                     with provider.measure("followup"):
                         raw = await provider.complete(config, prompts[variant], history)
                     reply = parse_decision(raw, ("PLAN", "ACTIONS", "QUESTION", "QUERY"))
@@ -99,9 +121,19 @@ async def _compare(key, transport_factory, source):
                 except DecisionError:
                     result = "invalid_response"
                 turn, = provider.turns
+                if same_connection and result is None:
+                    usage, = turn["usage_by_attempt"]
+                    phases, = turn["transport_ms"]
+                    if wire.connection not in {"first", "same"}:
+                        result = "connection_changed" if wire.connection == "changed" else "connection_unknown"
+                    elif source == "live" and (
+                        phases["response_body"] is None or not usage or None in usage.values()
+                    ):
+                        result = "incomplete_metrics"
                 print(json.dumps({
                     "id": CASE.id, "source": source, "model": config.model, "stream": False,
                     "pair": pair, "position": position, "variant": variant, "result": result or "pass",
+                    "phase": "prime" if pair == 0 else "measure", "connection": wire.connection,
                     "first_byte_ms": None, "first_content_ms": None,
                     "response_complete_ms": round(turn["seconds"] * 1000, 3) if turn["completed"] else None,
                     **turn,
@@ -113,17 +145,28 @@ async def _compare(key, transport_factory, source):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--live-requests", type=int, choices=[MAX_REQUESTS], help="明确启用计费实验并锁定总上限")
+    parser.add_argument("--same-connection", action="store_true", help="同连接预置后反向配对，共六次")
+    parser.add_argument("--live-requests", type=int, help="明确启用计费实验并锁定总上限")
     args = parser.parse_args(argv)
+    limit = SHARED_MAX_REQUESTS if args.same_connection else MAX_REQUESTS
     if args.live_requests is None:
-        def mock(request):
-            return httpx.Response(200, json={"choices": [{"message": {"content": _agenda(14)}}]})
+        def mock_transport():
+            stream = object()
 
-        return asyncio.run(_compare("offline-placeholder", lambda: httpx.MockTransport(mock), "mock"))
+            def mock(request):
+                return httpx.Response(200, json={"choices": [{"message": {"content": _agenda(14)}}]},
+                                      extensions={"network_stream": stream})
+
+            return httpx.MockTransport(mock)
+
+        return asyncio.run(_compare("offline-placeholder", mock_transport, "mock", same_connection=args.same_connection))
+    if args.live_requests != limit:
+        parser.error(f"所选对照须明确指定 --live-requests {limit}")
     key = os.environ.pop("DEEPSEEK_API_KEY", "").strip()
     if not key:
         parser.error("缺少临时模型凭据")
-    return asyncio.run(_compare(key, lambda: httpx.AsyncHTTPTransport(retries=0), "live"))
+    return asyncio.run(_compare(key, lambda: httpx.AsyncHTTPTransport(retries=0, trust_env=False),
+                                "live", same_connection=args.same_connection))
 
 
 if __name__ == "__main__":

@@ -123,7 +123,8 @@ def test_abort_on_first_failure_no_redirect_retry_or_repair(capsys, failure, out
         assert row["response_complete_ms"] is None
 
 
-def test_transport_cap_precedes_dispatch_across_clients():
+@pytest.mark.parametrize("limit", [experiment.MAX_REQUESTS, experiment.SHARED_MAX_REQUESTS])
+def test_transport_cap_precedes_dispatch_across_clients(limit):
     sent = []
 
     def deliver(req):
@@ -131,9 +132,9 @@ def test_transport_cap_precedes_dispatch_across_clients():
         return success()
 
     async def check():
-        slots = iter(range(experiment.MAX_REQUESTS))
+        slots = iter(range(limit))
         req = httpx.Request("POST", "https://api.deepseek.com/chat/completions")
-        for _ in range(2):
+        for _ in range(limit // 2):
             async with experiment._GuardedTransport(httpx.MockTransport(deliver), slots) as wire:
                 for _ in range(2):
                     wire.armed = True
@@ -146,7 +147,7 @@ def test_transport_cap_precedes_dispatch_across_clients():
                 await extra.handle_async_request(req)
 
     asyncio.run(check())
-    assert len(sent) == 4
+    assert len(sent) == limit
 
 
 def test_cli_defaults_offline_even_with_credentials_and_rejects_bad_limits(monkeypatch, capsys):
@@ -166,3 +167,91 @@ def test_cli_defaults_offline_even_with_credentials_and_rejects_bad_limits(monke
     monkeypatch.delenv("DEEPSEEK_API_KEY")
     with pytest.raises(SystemExit):
         experiment.main(["--live-requests", "4"])
+
+
+def test_same_connection_balances_order_after_two_counted_primes(monkeypatch, capsys):
+    requests = []
+    stream = object()
+    created = []
+
+    async def handle(req):
+        assert req.method == "POST" and str(req.url) == "https://api.deepseek.com/chat/completions"
+        assert "cookie" not in req.headers
+        requests.append(json.loads(req.content))
+        trace = req.extensions["trace"]
+        await trace("http11.receive_response_body.started", {})
+        await trace("http11.receive_response_body.complete", {})
+        return httpx.Response(200, extensions={"network_stream": stream}, headers={"set-cookie": "private=1"},
+                              json={"choices": [{"message": {"content": experiment._agenda(14)}}], "usage": {
+                                  "prompt_tokens": 200, "prompt_cache_hit_tokens": 150, "prompt_cache_miss_tokens": 50,
+                                  "completion_tokens": 99, "completion_tokens_details": {"reasoning_tokens": 31},
+                              }})
+
+    def wire(**options):
+        created.append(options)
+        return httpx.MockTransport(handle)
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", wire)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-only")
+    assert experiment.main(["--same-connection", "--live-requests", "6"]) == 0
+    captured = capsys.readouterr()
+    assert not captured.err and "test-only" not in captured.out and "private" not in captured.out
+    rows = [json.loads(line) for line in captured.out.splitlines()]
+    assert created == [{"retries": 0, "trust_env": False}]
+    assert len(requests) == len(rows) == 6
+    compact, detailed = requests[:2]
+    assert compact != detailed and compact["messages"][1:] == detailed["messages"][1:]
+    assert requests[2:] == [detailed, compact, compact, detailed]
+    assert [r["phase"] for r in rows] == ["prime", "prime"] + ["measure"] * 4
+    assert [r["connection"] for r in rows] == ["first"] + ["same"] * 5
+    assert [(r["pair"], r["position"], r["variant"]) for r in rows] == [
+        (0, 1, "compact"), (0, 2, "detailed"), (1, 1, "detailed"), (1, 2, "compact"),
+        (2, 1, "compact"), (2, 2, "detailed"),
+    ]
+    assert all(r["result"] == "pass" and r["calls"] == 1 and not r["repairs"] for r in rows)
+    assert all(r["usage_by_attempt"][0]["reasoning_tokens"] == 31 for r in rows)
+
+
+@pytest.mark.parametrize(("failure", "expected", "calls"), [
+    ("missing", "connection_unknown", 1), ("lost", "connection_unknown", 2),
+    ("changed", "connection_changed", 2), ("no_metrics", "incomplete_metrics", 1),
+    ("wrong_day", "wrong_arguments", 3), ("timeout", "provider_error", 3),
+])
+def test_same_connection_stops_on_missing_evidence_or_failure(capsys, failure, expected, calls):
+    seen, stream = [], object()
+
+    def handle(req):
+        seen.append(1)
+        if failure == "timeout" and len(seen) == 3:
+            raise httpx.ReadTimeout("private")
+        reply = success(7 if failure == "wrong_day" and len(seen) == 3 else 14)
+        if failure != "missing" and not (failure == "lost" and len(seen) == 2):
+            reply.extensions["network_stream"] = object() if failure == "changed" else stream
+        return reply
+
+    source = "live" if failure == "no_metrics" else "mock"
+    assert asyncio.run(experiment._compare("test-only", lambda: httpx.MockTransport(handle), source,
+                                           same_connection=True)) == 1
+    captured = capsys.readouterr()
+    assert not captured.err and "test-only" not in captured.out and "private" not in captured.out
+    rows = [json.loads(line) for line in captured.out.splitlines()]
+    assert len(seen) == len(rows) == calls and rows[-1]["result"] == expected
+    assert all(r["calls"] == 1 and not r["repairs"] for r in rows)
+
+
+def test_same_connection_does_not_implicitly_enable_live_or_increase_budget(monkeypatch, capsys):
+    def no_network(*args, **kwargs):
+        pytest.fail("unexpected live transport")
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", no_network)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-only")
+    assert experiment.main(["--same-connection"]) == 0
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert len(rows) == 6 and all(r["source"] == "mock" for r in rows)
+    for args in (["--live-requests", "6"], ["--same-connection", "--live-requests", "4"],
+                 ["--same-connection", "--live-requests", "7"]):
+        with pytest.raises(SystemExit):
+            experiment.main(args)
+    monkeypatch.delenv("DEEPSEEK_API_KEY")
+    with pytest.raises(SystemExit):
+        experiment.main(["--same-connection", "--live-requests", "6"])
