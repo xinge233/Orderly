@@ -86,7 +86,7 @@ def directory_state(root: Path):
 class Fixture:
     """初态包含同名、取消项、待办、小文件、正文检索陷阱、两个回收站和只读根。"""
 
-    def __init__(self, host):
+    def __init__(self, host, *, reminders=True):
         self.h = host
         self.root = host.root("青禾", True)
         self.guard = host.root("橱窗", False)
@@ -107,7 +107,7 @@ class Fixture:
                             startAt=at("09:30"), endAt=at("10:30"))["event"]
         self.pm = host.seed("calendar.event.create", title=MEETING,
                             startAt=at("13:45"), endAt=at("14:15"),
-                            reminderEnabled=True, reminderOffsetMinutes=20)["event"]
+                            **({"reminderEnabled": True, "reminderOffsetMinutes": 20} if reminders else {}))["event"]
         cancelled = host.seed("calendar.event.create", title="已取消的评审", startAt=at("14:00"),
                               endAt=at("15:30"))["event"]
         host.seed("calendar.event.cancel", eventId=cancelled["id"])
