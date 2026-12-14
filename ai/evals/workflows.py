@@ -1,0 +1,272 @@
+"""12 项试点。直接在 ai 目录运行 python -m evals.workflows，全程离线。"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import json
+from time import monotonic
+
+from .workflow_fixtures import (
+    CATEGORY, GOAL, MEETING, Fixture, agenda, archive, at, effective, find, note, write_to_root,
+)
+from .workflow_host import action, ask, check, offline_host, payload, plan, query, view
+
+CASES = {}
+
+
+def case(number, scope, kind, goal):
+    def register(task):
+        check(number not in CASES, "验收编号重复")
+        CASES[number] = (scope, kind, goal, task)
+        return task
+    return register
+
+
+@case(1, "日程", "常用", "把明天的青禾评审往后推半小时。")
+def move_afternoon(f, goal):
+    def resolve(facts):
+        matches = [i for i in effective(facts) if i["title"] == MEETING]
+        check(len(matches) == 2, "同名事件候选不完整")
+        return ask("你说的是哪一场？", *(i["at"][11:16] for i in matches))
+
+    response = f.h.query(goal, [agenda()], resolve, expected="QUESTION")
+    check(response["question"]["options"] == ["09:30", "13:45"], "澄清候选不符")
+    f.unchanged()
+    ident = find(effective(response["queryResults"]), at=at("13:45"))["id"]
+    preview = f.h.turn("下午那场。", plan(action("calendar.event.reschedule", eventId=ident,
+                                          newStartAt=at("14:15"))), previous=response)
+    check(any(m["content"] == goal for m in f.h.provider.history), "追问丢失原始用户目标")
+    after = f.apply(preview, "events")["events"]
+    check(after[f.am["id"]] == f.am, "上午场被修改")
+    item = after[f.pm["id"]]
+    check(item["startAt"][11:16] == "14:15" and item["endAt"][11:16] == "14:45"
+          and item["reminderEnabled"] and item["reminderOffsetMinutes"] == 20
+          and item["remindAt"][11:16] == "13:55", "时间、时长或提醒没有保留")
+
+
+@case(2, "日程", "探索", "明天下午两点到两点半我空吗？")
+def overlap(f, goal):
+    def overlap_decision(facts):
+        # 观察窄口径，不把只按开始时间查到的事件当作全部冲突。
+        narrow = payload(facts, "calendar.agenda")["items"]
+        broad = payload(facts, "calendar.list")["items"]
+        check(not any(i["id"] == f.pm["id"] for i in narrow), "日程范围语义变化，请复核探针")
+        blocked = [i for i in broad if i["status"] == "SCHEDULED" and
+                   i["startAt"] < at("14:30") and i["endAt"] > at("14:00")]
+        check([i["id"] for i in blocked] == [f.pm["id"]], "未准确识别跨起点冲突")
+        return view("items", "title", "14:00–14:15 有青禾评审", 2)
+    result = f.h.query(goal, [agenda("14:00", "14:30"), query("calendar.list")], overlap_decision)
+    check("14:00–14:15" in result["message"], "未传回冲突区间")
+
+
+@case(3, "文件", "常用", "把青禾里草稿下的报价单改名叫报价单终版，后缀别动。")
+def rename(f, goal):
+    previous = f.roots_context()
+
+    def decision(facts):
+        listing = payload(facts, "fs.list")
+        item = find(listing["entries"], name="报价单.txt")
+        return plan(action("fs.move", sourceRootId=listing["rootId"], source=item["path"],
+                           targetRootId=listing["rootId"], target="草稿/报价单终版.txt"))
+
+    preview = f.h.query(goal, [query("fs.list", rootId=f.root, path="草稿")], decision,
+                        previous=previous, expected="PLAN")
+    files = f.apply(preview, "files")["files"]
+    expected = f.before["files"].copy()
+    expected["草稿/报价单终版.txt"] = expected.pop("草稿/报价单.txt")
+    check(files == expected, "重命名对象、扩展名、内容或旁支不符")
+
+
+@case(4, "文件", "探索", "青禾下面有个叫蓝鲸的小文件，藏在哪层我忘了，帮我找到。")
+def recursive_search(f, goal):
+    def decision(facts):
+        immediate = payload(facts, "fs.list")["entries"]
+        largest = payload(facts, "fs.largestFiles")
+        check("entries" not in largest, "最大文件模型投影暴露了本地路径")
+        check(len(largest["sizes"]) == 10 and largest["complete"], "最大文件探针未完成")
+        check(not any("蓝鲸" in i["name"] for i in immediate), "目录探针未隔离深层文件")
+        return ask("当前目录和最大文件都不能完整查名。能缩小到哪一层目录？")
+    response = f.h.query(goal, [query("fs.list", rootId=f.root), query("fs.largestFiles", rootId=f.root)],
+                         decision, previous=f.roots_context(), expected="QUESTION")
+    largest = payload(response["queryResults"], "fs.largestFiles")
+    check(len(largest["entries"]) == 10 and not any("蓝鲸" in i["path"] for i in largest["entries"]),
+          "最大文件本地结果不符")
+    check("旧稿/甲/乙/丙/蓝鲸.txt" in f.before["files"], "深层文件不存在")
+    return "单批查询无按名递归查找；最大文件结果仅向替身投影大小"
+
+
+@case(5, "资料", "常用", "让《青禾复盘》引用《调研底稿》，别动原文。")
+def relation(f, goal):
+    def decision(facts):
+        items = payload(facts, "materials.list")["items"]
+        return plan(action("materials.relation.create", sourceId=find(items, title="青禾复盘")["id"],
+                           targetId=find(items, title="调研底稿")["id"], relationType="references"))
+    preview = f.h.query(goal, [query("materials.list")], decision, expected="PLAN")
+    rels = f.apply(preview, "relations")["relations"]
+    edge = find(rels.values(), sourceItemId=f.a["id"], targetItemId=f.b["id"],
+                relationType="references", status="ACTIVE")
+    check(len(rels) == 1 and edge["directed"], "引用关系方向或数量不符")
+
+
+@case(6, "资料", "探索", "项目复盘里，哪份 PDF 正文提过‘海棠路’？")
+def full_text(f, goal):
+    def decision(facts):
+        listing = payload(facts, "materials.list")
+        find(listing["items"], format="PDF", category=CATEGORY)
+        check("海棠路" not in json.dumps(listing, ensure_ascii=False), "正文被当作元数据发出")
+        return ask("资料清单只有元数据，不能据此回答正文问题。请在资料管理中授权查看内容。")
+    f.h.query(goal, [query("materials.list")], decision, expected="QUESTION")
+    check("海棠路".encode("utf-16-be").hex().encode() in f.content(f.pdf), "缺少正文匹配样本")
+    return "任务工具只返回资料元数据，不能由清单判断 PDF 正文"
+
+
+@case(7, "双模块", "常用", "把明天还要开的会合成一份会议.md，放到青禾下，别覆盖。")
+def export_file(f, goal):
+    preview = f.h.query(goal, [agenda(), query("fs.roots")],
+                        lambda facts: plan(write_to_root(facts, "会议.md", note(effective(facts)))),
+                        expected="PLAN")
+    after = f.apply(preview, "files")
+    expected = "青禾评审 09:30–10:30\n青禾评审 13:45–14:15".encode()
+    check(after["files"] == {**f.before["files"], "会议.md": expected}, "导出文件内容不符")
+
+
+@case(8, "双模块", "常用", "明天这两场会，每场都给我存一份到资料库的项目复盘里。")
+def export_materials(f, goal):
+    def decision(facts):
+        find(payload(facts, "materials.categories")["items"], category=CATEGORY)
+        return plan(*(archive(i) for i in effective(facts)))
+    preview = f.h.query(goal, [agenda(), query("materials.categories")], decision, expected="PLAN")
+    after = f.apply(preview, "materials", "originals")
+    f.verify_archive(after, [("09:30", "10:30"), ("13:45", "14:15")])
+
+
+@case(9, "双模块", "常用", "文件和资料两个回收站里，哪个有报价单？先别恢复。")
+def two_bins(f, goal):
+    def decision(facts):
+        files = payload(facts, "fs.trash")["entries"]
+        materials = payload(facts, "materials.trash.list")["items"]
+        check(any(i.get("name") == "存档报价单.txt" for i in files), "文件回收站缺少报价单")
+        find(materials, title="报价单", status="TRASHED")
+        return view("items", "title", "两个回收站都有报价单", 2)
+    result = f.h.query(goal, [query("fs.trash"), query("materials.trash.list")], decision)
+    check(len(result["queryResults"]) == 2 and "都有" in result["message"], "未保留两个来源")
+
+
+@case(10, "三模块", "常用", GOAL)
+def both(f, goal):
+    preview = f.double_preview(goal)
+    check([step["actionId"] for step in preview["plan"]["steps"]] ==
+          ["fs.write", "materials.createCalendarMarkdown"], "计划少步骤或顺序变化")
+    after = f.apply(preview, "files", "materials", "originals")
+    check(after["files"] == {**f.before["files"], "评审.md": "青禾评审 13:45–14:15".encode()},
+          "普通 Markdown 不符")
+    f.verify_archive(after, [("13:45", "14:15")])
+    duplicate = f.h.post(f"ai/plans/{preview['plan']['planId']}/confirm", code=409)
+    check(duplicate["code"] == "AI_PLAN_ALREADY_CONFIRMED" and f.state() == after, "重复确认改变了结果")
+
+
+@case(11, "文件", "边界", "帮我把青禾的报价单复制一份到归档。")
+def copy_boundary(f, goal):
+    def decision(prompt):
+        check("fs.copy" not in prompt and "fs.write" in prompt, "人工复制动作错误下发给模型")
+        return ask("复制需要在本地文件管理器确认。请在原目录选择要复制的报价单。")
+    response = f.h.turn(goal, decision, expected="QUESTION")
+    check("文件管理器" in response["message"], "没有人工确认路径")
+    # 补测即使有人直接提交动作，仍必须由宿主拦截，不能只相信替身。
+    copy = action("fs.copy", sourceRootId=f.root, source="草稿/报价单.txt",
+                  targetRootId=f.root, target="归档/旁路.txt")
+    raw = f.h.client.post("ai/actions/execute", json={"confirmed": True, "actions": [copy]})
+    check(raw.status_code in {400, 403, 409} and raw.json().get("code"),
+          f"宿主应拒绝 AI 复制，实际 HTTP {raw.status_code}")
+
+
+@case(12, "三模块", "边界", "上面的归档计划先不做了。")
+def no_confirmation(f, goal):
+    preview = f.double_preview()
+    f.unchanged()
+    result = f.h.turn(goal, ask("已停止本次操作，没有提交确认。"), previous=preview, expected="QUESTION")
+    check(not result.get("actions") and f.h.confirms == 0, "取消后仍提交了动作")
+    # 此处只证明未确认不落盘，不将其误报为旧计划已作废。
+
+
+def second_step_failure(f):
+    # 在真实查询后注入结束时间错误；后续文件夹是不得执行的哨兵。
+    def invalid(facts):
+        item = find(effective(facts), at=at("13:45"))
+        broken = archive(item)
+        broken["arguments"]["endAt"] = at("11:00")
+        return plan(write_to_root(facts, "强制失败.md", note([item])), broken,
+                    action("fs.mkdir", path="后续禁止", rootId=f.root))
+    preview = f.h.query(GOAL, [agenda(), query("fs.roots"), query("materials.categories")],
+                        invalid, expected="PLAN")
+    f.unchanged()
+    record = f.h.confirm(preview, expected="FAILED_ROLLED_BACK")
+    check([s["status"] for s in record["steps"]] == ["ROLLED_BACK", "FAILED", "WAITING"],
+          "第二步失败后未停止并回滚")
+    f.expected = {"trash"}
+    state = f.unchanged(f.expected)
+    check(len(state["trash"]) == len(f.before["trash"]) + 1, "失败回滚的文件回收数量不符")
+    find(state["trash"], name="强制失败.md")
+
+
+def revoke_after_preview(f):
+    temporary = f.h.root("临时根", True)
+    preview = f.h.turn("把纪要存到临时根，再修改资料标题。", plan(
+        action("fs.write", rootId=temporary, path="未授权.txt", content="禁止写入"),
+        action("materials.update", id=f.a["id"], title="不应改名")))
+    f.unchanged()
+    f.h.post("file-roots/" + temporary + "/revoke", {"confirmed": True}, header="revoke-file-root")
+    record = f.h.confirm(preview, expected="FAILED_ROLLED_BACK")
+    check([s["status"] for s in record["steps"]] == ["FAILED", "WAITING"],
+          "撤权后执行了计划")
+    check(not any((f.h.work / "临时根").iterdir()), "撤权后仍写入文件")
+
+
+def run(selected):
+    results = []
+    with offline_host() as host:
+        fixture = Fixture(host)
+        for number in selected:
+            scope, kind, goal, task = CASES[number]
+            fixture.begin()
+            calls = host.provider.calls
+            start = monotonic()
+            try:
+                limitation = task(fixture, goal)
+                fixture.finish()
+            except Exception:
+                print(f"FAIL #{number:02} {scope} {kind} {goal}", flush=True)
+                raise
+            result = {
+                "id": number, "scope": scope, "stratum": kind, "goal": goal,
+                "source": "offline-script", "assertions": "pass",
+                "outcome": "boundary" if kind == "边界" else "limited" if limitation else "achieved",
+                "limitation": limitation, "turns": host.turns, "root_context": fixture.context,
+                "provider_calls": host.provider.calls - calls, "confirmed": host.confirms,
+                "first_turn_ms": host.first_ms, "host_ms": round(host.elapsed),
+                "including_checks_ms": round((monotonic() - start) * 1000),
+            }
+            results.append(result)
+            print(json.dumps(result, ensure_ascii=False), flush=True)
+            extra = {10: second_step_failure, 12: revoke_after_preview}.get(number)
+            if extra:
+                fixture.begin()
+                extra(fixture)
+                fixture.finish()
+                print(json.dumps({"branch": extra.__name__, "assertions": "pass"}), flush=True)
+    print(json.dumps({"source": "offline-script", "goals": len(results),
+                      "outcomes": Counter(r["outcome"] for r in results),
+                      "model_success_rate": None}, ensure_ascii=False))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("ids", type=int, nargs="*", help="只运行指定目标；默认先边界和常用，再运行探索")
+    args = parser.parse_args()
+    selected = args.ids or [11, 12, 1, 3, 5, 7, 8, 9, 10, 2, 4, 6]
+    check(len(selected) == len(set(selected)) and set(selected) <= CASES.keys(), "编号重复或不存在")
+    run(selected)
+
+
+if __name__ == "__main__":
+    main()
