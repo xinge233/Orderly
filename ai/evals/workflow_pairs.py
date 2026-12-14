@@ -260,13 +260,66 @@ def recycle_both(f, goal):
 @case(42, FM, "探索", "青禾草稿下那份报价单，直接把原件导入资料库的项目复盘分类。")
 def import_path(f, goal):
     def decision(facts):
-        file = offer(facts)
+        matches = payload(facts, "fs.search")
+        check(matches["complete"] and matches["count"] == 1, "草稿内目标不唯一")
+        file = find(matches["entries"], name="报价单.txt")
         find(payload(facts, "materials.categories")["items"], category=CATEGORY)
         check("uploadPath" not in file, "普通文件路径不应成为宿主暂存凭据")
-        return ask("文件已定位；资料导入需要手动选择原件并交由宿主暂存。")
-    f.h.query(goal, [draft(f), query("materials.categories")], decision,
-              previous=f.roots_context(), expected="QUESTION")
-    return "授权目录中的文件未生成资料导入所需的暂存句柄；不能冒充已导入"
+        return plan(action("materials.importFile", rootId=f.root, path=file["path"], title="报价单", category=CATEGORY))
+    preview = f.h.query(goal, [query("fs.search", rootId=f.root, path="草稿", keyword="报价单"),
+                               query("materials.categories")], decision, previous=f.roots_context(), expected="PLAN")
+    description = preview["plan"]["steps"][0]["description"]
+    check("草稿/报价单.txt" in description and CATEGORY in description and "8 B" in description,
+          "导入预览缺少来源、大小或分类")
+    after = f.apply(preview, "materials", "originals")
+    row = find(after["materials"].values(), category=CATEGORY, title="报价单")
+    check(after["originals"][row["id"]] == (f.folder / "草稿/报价单.txt").read_bytes() == b"offer-v2",
+          "导入原件不同或误取同名归档文件")
+    check(after["files"] == f.before["files"] and row["fileName"] == "报价单.txt", "改变了源文件")
+    output = f.undo[-1]["steps"][0]["output"]
+    check(output["id"] == row["id"] and "storagePath" not in output and "uploadPath" not in output,
+          "导入结果包含多余内部路径")
+    f.h.post(f"ai/plans/{preview['plan']['planId']}/confirm", code=409)
+
+
+def original_preview(f, owner, tool, args, code=200):
+    return f.h.post("original-transfers", {"moduleId": owner, "actionId": tool, "arguments": args},
+                    header="preview-original-transfer", code=code)
+
+
+def original_confirm(f, ticket, code=200):
+    return f.h.post(f"original-transfers/{ticket['token']}/confirm", {"confirmed": True},
+                    header="confirm-original-transfer", code=code)
+
+
+def check_recovered(f):
+    state = f.state()
+    changed = {k for k in f.before if f.before[k] != state[k]}
+    check(not (changed - {"trash", "bin"}), f"回退时误改其他对象：{changed}")
+    f.expected = changed
+
+
+def import_boundary(f):
+    args = {"rootId": f.guard, "path": "说明.txt", "title": "临时说明", "category": CATEGORY}
+    direct = f.h.post("modules/module_materials/actions/materials.importFile",
+                      {"confirmed": True, "arguments": args})
+    check(direct["status"] == "FAILED_ROLLED_BACK", "无受控预览的入口绕过确认")
+    ticket = original_preview(f, "module_fs", "materials.importFile", args)
+    original_preview(f, "module_fs", "materials.importFile", {**args, "path": "../说明.txt"}, code=400)
+    f.unchanged()
+    record = original_confirm(f, ticket)
+    check(record["status"] == "COMPLETED", "手动导入失败")
+    original_confirm(f, ticket, code=409)
+    original_preview(f, "module_fs", "materials.importFile", args, code=400)
+    after = f.unchanged({"materials", "originals"})
+    row = find(after["materials"].values(), title="临时说明")
+    check(after["originals"][row["id"]] == after["guard"]["说明.txt"], "只读源内容不符")
+    later = f.h.post("modules/module_materials/actions/materials.update", {
+        "confirmed": True, "arguments": {"id": f.b["id"], "description": "后续独立编辑"}})
+    f.h.undo(record)
+    check(f.state()["materials"][f.b["id"]]["description"] == "后续独立编辑", "撤销误覆盖后续编辑")
+    f.h.undo(later)
+    check_recovered(f)
 
 
 @case(43, FM, "探索", "把资料库的《实地访谈》原版 PDF 导出到青禾目录，不要转成文本。")

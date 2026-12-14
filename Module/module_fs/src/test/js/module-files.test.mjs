@@ -107,6 +107,9 @@ test("recursive search requires the current root, normalizes filters and never r
     assert.throws(() => fileSearchArguments("", "", { keyword: "目标" }, "scan"), /授权/);
     assert.throws(() => fileSearchArguments("fixture", "", { keyword: " " }, "scan"), /关键词/);
     assert.match(source, /context\.query\("fs\.search", args\)/);
+    assert.match(source, /context\.originals\.preview\("materials\.importFile"/);
+    assert.match(source, /context\.originals\.confirm\(pending\.token\)/);
+    assert.doesNotMatch(source, /executeAction\("materials\.importFile"/);
     assert.match(source, /form\.addEventListener\("input",[\s\S]*?results\.replaceChildren\(\);[\s\S]*?条件已更新，请重新搜索/);
     assert.match(source, /context\.fileBrowser\.cancelScan\(id\)/);
     assert.match(source, /state\.path = parentPath\(entry\.path\);\s*state\.selectedPath = entry\.path;/);

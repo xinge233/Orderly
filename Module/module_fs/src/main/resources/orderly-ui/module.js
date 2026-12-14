@@ -1729,6 +1729,70 @@ export default async function mount(root, context) {
         renderDetail(entry);
     }
 
+    function importOriginal(entry, rootId) {
+        const dialog = make("dialog", "fs-ui-transfer fs-ui-name-search");
+        dialog.setAttribute("aria-label", "导入资料库");
+        const form = make("form", "fs-ui-name-search__form");
+        const title = make("input");
+        title.value = entry.name.replace(/\.[^.]+$/, "");
+        title.required = true;
+        title.maxLength = 200;
+        const category = make("input");
+        category.required = true;
+        category.maxLength = 80;
+        category.placeholder = "请输入资料分类";
+        const fields = make("fieldset", "fs-ui-name-search__grid");
+        for (const [text, input] of [["资料标题", title], ["资料分类", category]]) {
+            const label = make("label");
+            label.append(make("span", "", text), input);
+            fields.append(label);
+        }
+        const status = make("p", "", "预览不会写入。确认后仅创建一份本地副本。");
+        status.setAttribute("role", "status");
+        const controls = make("div", "fs-ui-transfer__actions");
+        const cancel = button("取消", "close", "fs-ui-button--secondary");
+        cancel.addEventListener("click", () => dialog.close());
+        const submit = button("预览导入", "file", "fs-ui-button--primary");
+        submit.type = "submit";
+        let pending = null;
+        const reset = () => {
+            pending = null;
+            submit.textContent = "预览导入";
+        };
+        fields.addEventListener("input", () => {
+            if (pending) status.textContent = "内容已变化，请重新预览。";
+            reset();
+        });
+        form.addEventListener("submit", async (event) => {
+            event.preventDefault();
+            if (submit.disabled) return;
+            submit.disabled = fields.disabled = true;
+            try {
+                if (!pending) {
+                    pending = await context.originals.preview("materials.importFile",
+                        { rootId, path: entry.path, title: title.value.trim(), category: category.value.trim() });
+                    status.textContent = pending.description;
+                    submit.textContent = "确认导入";
+                    return;
+                }
+                const result = requireCompleted(await context.originals.confirm(pending.token));
+                dialog.close();
+                notify(`已导入 ${result.category} / ${result.title}，来源文件未修改`);
+            } catch (error) {
+                reset();
+                status.textContent = error.message || "导入失败，请重新预览";
+            } finally {
+                submit.disabled = fields.disabled = false;
+            }
+        });
+        controls.append(cancel, submit);
+        form.append(fields, status, controls);
+        dialog.append(make("h3", "", "导入资料库"), make("p", "", entry.path), form);
+        dialog.addEventListener("close", () => dialog.remove(), { once: true });
+        panel.append(dialog);
+        dialog.showModal();
+    }
+
     function renderDetail(entry, rootId = state.activeRootId, shortcut = null) {
         detail.replaceChildren();
         const headingNode = make("header", "fs-ui-panel-heading");
@@ -1760,6 +1824,11 @@ export default async function mount(root, context) {
             summary.disabled = !isReadableEntry(entry);
             summary.addEventListener("click", () => requestSummary(entry, summary));
             actions.append(...(shortcut ? [open] : [open, preview, summary]));
+            if (context.originals && !shortcut) {
+                const archive = button("导入资料库", "file", "fs-ui-button--secondary");
+                archive.addEventListener("click", () => importOriginal(entry, rootId));
+                actions.append(archive);
+            }
         }
         const rename = button("移动或重命名", "route", "fs-ui-button--secondary");
         rename.addEventListener("click", () => moveEntry(entry, rename, rootId));

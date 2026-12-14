@@ -5,6 +5,32 @@
   "order": 15,
   "actions": [
     {
+      "id": "materials.importFile",
+      "title": "从授权目录导入原件",
+      "description": "将指定根下一个已定位的普通文件复制到资料库，保留原件，需计划预览和本机确认。不传正文或暂存路径。同分类同标题须改名后再次确认。",
+      "risk": "WRITE",
+      "confirmationRequired": true,
+      "parameters": [
+        { "name": "rootId", "type": "string", "required": true, "description": "已明确选择的可读文件根 ID" },
+        { "name": "path", "type": "string", "required": true, "description": "文件相对路径，先通过文件名搜索区分同名候选" },
+        { "name": "title", "type": "string", "required": true, "description": "资料标题，通常采用原文件名去掉扩展名" },
+        { "name": "category", "type": "string", "required": true, "description": "用户指定的资料分类" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["id", "title", "category", "fileName", "sizeBytes", "updatedAt", "originalIdentity"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "category": { "type": "string" },
+          "fileName": { "type": "string" },
+          "sizeBytes": { "type": "integer" },
+          "updatedAt": { "type": "string" },
+          "originalIdentity": { "type": "string" }
+        }
+      }
+    },
+    {
       "id": "materials.import",
       "title": "导入资料",
       "description": "把宿主暂存的本地文件导入资料库并保存展示信息。",

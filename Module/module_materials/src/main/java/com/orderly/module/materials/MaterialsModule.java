@@ -5,6 +5,7 @@ import com.orderly.kernel.ModuleInvocation;
 import com.orderly.kernel.ModuleResult;
 import com.orderly.kernel.ModuleRuntime;
 import com.orderly.kernel.OrderlyModule;
+import com.orderly.kernel.OriginalTransfer;
 import com.orderly.kernel.TrashEntry;
 
 import java.nio.file.Path;
@@ -120,10 +121,73 @@ public final class MaterialsModule implements OrderlyModule {
             ModuleInvocation invocation,
             ModuleRuntime runtime
     ) {
+        if ("materials.importFile".equals(invocation.actionId())) {
+            runtime.requireOriginalReview(invocation);
+            return Map.of("createsOnly", true);
+        }
         return Map.of(
                 "items", copy(runtime.readItems(ITEMS)),
                 "relations", copy(runtime.readItems(RELATIONS))
         );
+    }
+
+    @Override
+    public synchronized OriginalTransfer reviewOriginal(ModuleInvocation invocation, ModuleRuntime runtime) {
+        if (!"materials.importFile".equals(invocation.actionId())) return null;
+        requireModule(invocation);
+        String path = required(invocation, "path");
+        String name = safeFileName(path.substring(path.lastIndexOf('/') + 1));
+        if (!FORMATS.contains(extension(name))) throw new IllegalArgumentException("资料库不支持该文件格式");
+        String title = singleLine(required(invocation, "title"), "资料标题", MAX_TITLE);
+        String category = singleLine(required(invocation, "category"), "资料分类", MAX_CATEGORY);
+        boolean conflict = runtime.readItems(ITEMS).stream().anyMatch(row -> "ACTIVE".equals(row.get("status"))
+                && category.equalsIgnoreCase(text(row.get("category"))) && title.equalsIgnoreCase(text(row.get("title"))));
+        if (conflict) throw new IllegalArgumentException("该分类已有同名资料，请换一个标题后重新预览");
+        return new OriginalTransfer(OriginalTransfer.Direction.IMPORT, required(invocation, "rootId"), path,
+                "", "", category + " / " + title, "module_fs", "fs.search");
+    }
+
+    private ModuleResult importFile(ModuleInvocation invocation, ModuleRuntime runtime) {
+        OriginalTransfer spec = reviewOriginal(invocation, runtime);
+        String name = safeFileName(spec.path().substring(spec.path().lastIndexOf('/') + 1));
+        var identity = new java.util.concurrent.atomic.AtomicReference<String>();
+        var result = storeMaterial(invocation, runtime, required(invocation, "title"), name, extension(name),
+                required(invocation, "category"), "", List.of(), "",
+                target -> identity.set(runtime.copyReviewedOriginal(invocation, spec, target)), "原件已导入：");
+        var row = nestedMap(result.output(), "item");
+        return new ModuleResult(result.message(), Map.of(
+                "id", row.get("id"), "title", row.get("title"), "category", row.get("category"),
+                "fileName", name, "sizeBytes", row.get("sizeBytes"), "updatedAt", row.get("updatedAt"),
+                "originalIdentity", identity.get()));
+    }
+
+    private ModuleResult undoImportedFile(ModuleInvocation invocation, Map<String, Object> output, ModuleRuntime runtime) {
+        String id = safeId(text(output.get("id")));
+        var directory = itemDirectory(runtime, id);
+        var items = new ArrayList<>(runtime.readItems(ITEMS));
+        int index = findById(items, id);
+        if (index < 0 && !runtime.exists(directory)) return ModuleResult.completed("本次副本已不存在");
+        if (index < 0 || !"ACTIVE".equals(items.get(index).get("status"))
+                || !output.get("updatedAt").equals(items.get(index).get("updatedAt"))
+                || runtime.readItems(RELATIONS).stream().anyMatch(row ->
+                    id.equals(row.get("sourceItemId")) || id.equals(row.get("targetItemId")))) {
+            throw new IllegalStateException("资料已修改、回收或有关联，保留当前资料");
+        }
+        var trash = runtime.rollbackOriginal(invocation, directory)
+                .orElseThrow(() -> new IllegalStateException("本次原件副本已变化，拒绝移除登记"));
+        items.remove(index);
+        try {
+            runtime.writeItems(ITEMS, items);
+        } catch (RuntimeException failure) {
+            try {
+                runtime.restoreFromTrash(trash.id());
+            } catch (RuntimeException restoreFailure) {
+                failure.addSuppressed(restoreFailure);
+                throw new IllegalStateException("登记回退失败，副本保留在回收站，请核对资料", failure);
+            }
+            throw failure;
+        }
+        return ModuleResult.completed("仅撤销了本次导入，来源文件未修改");
     }
 
     /**
@@ -133,6 +197,7 @@ public final class MaterialsModule implements OrderlyModule {
     public synchronized ModuleResult execute(ModuleInvocation invocation, ModuleRuntime runtime) {
         requireModule(invocation);
         return switch (invocation.actionId()) {
+            case "materials.importFile" -> importFile(invocation, runtime);
             case "materials.import" -> importMaterial(invocation, runtime);
             case "materials.createCalendarMarkdown" -> createCalendarMarkdown(invocation, runtime);
             case "materials.update" -> updateMaterial(invocation, runtime);
@@ -161,6 +226,8 @@ public final class MaterialsModule implements OrderlyModule {
     ) {
         requireModule(invocation);
         return switch (invocation.actionId()) {
+            case "materials.update" -> rollbackUpdate(invocation, executionOutput, runtime);
+            case "materials.importFile" -> undoImportedFile(invocation, executionOutput, runtime);
             case "materials.import" -> rollbackImport(
                     invocation,
                     executionOutput,
@@ -304,6 +371,24 @@ public final class MaterialsModule implements OrderlyModule {
             }
             throw exception;
         }
+    }
+
+    /** 只回退本条，不能用历史整库快照复活已撤销的导入，或覆盖后续编辑。 */
+    private ModuleResult rollbackUpdate(ModuleInvocation invocation, Map<String, Object> output, ModuleRuntime runtime) {
+        String id = safeId(required(invocation, "id"));
+        var before = nestedMap(output, "before");
+        var after = nestedMap(output, "after");
+        var items = new ArrayList<>(runtime.readItems(ITEMS));
+        int index = findById(items, id);
+        if (index < 0 || !id.equals(before.get("id")) || !id.equals(after.get("id"))) {
+            throw new IllegalStateException("目标已移除或记录不一致，拒绝覆盖资料");
+        }
+        var current = items.get(index);
+        if (before.equals(current)) return ModuleResult.completed("资料编辑已撤销");
+        if (!after.equals(current)) throw new IllegalStateException("资料已变化，保留当前编辑");
+        items.set(index, before);
+        runtime.writeItems(ITEMS, items);
+        return ModuleResult.completed("已撤销本条资料编辑");
     }
 
     /** 修改资料展示信息，不改变文件内容或存储位置。 */
