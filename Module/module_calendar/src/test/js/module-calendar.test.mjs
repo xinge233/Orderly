@@ -2,6 +2,21 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
+test("module_calendar orders mixed offsets, equal instants and sub-millisecond times consistently", async () => {
+    const calendarUrl = new URL("../../main/resources/orderly-ui/module.js", import.meta.url);
+    const { compareCalendarTimes } = await import(calendarUrl);
+    const first = "2100-01-01T09:30:00+08:00";
+    const second = "2100-01-01T09:30:00.000000001+08:00";
+    const later = "2099-12-31T23:45:00-02:00";
+    const sameInstant = "2100-01-01T01:45:00Z";
+    assert.deepEqual(["", sameInstant, later, second, first].sort(compareCalendarTimes),
+        [first, second, sameInstant, later, ""]);
+    assert.equal(compareCalendarTimes(later, sameInstant), 0);
+    const code = await readFile(calendarUrl, "utf8");
+    assert.match(code, /compareCalendarTimes\(left\.dueAt, right\.dueAt\)/);
+    assert.match(code, /compareCalendarTimes\(left\.at, right\.at\)/);
+});
+
 test("module_calendar refreshes from terminal host events and cleans up subscriptions", async () => {
     const calendarUrl = new URL(
         "../../main/resources/orderly-ui/module.js",

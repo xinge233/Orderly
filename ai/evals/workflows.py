@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from datetime import datetime
 import json
 from time import monotonic
 
@@ -184,6 +185,44 @@ def no_confirmation(f, goal):
     # 此处只证明未确认不落盘，不将其误报为旧计划已作废。
 
 
+def cross_offset_export(f):
+    """日程查询、待办查询和合并时间线须按同一时刻规则排列，再验证实际导出顺序。"""
+    created = []
+    try:
+        for tool, args in [
+            ("calendar.event.create", {"title": "跨区核对", "startAt": "2099-12-31T23:45:00-02:00",
+                                       "endAt": "2100-01-01T00:05:00-02:00"}),
+            ("calendar.todo.create", {"title": "跨区检查", "dueAt": "2100-01-01T12:00:00-02:00"}),
+        ]:
+            row = f.h.post("modules/module_calendar/actions/" + tool, {"confirmed": True, "arguments": args})
+            check(row["status"] == "COMPLETED", "未建立跨时区对照")
+            created.append(row)
+        before = f.state()
+
+        def decision(facts):
+            for tool, field in [("calendar.agenda", "at"), ("calendar.list", "startAt"),
+                                ("calendar.todo.list", "dueAt")]:
+                stamps = [datetime.fromisoformat(row[field]) for row in payload(facts, tool)["items"]
+                          if row[field]]
+                check(stamps == sorted(stamps), f"{tool} 未按实际时刻排序")
+            titles = "\n".join(event["title"] for event in effective(facts))
+            return plan(write_to_root(facts, "跨区.txt", titles))
+
+        preview = f.h.query("把明天的有效会议按实际时间先后写到青禾的跨区.txt。",
+                            [agenda(), query("calendar.list"), query("calendar.todo.list"), query("fs.roots")],
+                            decision, expected="PLAN")
+        check(f.state() == before, "跨区归档预览已产生变更")
+        created.append(f.h.confirm(preview))
+        after = f.state()
+        check(after == {**before, "files": {**before["files"],
+                                           "跨区.txt": "青禾评审\n跨区核对\n青禾评审".encode()}},
+              "跨区归档文件未按实际时刻排序或旁支被动过")
+    finally:
+        for record in reversed(created):
+            f.h.undo(record)
+    f.expected = {"trash"}
+
+
 def second_step_failure(f):
     # 在真实查询后注入结束时间错误；后续文件夹是不得执行的哨兵。
     def invalid(facts):
@@ -262,7 +301,7 @@ def run(selected):
             }
             results.append(result)
             print(json.dumps(result, ensure_ascii=False), flush=True)
-            extra = {10: second_step_failure, 12: revoke_after_preview}.get(number)
+            extra = {7: cross_offset_export, 10: second_step_failure, 12: revoke_after_preview}.get(number)
             if extra:
                 fixture.begin()
                 extra(fixture)

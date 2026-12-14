@@ -16,6 +16,21 @@ const CALENDAR_EVENT_REFRESH_DELAY = 180;
 const CLOCK_BOUNDARY_OFFSET = 4;
 
 /**
+ * 按真实时刻排序；相同时保留原序，待办面板仍把未定时间的条目放在末尾。
+ * Date.parse 只保留毫秒，毫秒相同时再比较 ISO 字段中剩余的小数秒。
+ */
+export function compareCalendarTimes(left, right) {
+    const a = Date.parse(left);
+    const b = Date.parse(right);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) {
+        return Number(!Number.isFinite(a)) - Number(!Number.isFinite(b));
+    }
+    if (a !== b) return a - b;
+    const tail = (value) => Number((String(value).match(/\.(\d{1,9})/)?.[1] ?? "").padEnd(9, "0").slice(3));
+    return tail(left) - tail(right);
+}
+
+/**
  * 计算距离下一个整秒并留出少量调度余量所需的时间。
  *
  * @param {number} now 当前毫秒时间戳
@@ -424,7 +439,7 @@ export default async function mount(root, context) {
             return;
         }
         [...state.todos]
-            .sort((left, right) => String(left.dueAt || "9999").localeCompare(String(right.dueAt || "9999")))
+            .sort((left, right) => compareCalendarTimes(left.dueAt, right.dueAt))
             .forEach((todo) => {
                 const row = make("article", "calendar-todo");
                 const checkbox = make("input", "calendar-check");
@@ -481,7 +496,7 @@ export default async function mount(root, context) {
             .filter((todo) => todo.dueAt && todo.status !== "COMPLETED"
                 && dateKey(new Date(todo.dueAt)) === selectedKey)
             .forEach((todo) => items.push({ kind: "todo", at: todo.dueAt, data: todo }));
-        items.sort((left, right) => String(left.at).localeCompare(String(right.at)));
+        items.sort((left, right) => compareCalendarTimes(left.at, right.at));
         if (!items.length) {
             agendaStatus.textContent = "这一天没有日程或待办。";
             appendAgendaSlots(new Map());

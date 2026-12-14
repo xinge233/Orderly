@@ -22,6 +22,7 @@ import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoField;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -331,13 +332,23 @@ public final class CalendarModule implements OrderlyModule {
     }
 
     /**
+     * 日程和待办按真实时刻比较，不能把带不同时区偏移的 ISO 字符串直接排序。
+     * 只在本次查询内缓存解析结果；未定时待办仍置前，同一时刻保持集合原顺序。
+     */
+    private Comparator<Map<String, Object>> byInstant(String key) {
+        Map<String, Instant> instants = new HashMap<>();
+        return Comparator.comparing(row -> instants.computeIfAbsent(text(row.get(key)), value ->
+                value.isBlank() ? Instant.MIN : OffsetDateTime.parse(normalizeDateTime(value)).toInstant()));
+    }
+
+    /**
      * 返回按开始时间升序排列的日程及总数。
      *
      * <p>排序基于集合副本，不修改运行态；空白或可解析时间由数据写入和规范化流程保证。</p>
      */
     private Map<String, Object> eventList(ModuleRuntime runtime) {
         List<Map<String, Object>> items = new ArrayList<>(runtime.readItems(EVENTS));
-        items.sort(Comparator.comparing(item -> text(item.get("startAt"))));
+        items.sort(byInstant("startAt"));
         return Map.of("items", items, "count", items.size());
     }
 
@@ -363,7 +374,7 @@ public final class CalendarModule implements OrderlyModule {
                         || text(item.get("title")).toLowerCase().contains(keyword)
                         || text(item.get("annotation")).toLowerCase().contains(keyword))
                 .filter(item -> inRange(text(item.get("dueAt")), from, to))
-                .sorted(Comparator.comparing(item -> text(item.get("dueAt"))))
+                .sorted(byInstant("dueAt"))
                 .toList();
         return Map.of("items", items, "count", items.size());
     }
@@ -402,7 +413,7 @@ public final class CalendarModule implements OrderlyModule {
                         "category", text(item.get("category")),
                         "status", text(item.get("status"))
                 )));
-        items.sort(Comparator.comparing(item -> text(item.get("at"))));
+        items.sort(byInstant("at"));
         return Map.of("items", items, "count", items.size());
     }
 

@@ -318,6 +318,35 @@ class CalendarModuleTest {
                 .hasMessageContaining("时间必须");
     }
 
+    @Test
+    void ordersCalendarQueriesByInstantKeepingUndatedTodosAndEqualTimeOrder() {
+        // 同一时刻的两条日程使用相差一天的本地日期；相同时间保持输入顺序。
+        List<Map<String, Object>> events = List.of(
+                Map.of("title", "同刻甲", "startAt", "2100-01-01T01:45:00Z"),
+                Map.of("title", "同刻乙", "startAt", "2099-12-31T23:45:00-02:00"),
+                Map.of("title", "早会", "startAt", "2100-01-01T09:30:00+08:00")
+        );
+        List<Map<String, Object>> todos = List.of(
+                Map.of("title", "午间", "dueAt", "2100-01-01T02:00:00-02:00"),
+                Map.of("title", "早会后", "dueAt", "2100-01-01T09:30:00.000000001+08:00"),
+                Map.of("title", "未定", "dueAt", "")
+        );
+        runtime.writeItems("calendar", events);
+        runtime.writeItems("module_calendar_todos", todos);
+
+        assertThat(queryTitles("calendar.list")).containsExactly("早会", "同刻甲", "同刻乙");
+        assertThat(queryTitles("calendar.todo.list")).containsExactly("未定", "早会后", "午间");
+        assertThat(queryTitles("calendar.agenda"))
+                .containsExactly("早会", "早会后", "同刻甲", "同刻乙", "午间");
+        assertThat(runtime.readItems("calendar")).isEqualTo(events);
+        assertThat(runtime.readItems("module_calendar_todos")).isEqualTo(todos);
+    }
+
+    private List<String> queryTitles(String queryId) {
+        List<?> rows = (List<?>) module.query(queryId, Map.of(), runtime).get("items");
+        return rows.stream().map(row -> (String) ((Map<?, ?>) row).get("title")).toList();
+    }
+
     private ModuleInvocation invocation(String actionId, Map<String, Object> arguments) {
         return new ModuleInvocation(
                 CalendarModule.MODULE_ID,
