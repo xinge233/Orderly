@@ -129,6 +129,18 @@ public class WorkspaceRuntime implements ModuleRuntime {
     private final Map<UUID, Runnable> fileScanCancellations = new ConcurrentHashMap<>();
     private final Map<String, FileRootRegistration> sessionFileRoots = new LinkedHashMap<>();
     private final Map<String, ReadGrant> readGrants = new ConcurrentHashMap<>();
+    // rootId 是路径或卷的稳定标识，不是授权生命周期。撤销或重新登记后，旧确认不因同路径重授而复活。
+    private final Map<String, String> grantGenerations = new ConcurrentHashMap<>();
+
+    synchronized String grantGeneration(String rootId) {
+        var grant = requireFileRoot(rootId);
+        return grantGenerations.computeIfAbsent(grant.id(), ignored -> newId());
+    }
+
+    private void retireGrant(String id) {
+        grantGenerations.remove(id);
+        readGrants.entrySet().removeIf(entry -> entry.getValue().rootId().equals(id));
+    }
     private record OriginalRollback(ModuleInvocation invocation, String identity) {}
     private final ThreadLocal<OriginalRollback> originalRollback = new ThreadLocal<>();
 
@@ -160,8 +172,9 @@ public class WorkspaceRuntime implements ModuleRuntime {
 
     @Override
     public Optional<com.orderly.kernel.RuleArchive> ruleArchive(ModuleInvocation call) {
-        verifyRuleOwner(call);
-        return RuleTextWrite.selected(call);
+        var selected = RuleTextWrite.selected(call);
+        if (selected.isPresent()) verifyRuleOwner(call);
+        return selected;
     }
 
     @Override
@@ -388,6 +401,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
                 false,
                 identity.isEmpty() ? null : identity
         );
+        retireGrant(root.id());
         sessionFileRoots.put(root.id(), root);
         return root.descriptor();
     }
@@ -461,6 +475,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
             throw new IllegalStateException("保存文件根授权失败", exception);
         }
         this.fileRoots = List.copyOf(updated);
+        retireGrant(root.id());
         this.sessionFileRoots.remove(root.id());
         return root.descriptor();
     }
@@ -533,7 +548,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
                 Objects.requireNonNullElse(rootId, "").trim()
         );
         if (session != null) {
-            readGrants.entrySet().removeIf(entry -> entry.getValue().rootId().equals(session.id()));
+            retireGrant(session.id());
             return session.descriptor();
         }
         FileRootRegistration removed = requireFileRoot(rootId);
@@ -545,7 +560,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
         } catch (IOException exception) {
             throw new IllegalStateException("保存文件根撤销结果失败", exception);
         }
-        readGrants.entrySet().removeIf(entry -> entry.getValue().rootId().equals(removed.id()));
+        retireGrant(removed.id());
         this.fileRoots = List.copyOf(updated);
         return removed.descriptor();
     }

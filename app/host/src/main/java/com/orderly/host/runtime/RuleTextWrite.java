@@ -52,7 +52,10 @@ final class RuleTextWrite {
 
     static Map<String, Object> publish(WorkspaceRuntime runtime, ModuleInvocation call, Runnable register) {
         RuleArchive archive = selected(call).orElseThrow(() -> conflict("未确认的归档步骤"));
-        var state = applying(call).poll().state();
+        var context = applying(call);
+        var state = context.poll().state();
+        if (!runtime.grantGeneration(context.binding().argument("rootId")).equals(state.get("grant")))
+            throw conflict("目录授权已变化，拒绝继续归档");
         boolean file = archive.documentId().isEmpty();
         String expected = value(state, file ? "fileIdentity" : "materialIdentity");
         byte[] bytes = archive.text().getBytes(StandardCharsets.UTF_8);
@@ -76,10 +79,15 @@ final class RuleTextWrite {
                 throw conflict("归档目标已存在，拒绝覆盖");
             Files.write(stage, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
             String own = OriginalReview.exportIdentity(stage);
+            try (var input = Files.newInputStream(stage, LinkOption.NOFOLLOW_LINKS)) {
+                if (!Arrays.equals(bytes, input.readNBytes(bytes.length + 1)))
+                    throw new IOException("暂存正文已变化，拒绝发布");
+            }
             if (!archive.creating()) backup = runtime.recycleRuleVersion(target, expected, false, call, "previous");
             proof = Map.of("identity", own, "documentId", archive.documentId(),
                     "previous", expected, "backupId", backup == null ? "" : backup.id(),
                     "parent", ArchiveProgram.parentKey(target.getParent()));
+            verify(stage, own, false);
             Files.move(stage, target);
         } catch (IOException | RuntimeException failure) {
             try {

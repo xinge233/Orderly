@@ -107,6 +107,27 @@ class OriginalTransferTest {
     }
 
     @Test
+    void revokedThenReauthorizedSamePathDoesNotReviveOriginalTickets() throws Exception {
+        Files.writeString(files.resolve("source.txt"), "held");
+        Files.writeString(item, "fixture");
+        var importer = spec(false, "source.txt");
+        var exporter = spec(true, "new.txt");
+        var in = review(importer);
+        var out = review(exporter);
+        runtime.revokeFileRoot(root);
+        assertThat(runtime.authorizeFileRoot(files.toString(), "测试根", true, false).id()).isEqualTo(root);
+        var incoming = item.resolveSibling("incoming.txt");
+        assertThatThrownBy(() -> confirm(in, () -> bound.copyReviewedOriginal(request(importer), importer, incoming)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> confirm(out, () -> bound.copyReviewedOriginal(request(exporter), exporter, item)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(Files.notExists(incoming)).isTrue();
+        assertThat(Files.notExists(files.resolve("new.txt"))).isTrue();
+        assertThat(confirm(review(exporter), () -> bound.copyReviewedOriginal(request(exporter), exporter, item)))
+                .startsWith("OUT:");
+    }
+
+    @Test
     void exportSameNameAfterUndoAndRejectByteIdenticalReplacement() throws Exception {
         Files.writeString(item, "fixture");
         var spec = spec(true, "same.txt");

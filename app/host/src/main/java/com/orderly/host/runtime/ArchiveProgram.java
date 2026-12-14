@@ -72,10 +72,14 @@ final class ArchiveProgram implements LocalRuleProgram {
     }
 
     @Override public Map<String, Object> enable(Binding binding, Map<String, Object> previous) {
-        if (!previous.isEmpty()) return previous;
-        validate(binding);
-        return Map.of("documentId", binding.runtime().newId(),
-                "parentKey", parentKey(destination(binding).getParent()));
+        var renewed = new LinkedHashMap<>(previous);
+        renewed.put("grant", binding.runtime().grantGeneration(binding.argument("rootId")));
+        if (previous.isEmpty()) {
+            validate(binding);
+            renewed.put("documentId", binding.runtime().newId());
+            renewed.put("parentKey", parentKey(destination(binding).getParent()));
+        }
+        return Map.copyOf(renewed);
     }
 
     private void verifyPair(Binding binding, Map<String, Object> state) {
@@ -104,14 +108,16 @@ final class ArchiveProgram implements LocalRuleProgram {
     }
 
     @Override public Poll inspect(Binding binding, Map<String, Object> state) {
+        if (!binding.runtime().grantGeneration(binding.argument("rootId")).equals(state.get("grant")))
+            throw new RuleConflict("目录授权已变化，已停止观测，请重新核对范围");
         var selected = event(binding);
         String title = value(selected, "title");
         String start = value(selected, "startAt");
         String end = value(selected, "endAt");
         String category = binding.argument("category");
         String fingerprint = FileArrivalProgram.digest(start + "/" + end);
-        if (fingerprint.equals(state.get("observed"))) return Poll.idle(state);
         verifyPair(binding, state);
+        if (fingerprint.equals(state.get("observed"))) return Poll.idle(state);
         boolean updating = state.containsKey("fileIdentity");
         var document = binding.step("document", Map.of("title", title, "startAt", start, "endAt", end,
                 "category", category));

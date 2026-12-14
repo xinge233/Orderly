@@ -19,7 +19,7 @@ import java.util.function.Supplier;
 
 /** 只存在于宿主内存的计划绑定。无可序列化路径或可交给模型复用的令牌。 */
 public final class OriginalReview {
-    record Ticket(ModuleInvocation request, OriginalTransfer spec, FileRootRegistration grant,
+    record Ticket(ModuleInvocation request, OriginalTransfer spec, FileRootRegistration grant, String generation,
                   String sourceIdentity, String sourceKey, String parentIdentity, long size) {
         String summary() {
             String file = grant.label() + " / " + spec.path();
@@ -89,6 +89,7 @@ public final class OriginalReview {
             throw new IllegalArgumentException("传递目标与本次计划参数不一致");
         }
         try {
+            String generation = runtime.grantGeneration(spec.rootId());
             var grant = runtime.originalGrant(spec.rootId(), spec.path(), spec.exporting());
             Path external = runtime.resolveAuthorizedPath(spec.rootId(), spec.path());
             Path source = external;
@@ -108,7 +109,7 @@ public final class OriginalReview {
                 throw new IllegalArgumentException("仅支持可核验且非空、最大 64 MiB 的普通文件");
             }
             // 身份包含文件键、时间、大小和本地 SHA-256，不向模型或界面投影摘要。
-            return new Ticket(request, spec, grant, FileCopyTree.identity(source),
+            return new Ticket(request, spec, grant, generation, FileCopyTree.identity(source),
                     objectKey(source, attr), objectKey(external.getParent(), parent) + ":" + parent.creationTime(), attr.size());
         } catch (IOException | SecurityException e) {
             throw new IllegalArgumentException("原件或目标目录不存在、不可读或身份无法核对", e);
@@ -192,7 +193,8 @@ public final class OriginalReview {
             try {
                 Files.write(stage, data, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
                 String identity = exportIdentity(stage);
-                if (!ticket.grant().equals(runtime.originalGrant(spec.rootId(), spec.path(), true))) {
+                if (!ticket.generation().equals(runtime.grantGeneration(spec.rootId()))
+                        || !ticket.grant().equals(runtime.originalGrant(spec.rootId(), spec.path(), true))) {
                     throw new IllegalArgumentException("目标授权已变化");
                 }
                 FileCopyTree.publish(stage, target);

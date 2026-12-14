@@ -208,8 +208,12 @@ def watch_boundary(f):
     manage(f, key, "check")
     pending = current_rule(f, key)["plan"]
     f.h.post("file-roots/" + root + "/revoke", {"confirmed": True}, header="revoke-file-root")
+    renewed = f.h.post("file-roots", {"confirmed": True, "path": str(folder.parent), "label": "目录测试",
+                                   "allowWrite": False, "allowDelete": False}, header="authorize-file-root")
+    check(renewed["root"]["id"] == root, "同路径授权身份发生变化，复核探针")
     manage(f, key, "confirm", pending["id"], code=409)
-    check(current_rule(f, key)["status"] == "BLOCKED", "撤权后规则未停止")
+    check(current_rule(f, key)["status"] == "BLOCKED", "撤权重授后旧规则仍生效")
+    f.h.post("file-roots/" + root + "/revoke", {"confirmed": True}, header="revoke-file-root")
     manage(f, key, "revoke")
     f.h.undo(made)
     f.unchanged()

@@ -320,7 +320,11 @@ def sync_boundary(f):
     manage(f, key, "enable")
     ticket = current_rule(f, key)["plan"]
     f.h.post("file-roots/" + root + "/revoke", {"confirmed": True}, header="revoke-file-root")
+    renewed = f.h.post("file-roots", {"confirmed": True, "path": str(target.parent), "label": "归档互斥",
+                                   "allowWrite": True, "allowDelete": True}, header="authorize-file-root")
+    check(renewed["root"]["id"] == root, "同路径授权身份发生变化，复核探针")
     manage(f, key, "confirm", ticket["id"], code=409)
+    f.h.post("file-roots/" + root + "/revoke", {"confirmed": True}, header="revoke-file-root")
     check(current_rule(f, key)["status"] == "BLOCKED" and not target.with_name("撤权前.md").exists(),
           "撤权后仍执行归档")
     f.h.undo(clean)

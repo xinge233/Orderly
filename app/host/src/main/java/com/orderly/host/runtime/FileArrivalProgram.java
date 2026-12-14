@@ -23,13 +23,15 @@ final class FileArrivalProgram implements LocalRuleProgram {
         String root = binding.argument("rootId");
         String relative = binding.argument("directory");
         var runtime = binding.runtime();
+        String generation = runtime.grantGeneration(root);
         var grant = runtime.originalGrant(root, relative, false);
         Path directory = runtime.resolveAuthorizedPath(root, relative);
         try {
             OriginalReview.requirePlainPath(grant.rootPath(), directory);
             var attr = attributes(directory);
             if (!attr.isDirectory()) throw new RuleConflict("请指定有效的授权子目录");
-            return new Directory(directory, digest(OriginalReview.objectKey(directory, attr) + ":" + attr.creationTime()));
+            return new Directory(directory, digest(generation + ":" + OriginalReview.objectKey(directory, attr)
+                    + ":" + attr.creationTime()));
         } catch (IOException unreadable) {
             throw new RuleConflict("目录已移动或无法核验，请重新选择");
         }
@@ -44,7 +46,7 @@ final class FileArrivalProgram implements LocalRuleProgram {
 
     @Override public Poll inspect(Binding binding, Map<String, Object> previous) {
         Directory directory = directory(binding);
-        if (!directory.key().equals(previous.get("directoryKey"))) throw new RuleConflict("监听目录已被替换，未派生待办");
+        if (!directory.key().equals(previous.get("directoryKey"))) throw new RuleConflict("监听授权或目录已变化，未派生待办");
         var files = scan(binding, directory);
         if (!(previous.get("known") instanceof List<?> list)) throw new RuleConflict("缺少目录基线");
         Set<String> known = new TreeSet<>();
