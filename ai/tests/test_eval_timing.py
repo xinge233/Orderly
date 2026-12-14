@@ -190,3 +190,41 @@ def test_eval_usage_tracks_cache_and_reported_reasoning_per_attempt(monkeypatch,
     assert other["prompt_cache_hit_tokens"] is other["reasoning_tokens"] is None
     assert row["completion_tokens"] == 75 and second["completion_tokens"] == 50
     assert "private-" not in json.dumps([row, chat])
+
+
+@pytest.mark.parametrize(("case_id", "first", "expected"), [
+    ("followup-03", agenda(14), "initial_wrong_arguments"),
+    ("followup-03", agenda(7, "09:00"), "initial_wrong_arguments"),
+    ("followup-03", '{"kind":"PLAN","actions":[{"moduleId":"module_fs","actionId":"fs.write",'
+                    '"arguments":{"path":"todo.txt","content":"private"}}]}', "initial_wrong_kind"),
+    ("followup-06", '{"kind":"QUERY","queries":[{"moduleId":"module_calendar","queryId":"calendar.todo.list",'
+                    '"arguments":{"category":"工作","keyword":"报销"}}]}', "initial_wrong_arguments"),
+])
+def test_bad_initial_decision_cannot_be_hidden_by_right_followup(monkeypatch, capsys, case_id, first, expected):
+    final = agenda(14) if case_id == "followup-03" else first
+    replies = iter((response(first), response(final)))
+    row, = exercise(monkeypatch, capsys, lambda req: next(replies), case_id, expected=1)
+    assert row["result"] == expected and row["score_scope"] == "both_turns"
+    assert row["calls"] == 1 and row["repairs"] == 0
+    assert [turn["turn"] for turn in row["turns"]] == ["initial"]
+    assert "private" not in json.dumps(row)
+
+
+def test_multiturn_grading_identifies_unscored_setup_and_checks_known_queries(monkeypatch, capsys):
+    def todo(keyword):
+        return json.dumps({"kind": "QUERY", "queries": [{
+            "moduleId": "module_calendar", "queryId": "calendar.todo.list",
+            "arguments": {"category": "工作", "keyword": keyword},
+        }]})
+
+    replies = iter((
+        response(todo("总结")), response(todo("报销")),
+        response('{"kind":"QUESTION","question":{"prompt":"请选择目标。"}}'),
+        response('{"kind":"QUERY","queries":[{"moduleId":"module_fs","queryId":"fs.list",'
+                 '"arguments":{"path":"会议"}}]}'),
+        response("最多十五条。"),
+    ))
+    rows = exercise(monkeypatch, capsys, lambda req: next(replies), "followup-06", "followup-09", "chat-02")
+    assert [row["score_scope"] for row in rows] == ["both_turns", "followup_only", "single_turn"]
+    assert [row["calls"] for row in rows] == [2, 2, 1]
+    assert all(row["result"] == "pass" for row in rows)

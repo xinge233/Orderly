@@ -1,6 +1,6 @@
 """仅在开发评测中读取仓库内置模块的清单，不读取用户配置或执行模型动作。"""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import cache
 import json
 from pathlib import Path
@@ -36,6 +36,25 @@ def load_modules(case: Case | None = None) -> list[ToolModule]:
     return modules
 
 
+# 只接受明确带偏移的扩展日期和时间；fromisoformat 单独使用会把 +07:60 归一成 +08:00。
+_OFFSET_TIME = re.compile(
+    r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}(?::\d{2}(?:\.(\d{1,9}))?)?"
+    r"(?:[Zz]|[+-]\d{2}(?::[0-5]\d(?::[0-5]\d)?)?)",
+    re.ASCII,
+)
+
+
+def _instant(value: str) -> tuple[datetime, str]:
+    match = _OFFSET_TIME.fullmatch(value)
+    if not match:
+        raise ValueError("invalid offset datetime")
+    parsed = datetime.fromisoformat(value.replace("z", "Z"))
+    if abs(parsed.utcoffset()) > timedelta(hours=18):
+        raise ValueError("invalid zone offset")
+    # Java OffsetDateTime 能保留纳秒，Python datetime 仅保留前六位。
+    return parsed, (match[1] or "").ljust(9, "0")[6:]
+
+
 def _matches(actual: dict, target: Target) -> bool:
     expected = target.arguments
     args = actual.copy()
@@ -49,7 +68,7 @@ def _matches(actual: dict, target: Target) -> bool:
             return False
         if key in {"from", "to", "startAt", "endAt", "newStartAt", "dueAt"}:
             try:
-                if datetime.fromisoformat(value) != datetime.fromisoformat(supplied):
+                if _instant(value) != _instant(supplied):
                     return False
             except ValueError:
                 return False

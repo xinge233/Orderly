@@ -128,6 +128,8 @@ async def _compare(key, transport_factory, source, *, same_connection=False):
                         result = "connection_changed" if wire.connection == "changed" else "connection_unknown"
                     elif source == "live" and (
                         phases["response_body"] is None or not usage or None in usage.values()
+                        # 已发非空消息且收到了可判分的决策；输入和非推理输出都不可能为空。
+                        or usage["prompt_tokens"] == 0 or usage["completion_tokens"] <= usage["reasoning_tokens"]
                     ):
                         result = "incomplete_metrics"
                 print(json.dumps({

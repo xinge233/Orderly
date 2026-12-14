@@ -3,7 +3,7 @@
 import argparse
 import asyncio
 from contextlib import nullcontext
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 import os
 from time import monotonic
@@ -13,6 +13,10 @@ from orderly_ai.models import ChatRequest, SettingsPutRequest, TurnRequest
 from orderly_ai.service import AIService
 from . import CASES, NOW, load_modules, score
 from .timing import EvaluationProvider
+
+
+class _InitialMismatch(Exception):
+    """只传递首轮的固定判分类别，不保留模型原文。"""
 
 
 async def evaluate(case, service, *, measure=nullcontext):
@@ -27,6 +31,12 @@ async def evaluate(case, service, *, measure=nullcontext):
             previous = await service.turn(request.model_copy(update={
                 "goal": case.previous, "client_request_id": case.id + "-previous",
             }))
+        if case.previous_query is not None:
+            initial_case = replace(case, goal=case.previous, previous=None, previous_query=None,
+                                   kind="QUERY", targets=(case.previous_query,))
+            problem = score(initial_case, previous)
+            if problem:
+                raise _InitialMismatch(problem)
         request.conversation_id = previous.conversation_id
     with measure("followup" if case.previous else "initial"):
         return await service.turn(request)
@@ -44,10 +54,14 @@ async def run(selected, key):
             try:
                 reply = await evaluate(case, service, measure=provider.measure)
                 result = score(case, reply)
+            except _InitialMismatch as exc:
+                result = f"initial_{exc}"
             except ServiceError as exc:
                 result = exc.code
             print(json.dumps({
                 "id": case.id, "model": settings.model, "result": result or "pass",
+                "score_scope": ("both_turns" if case.previous_query is not None
+                                else "followup_only" if case.previous else "single_turn"),
                 "total_seconds": round(monotonic() - started, 3),
                 "repairs": sum(turn["repairs"] for turn in provider.turns),
                 **asdict(provider.metrics), "turns": provider.turns,

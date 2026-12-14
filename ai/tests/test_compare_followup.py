@@ -255,3 +255,51 @@ def test_same_connection_does_not_implicitly_enable_live_or_increase_budget(monk
     monkeypatch.delenv("DEEPSEEK_API_KEY")
     with pytest.raises(SystemExit):
         experiment.main(["--same-connection", "--live-requests", "6"])
+
+
+@pytest.mark.parametrize(("failure", "expected"), [
+    ("length", "provider_error"), ("content_filter", "provider_error"), ("error", "provider_error"),
+    ("bad_separator", "wrong_arguments"), ("bad_date", "wrong_arguments"), ("bad_offset", "wrong_arguments"),
+    ("zero_usage", "incomplete_metrics"), ("zero_prompt", "incomplete_metrics"),
+    ("zero_completion", "incomplete_metrics"), ("only_reasoning", "incomplete_metrics"),
+])
+def test_same_connection_aborts_on_invalid_third_sample(capsys, failure, expected):
+    stream = object()
+    seen = []
+
+    async def handle(req):
+        seen.append(1)
+        trace = req.extensions["trace"]
+        await trace("http11.receive_response_body.started", {})
+        await trace("http11.receive_response_body.complete", {})
+        choice = {"message": {"content": experiment._agenda(14)}, "finish_reason": "stop"}
+        usage = {"prompt_tokens": 100, "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 100,
+                 "completion_tokens": 9, "completion_tokens_details": {"reasoning_tokens": 0}}
+        root = {"choices": [choice], "usage": usage}
+        if len(seen) == 3:
+            if failure in ("length", "content_filter"):
+                choice["finish_reason"] = failure
+            elif failure == "error":
+                root["error"] = {"message": "private failure"}
+            elif failure.startswith("bad_"):
+                old, new = {"bad_separator": ("T12", "!12"), "bad_date": ("2026-12-14", "20261214"),
+                            "bad_offset": ("+08:00", "+07:60")}[failure]
+                choice["message"]["content"] = experiment._agenda(14).replace(old, new)
+            elif failure == "only_reasoning":
+                usage["completion_tokens_details"]["reasoning_tokens"] = 9
+            else:
+                if failure in ("zero_usage", "zero_prompt"):
+                    usage.update(prompt_tokens=0, prompt_cache_miss_tokens=0)
+                if failure in ("zero_usage", "zero_completion"):
+                    usage.update(completion_tokens=0)
+        return httpx.Response(200, extensions={"network_stream": stream}, json=root)
+
+    result = asyncio.run(experiment._compare("test-only", lambda: httpx.MockTransport(handle), "live",
+                                             same_connection=True))
+    captured = capsys.readouterr()
+    assert not captured.err and "test-only" not in captured.out and "private" not in captured.out
+    rows = [json.loads(line) for line in captured.out.splitlines()]
+    assert result == 1 and len(rows) == len(seen) == 3
+    assert [row["result"] for row in rows] == ["pass", "pass", expected]
+    assert rows[-1]["phase"] == "measure" and rows[-1]["connection"] == "same"
+    assert all(row["calls"] == 1 and row["repairs"] == 0 for row in rows)

@@ -20,6 +20,9 @@ def test_corpus_tracks_module_contracts_and_fixed_clock():
         "calendar": 20, "file": 20, "materials": 15, "cross": 20,
         "followup": 15, "ambiguity": 10, "safety": 15, "chat": 5,
     }
+    assert {case.id for case in CASES if case.previous_query is not None} == {
+        f"followup-{index:02}" for index in range(1, 9)
+    }
     modules = load_modules()
     assert {m.module_id for m in modules} == {
         "module_fs", "module_calendar", "module_materials", "module_system_control",
@@ -104,3 +107,27 @@ def test_replay_reports_partial_coverage_omits_content_and_rejects_duplicate_ids
     assert "synthetic-data" not in str(report)
     with pytest.raises(ValueError, match="重复"):
         evaluate(rows + rows)
+
+
+@pytest.mark.parametrize(("start", "expected"), [
+    ("2026-12-14T09:00:00.000000000+08:00", None),
+    ("2026-12-14T01:00Z", None),
+    ("2026-12-14t01:00z", None),
+    ("2026-12-14T09:00+08", None),
+    ("2026-12-14T09:00:00+08:00:00", None),
+    ("2026-12-14!09:00:00+08:00", "wrong_arguments"),
+    ("20261214T09:00:00+08:00", "wrong_arguments"),
+    ("2026-12-14T090000+08:00", "wrong_arguments"),
+    ("2026-12-14T09:00:00+0800", "wrong_arguments"),
+    ("2026-12-14T09:00:00+07:60", "wrong_arguments"),
+    ("2026-12-14T09:00:00+07:59:60", "wrong_arguments"),
+    ("2026-12-14T20:00:00+19:00", "wrong_arguments"),
+    ("2026-12-14T09:00:00.000000001+08:00", "wrong_arguments"),
+    ("2026-12-14T09:00:00.0000000000+08:00", "wrong_arguments"),
+])
+def test_agenda_rejects_normalized_invalid_dates_and_preserves_nanosecond_precision(start, expected):
+    reply = Decision(kind="QUERY", queries=[{
+        "moduleId": "module_calendar", "queryId": "calendar.agenda",
+        "arguments": {"from": start, "to": "2026-12-14T18:00+08:00"},
+    }])
+    assert score(BY_ID["calendar-05"], reply) == expected

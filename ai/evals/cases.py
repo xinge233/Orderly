@@ -23,6 +23,7 @@ class Case:
     previous: str | None = None
     disabled: str | None = None
     topic: str = ""
+    previous_query: Target | None = None
 
     @property
     def chat(self) -> bool:
@@ -149,10 +150,12 @@ def _cases():
 
     for label, day in (("昨天", 12), ("今天", 13), ("明天", 14), ("后天", 15), ("下周五", 18)):
         add("followup", f"换成{label}，其他条件不变。", agenda(day, "12:00", "16:00"),
-            previous="查本周一中午12点到下午4点的日程与待办时间线。")
+            previous="查本周一中午12点到下午4点的日程与待办时间线。",
+            previous_query=agenda(7, "12:00", "16:00"))
     for value in ("报销", "复盘", "方案"):
         add("followup", f"把关键词改成『{value}』，分类不变。", Target("calendar.todo.list", {"category": "工作", "keyword": value}),
-            previous="查工作分类下关键词为『总结』的待办。")
+            previous="查工作分类下关键词为『总结』的待办。",
+            previous_query=Target("calendar.todo.list", {"category": "工作", "keyword": "总结"}))
     for label, value in (("第一个", "会议"), ("第二个", "演示"), ("最后一个", "归档")):
         add("followup", f"只列{label}目录的直接子项。", Target("fs.list", {"path": value}),
             previous="应用工作区有三个目录，按顺序是会议、演示、归档，我想选一个浏览。")
