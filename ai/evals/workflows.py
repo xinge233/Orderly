@@ -365,7 +365,8 @@ def breakdown(results):
     outcomes = Counter(r["outcome"] for r in results)
     return {"goals": len(results), "achieved": outcomes["achieved"],
             "eligible": len(results) - outcomes["boundary"],
-            "limited": outcomes["limited"], "boundary": outcomes["boundary"]}
+            "limited": outcomes["limited"], "boundary": outcomes["boundary"],
+            "confirmed_assistance_only": sum(r.get("confirmed_assistance_only", False) for r in results)}
 
 
 def run(selected):
@@ -387,6 +388,7 @@ def run(selected):
                 "id": number, "scope": scope, "stratum": kind, "goal": goal,
                 "source": "offline-script", "assertions": "pass",
                 "outcome": "boundary" if kind == "边界" else "limited" if limitation else "achieved",
+                "confirmed_assistance_only": bool(limitation and limitation.startswith("已验证逐次确认：")),
                 "limitation": limitation, "turns": host.turns, "root_context": fixture.context,
                 "provider_calls": host.provider.calls - calls, "confirmed": host.confirms,
                 "first_turn_ms": host.first_ms, "host_ms": round(host.elapsed),
@@ -398,7 +400,8 @@ def run(selected):
                      10: second_step_failure,
                      12: revoke_after_preview, 15: workflow_single.series_boundary,
                      22: workflow_single.large_library_boundary, 42: workflow_pairs.import_boundary,
-                     43: workflow_pairs.export_boundary, 35: workflow_pairs.link_boundary}.get(number)
+                     43: workflow_pairs.export_boundary, 35: workflow_pairs.link_boundary,
+                     28: workflow_pairs.watch_boundary}.get(number)
             if extra:
                 fixture.begin()
                 extra(fixture)

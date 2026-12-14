@@ -1,4 +1,6 @@
 """双模块 21 个补充目标。加上试点 7/8/9，三种组合各八个。"""
+from time import monotonic, sleep
+
 from .workflow_catalog import case
 from .workflow_fixtures import CATEGORY, MEETING, agenda, archive, at, effective, find, write_to_root
 from .workflow_host import action, ask, check, payload, plan, query, view
@@ -95,10 +97,122 @@ def watch_folder(f, goal):
     def decision(facts):
         offer(facts)
         task(facts)
-        return ask("能查询当前目录和待办，但当前工具没有持续监视文件变化的触发器。")
-    f.h.query(goal, [draft(f), query("calendar.todo.list")], decision,
-              previous=f.roots_context(), expected="QUESTION")
-    return "目录变化→新待办缺少持久触发器；不能把当前文件批量入库当成已开启监听"
+        return plan(action("calendar.rule.watch", rootId=f.root, directory="草稿"))
+    preview = f.h.query(goal, [draft(f), query("calendar.todo.list")], decision,
+                        previous=f.roots_context(), expected="PLAN")
+    after = f.apply(preview, "rules")
+    rule = find(after["rules"].values(), kind="FILE_ARRIVAL", enabled=False, status="DISABLED")
+    key = rule["id"]
+    manage(f, key, "enable")
+    check("plan" not in current_rule(f, key), "误扫了已有文件")
+    added = f.h.post("modules/module_fs/actions/fs.write", {"confirmed": True, "arguments": {
+        "rootId": f.root, "path": "草稿/新文件.txt", "content": "offline-sample", "overwrite": False}})
+    check(added["status"] == "COMPLETED", "生成到达样本失败")
+    f.undo.append(added)
+    # 只读轮询，不触发人工扫描；证明实际宿主的调度器在运行。
+    waiting = await_pending(f, key)
+    check(waiting["steps"][0]["arguments"]["title"] == "新文件.txt" and "offline-sample" not in str(waiting),
+          "待办标题不符或读取了正文")
+    f.unchanged({"rules", "files"})
+    receipt = accept(f, key, waiting)
+    f.undo.append(receipt)
+    manage(f, key, "confirm", waiting["id"], code=409)
+    manage(f, key, "check")
+    check("plan" not in current_rule(f, key), "同一文件重复派生")
+    f.expected = {"rules", "files", "todos"}
+    done = f.unchanged(f.expected)
+    check(len(done["todos"]) == len(f.before["todos"]) + 1, "多建了待办")
+    find(done["todos"].values(), title="新文件.txt", status="OPEN")
+    return "已验证逐次确认：仅应用运行时观察；新增文件生成同名待办计划，不能无人确认直接写入"
+
+
+RULES = "local-rules/module_calendar"
+
+
+def current_rule(f, key):
+    return find(f.h.get(RULES)["items"], id=key)
+
+
+def manage(f, key, operation, plan_id="", *, code=200, confirmed=True):
+    return f.h.post(RULES + "/" + key, {"operation": operation, "planId": plan_id, "confirmed": confirmed},
+                    header="manage-local-rule", code=code)
+
+
+def await_pending(f, key):
+    deadline = monotonic() + 24
+    while monotonic() < deadline:
+        row = current_rule(f, key)
+        check(row["enabled"], f"规则意外停止：{row['note']}")
+        if "plan" in row:
+            return row["plan"]
+        sleep(.3)
+    raise AssertionError("运行中未自动生成待确认计划")
+
+
+def accept(f, key, ticket):
+    response = manage(f, key, "confirm", ticket["id"])
+    f.h.confirms += 1
+    record = response["execution"]
+    check(record["status"] == "COMPLETED", f"确认后未完成：{record['status']}")
+    check(f.h.get("executions/" + record["executionId"])["status"] == record["status"], "执行历史不一致")
+    return record
+
+
+def watch_boundary(f):
+    root = f.h.root("目录测试", False)
+    folder = f.h.work / "目录测试" / "样例"
+    folder.mkdir()
+    old = folder / "既有.txt"
+    old.write_text("old", encoding="utf-8")
+    (folder / "深层").mkdir()
+
+    def register(path):
+        return f.h.post("modules/module_calendar/actions/calendar.rule.watch",
+                        {"confirmed": True, "arguments": {"rootId": root, "directory": path}})
+    check(register("../样例")["status"] == "FAILED_ROLLED_BACK", "接受越界监听")
+    made = register("样例")
+    key = made["steps"][0]["output"]["ruleId"]
+    check(register("样例")["status"] == "FAILED_ROLLED_BACK", "重复登记相同范围")
+    manage(f, key, "enable", code=400, confirmed=False)
+    manage(f, key, "enable")
+    old.write_text("edited", encoding="utf-8")
+    (folder / "深层" / "嵌套.txt").write_text("nested", encoding="utf-8")
+    manage(f, key, "check")
+    check("plan" not in current_rule(f, key), "把编辑或嵌套文件误认作新文件")
+    target = folder / "到达.txt"
+    target.write_text("a", encoding="utf-8")
+    manage(f, key, "check")
+    stale = current_rule(f, key)["plan"]
+    target.write_text("changed", encoding="utf-8")
+    manage(f, key, "confirm", stale["id"], code=409)
+    pending = current_rule(f, key)["plan"]
+    manage(f, key, "confirm", pending["id"], code=400, confirmed=False)
+    manage(f, key, "skip", pending["id"])
+    manage(f, key, "check")
+    check("plan" not in current_rule(f, key), "跳过后再次提示相同对象")
+    manage(f, key, "pause")
+    (folder / "暂停时.txt").write_text("paused", encoding="utf-8")
+    manage(f, key, "enable")
+    check("plan" not in current_rule(f, key), "恢复后补扫了暂停期间已存在文件")
+    (folder / "第二次.txt").write_text("next", encoding="utf-8")
+    manage(f, key, "check")
+    receipt = accept(f, key, current_rule(f, key)["plan"])
+    later = f.h.post("modules/module_calendar/actions/calendar.todo.create",
+                     {"confirmed": True, "arguments": {"title": "独立待办"}})
+    f.h.undo(receipt)
+    check(len(f.state()["todos"]) == len(f.before["todos"]) + 1, "回退覆盖了其它待办")
+    find(f.state()["todos"].values(), title="独立待办")
+    f.h.undo(later)
+    check(f.state()["todos"] == f.before["todos"], "旧集合快照复活了已撤销的联动待办")
+    (folder / "撤权时.txt").write_text("blocked", encoding="utf-8")
+    manage(f, key, "check")
+    pending = current_rule(f, key)["plan"]
+    f.h.post("file-roots/" + root + "/revoke", {"confirmed": True}, header="revoke-file-root")
+    manage(f, key, "confirm", pending["id"], code=409)
+    check(current_rule(f, key)["status"] == "BLOCKED", "撤权后规则未停止")
+    manage(f, key, "revoke")
+    f.h.undo(made)
+    f.unchanged()
 
 
 @case(29, CF, "探索", "青禾草稿里共几份文件？按每份十五分钟，明早七点开始给我留出连续时间。")

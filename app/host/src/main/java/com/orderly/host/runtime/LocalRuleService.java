@@ -62,6 +62,31 @@ public final class LocalRuleService {
     void stop() { worker.shutdownNow(); active.clear(); pending.clear(); }
 
     record Pending(String id, Instant expiresAt, Poll poll) {}
+    record Applying(Binding binding, Poll poll) {}
+    private static final ThreadLocal<Applying> APPLYING = new ThreadLocal<>();
+
+    static Applying applying(ModuleInvocation invocation) {
+        var selected = APPLYING.get();
+        if (selected == null) return null;
+        var calls = selected.poll().calls();
+        for (int i = 0; i < calls.size(); i++) {
+            var call = calls.get(i);
+            if (("a" + (i + 1)).equals(invocation.stepId()) && call.moduleId().equals(invocation.moduleId())
+                    && call.actionId().equals(invocation.actionId()) && call.arguments().equals(invocation.arguments()))
+                return selected;
+        }
+        throw conflict("确认步骤与当前规则不一致");
+    }
+
+    private ExecutionRecord apply(Binding binding, Poll poll) {
+        if (APPLYING.get() != null) throw conflict("不支持嵌套规则");
+        APPLYING.set(new Applying(binding, poll));
+        try {
+            return actions.executeAiPlan(poll.calls());
+        } finally {
+            APPLYING.remove();
+        }
+    }
 
     void tick() {
         for (String id : List.copyOf(active)) {
@@ -115,6 +140,7 @@ public final class LocalRuleService {
         String id = runtime.newId();
         var binding = resolve(id, call);
         var spec = binding.spec();
+        program(binding).validate(binding);
         var row = new LinkedHashMap<String, Object>();
         row.put("id", id);
         row.put("owner", call.moduleId());
@@ -228,7 +254,7 @@ public final class LocalRuleService {
             ExecutionRecord record;
             try {
                 record = program.confirm(binding, previous.poll(),
-                        () -> actions.executeAiPlan(previous.poll().calls()));
+                        () -> apply(binding, previous.poll()));
                 row.put("executionId", record.executionId());
                 if ("COMPLETED".equals(record.status())) {
                     row.put("state", program.completed(binding, previous.poll(), record));

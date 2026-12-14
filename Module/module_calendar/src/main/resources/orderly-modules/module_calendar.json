@@ -5,6 +5,26 @@
   "order": 30,
   "actions": [
     {
+      "id": "calendar.rule.watch",
+      "title": "登记新文件转待办规则（默认关闭）",
+      "description": "仅登记关闭的规则。请用户到日程的联动规则面板启用；只在本次应用运行期间观察授权子目录直接新增的普通文件，不处理已有或嵌套文件，后续每个待办仍需逐次确认。",
+      "risk": "WRITE",
+      "confirmationRequired": true,
+      "parameters": [
+        { "name": "rootId", "type": "string", "required": true, "description": "只读或可写的显式授权根 ID" },
+        { "name": "directory", "type": "string", "required": true, "description": "根内已存在的单个子目录相对路径，不接受绝对路径、链接和递归" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["ruleId", "enabled", "summary"],
+        "properties": {
+          "ruleId": { "type": "string" },
+          "enabled": { "type": "boolean" },
+          "summary": { "type": "string" }
+        }
+      }
+    },
+    {
       "id": "calendar.series.create",
       "title": "新增每周重复日程",
       "description": "设立真实每周（日历周）重复规则，首场决定星期和当地钟点，跨夏令时保留钟点。截止日留空表示长期。首版无周期提醒。",

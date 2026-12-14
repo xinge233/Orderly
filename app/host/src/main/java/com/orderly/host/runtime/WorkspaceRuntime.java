@@ -152,6 +152,13 @@ public class WorkspaceRuntime implements ModuleRuntime {
     private org.springframework.beans.factory.ObjectProvider<LocalRuleService> rules;
 
     @Override
+    public String confirmedRule(ModuleInvocation invocation) {
+        if (!invocation.moduleId().equals(activeReminderOwner.get())) return "";
+        var bound = LocalRuleService.applying(invocation);
+        return bound == null ? "" : bound.binding().id();
+    }
+
+    @Override
     public com.orderly.kernel.ModuleResult registerLocalRule(ModuleInvocation invocation) {
         if (rules == null || !invocation.moduleId().equals(activeReminderOwner.get()))
             throw new IllegalArgumentException("规则归属不一致");

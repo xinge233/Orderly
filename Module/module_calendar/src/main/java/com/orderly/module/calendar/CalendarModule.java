@@ -46,6 +46,11 @@ public final class CalendarModule implements OrderlyModule {
     public static final String MODULE_ID = "module_calendar";
 
     @Override
+    public com.orderly.kernel.LocalRuleSpec localRuleSpec(ModuleInvocation invocation) {
+        return CalendarRules.template(invocation);
+    }
+
+    @Override
     public boolean acceptsReference(String peer, String query) {
         return CalendarLinks.PEER.equals(peer) && CalendarLinks.QUERY.equals(query);
     }
@@ -250,6 +255,9 @@ public final class CalendarModule implements OrderlyModule {
             ModuleInvocation invocation,
             ModuleRuntime runtime
     ) {
+        if (invocation.actionId().startsWith("calendar.rule.")) return Map.of("disabled", true);
+        if ("calendar.todo.create".equals(invocation.actionId()) && !runtime.confirmedRule(invocation).isBlank())
+            return Map.of("fromRule", true);
         if (invocation.actionId().startsWith("calendar.series.")) return CalendarSeries.snapshot(invocation, runtime);
         if (invocation.actionId().startsWith("calendar.material.")) return Map.of("targeted", true);
         if (invocation.actionId().startsWith("calendar.todo.")) {
@@ -288,6 +296,7 @@ public final class CalendarModule implements OrderlyModule {
                 case "calendar.event.reschedule", "calendar.reschedule" ->
                         rescheduleEvent(invocation, runtime);
                 case "calendar.event.cancel" -> cancelEvent(invocation, runtime);
+                case "calendar.rule.watch" -> runtime.registerLocalRule(invocation);
                 case "calendar.todo.create" -> createTodo(invocation, runtime);
                 case "calendar.todo.update" -> updateTodo(invocation, runtime);
                 case "calendar.todo.complete" -> changeTodoStatus(invocation, runtime, "COMPLETED");
@@ -312,7 +321,7 @@ public final class CalendarModule implements OrderlyModule {
     /**
      * 根据动作类型撤销已完成的正向操作。
      *
-     * <p>日程与待办通过快照整体覆盖对应集合；空间创建在目录仍存在时移入回收站，目录已不存在
+     * <p>单次日程通过集合快照回滚；待办只恢复目标 ID；空间创建在目录仍存在时移入回收站，目录已不存在
      * 时直接成功以保持幂等；空间删除按正向输出中的回收站 ID 恢复。回滚应避免重复制造业务
      * 变更，回收站条目缺失或重复恢复由宿主能力裁决并记录审计。</p>
      */
@@ -323,6 +332,23 @@ public final class CalendarModule implements OrderlyModule {
             Map<String, Object> executionOutput,
             ModuleRuntime runtime
     ) {
+        if (invocation.actionId().startsWith("calendar.rule.")) {
+            runtime.revokeLocalRule(invocation, text(executionOutput.get("ruleId")));
+            return ModuleResult.completed("已撤销规则；此前确认的结果仍可在历史中单独撤销");
+        }
+        if ("calendar.todo.create".equals(invocation.actionId())) {
+            String id = nestedText(executionOutput, "item", "id");
+            var items = new ArrayList<>(runtime.readItems(TODOS));
+            int index = findById(items, id);
+            if (index < 0) return ModuleResult.completed("该待办已不存在");
+            if (Boolean.TRUE.equals(snapshot.get("fromRule")) && !items.get(index).equals(executionOutput.get("item"))) {
+                throw new IllegalStateException("规则生成的待办已被编辑，拒绝覆盖");
+            }
+            items.remove(index);
+            runtime.writeItems(TODOS, items);
+            syncReminders(runtime);
+            return ModuleResult.completed("仅撤销本次新增的待办");
+        }
         if (invocation.actionId().startsWith("calendar.series.")) {
             return CalendarSeries.undo(snapshot, executionOutput, runtime);
         }
@@ -347,9 +373,19 @@ public final class CalendarModule implements OrderlyModule {
             return ModuleResult.completed("已恢复空间");
         }
         if (invocation.actionId().startsWith("calendar.todo.")) {
-            runtime.writeItems(TODOS, castItems(snapshot.get("items")));
+            String id = required(invocation, "id");
+            var before = castItems(snapshot.get("items"));
+            var items = new ArrayList<>(runtime.readItems(TODOS));
+            int current = findById(items, id);
+            int old = findById(before, id);
+            if (current < 0 || old < 0) throw new IllegalStateException("待办已不在原位置，不恢复陈旧快照");
+            if (items.get(current).equals(before.get(old))) return ModuleResult.completed("待办变更已撤销");
+            if (!items.get(current).equals(executionOutput.get("after")))
+                throw new IllegalStateException("待办已变化，不覆盖后续编辑");
+            items.set(current, before.get(old));
+            runtime.writeItems(TODOS, items);
             syncReminders(runtime);
-            return ModuleResult.completed("已撤销待办变更");
+            return ModuleResult.completed("仅撤销当前待办的变更");
         }
         runtime.writeItems(EVENTS, castItems(snapshot.get("items")));
         syncReminders(runtime);

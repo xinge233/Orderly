@@ -45,6 +45,9 @@ interface LocalRuleProgram {
         static Poll idle(Map<String, Object> state) { return new Poll(state, "", "", List.of(), state); }
     }
 
+    /** 只核实选定目录与权限；在启用前不枚举目录。 */
+    default void validate(Binding binding) {}
+
     /** 检查所有关键权限和范围，建立本次启用基线，不做业务写入。 */
     Map<String, Object> enable(Binding binding, Map<String, Object> last);
     Poll inspect(Binding binding, Map<String, Object> state);

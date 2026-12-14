@@ -148,6 +148,7 @@ class Fixture:
         return {"events": records("calendar.list"), "todos": records("calendar.todo.list"),
                 "spaces": self.h.read("calendar.space.list"), "materials": materials,
                 "series": records("calendar.series.list"),
+                "rules": {i["id"]: i for i in self.h.get("local-rules/module_calendar")["items"]},
                 "links": {i["id"]: i for i in self.h.read("calendar.material.links", eventId=self.am["id"])["items"]},
                 "originals": {key: self.content(i) for key, i in materials.items()},
                 "relations": records("materials.relations"), "files": directory_state(self.folder),

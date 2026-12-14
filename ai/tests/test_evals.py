@@ -29,7 +29,8 @@ def test_corpus_tracks_module_contracts_and_fixed_clock():
     }
     actions = {a.action_id: a for m in modules for a in m.actions}
     queries = {q.query_id: q for m in modules for q in m.queries}
-    assert len(actions) == 38 and len(queries) == 24
+    assert len(actions) == 39 and len(queries) == 24
+    assert {p.name for p in actions["calendar.rule.watch"].parameters} == {"rootId", "directory"}
     assert {p.name for p in queries["materials.fulltext"].parameters} == {"category", "format", "keyword"}
     assert {"calendar.series.create", "calendar.series.exception", "calendar.series.cancel"} <= actions.keys()
     assert {"calendar.series.list", "calendar.series.occurrences"} <= queries.keys()

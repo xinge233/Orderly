@@ -75,7 +75,7 @@ public final class OriginalReview {
         return ticket;
     }
 
-    private static String objectKey(Path path, BasicFileAttributes attr) throws IOException {
+    static String objectKey(Path path, BasicFileAttributes attr) throws IOException {
         if (attr.fileKey() != null) return attr.fileKey().toString();
         if (!LocalVolumeIdentity.isWindows()) throw new IOException("文件身份不可核验");
         try (var locked = WindowsPreviewSource.lockDirectory(path)) {

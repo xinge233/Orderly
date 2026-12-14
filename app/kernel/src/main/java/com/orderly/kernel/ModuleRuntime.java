@@ -32,6 +32,9 @@ public interface ModuleRuntime {
      */
     Path resolveAuthorizedPath(String rootId, String relativePath);
 
+    /** 仅在宿主刚复核并确认的精确步骤中返回本地规则标识；不得凭模型参数伪造。 */
+    default String confirmedRule(ModuleInvocation invocation) { return ""; }
+
     /** 持久化默认关闭的规则草案。后续启用、每次确认均由宿主单独管理。 */
     default ModuleResult registerLocalRule(ModuleInvocation invocation) {
         throw new UnsupportedOperationException("当前宿主不支持本地规则");
