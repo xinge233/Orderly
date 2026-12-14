@@ -556,7 +556,7 @@ public class OrderlyController {
 
     @PostMapping("/file-browser-scans/{scanId}/cancel")
     public Map<String, Boolean> cancelFileBrowserScan(@PathVariable java.util.UUID scanId) {
-        return Map.of("cancelled", runtime.cancelLargestFileScan(scanId));
+        return Map.of("cancelled", runtime.cancelFileScan(scanId));
     }
 
     /** 读取上次打开的卷标识和根内相对路径；不保存或返回磁盘绝对路径。 */

@@ -124,7 +124,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
     private final Set<Path> temporaryOpenCopies = ConcurrentHashMap.newKeySet();
     private Path workspaceReal;
     private volatile List<FileRootRegistration> fileRoots = List.of();
-    private final Map<UUID, LargestFileScan> largestFileScans = new ConcurrentHashMap<>();
+    private final Map<UUID, Runnable> fileScanCancellations = new ConcurrentHashMap<>();
     private final Map<String, FileRootRegistration> sessionFileRoots = new LinkedHashMap<>();
     private final Map<String, ReadGrant> readGrants = new ConcurrentHashMap<>();
     private final ThreadLocal<FileBrowserMutation> fileBrowserMutation = new ThreadLocal<>();
@@ -461,22 +461,45 @@ public class WorkspaceRuntime implements ModuleRuntime {
         LargestFileScan scan = new LargestFileScan(root, directory,
                 path -> authorizedRootFor(path).filter(grant::equals).isPresent(),
                 path -> isHiddenVolumeMetadata(path, root));
-        if (scanId == null || scanId.isBlank()) return scan.run();
-        UUID id = UUID.fromString(scanId);
-        if (largestFileScans.putIfAbsent(id, scan) != null) {
+        return runFileScan(scanId, scan::run, scan::cancel);
+    }
+
+    @Override
+    public Map<String, Object> searchAuthorizedFiles(String rootId, String relativePath, Map<String, String> options) {
+        FileRootRegistration grant = requireFileRoot(rootId);
+        Path directory = resolveAuthorizedPath(rootId, relativePath);
+        Path root = grant.rootPath();
+        if (!grant.equals(requireReadableRootFor(directory))) {
+            throw new IllegalArgumentException("目标目录不属于所选授权根");
+        }
+        AuthorizedNameSearch scan = new AuthorizedNameSearch(root, directory,
+                path -> authorizedRootFor(path).filter(grant::equals).isPresent(),
+                path -> isHiddenVolumeMetadata(path, root), options, System::nanoTime);
+        return runFileScan(options.get("scanId"), scan::run, scan::cancel);
+    }
+
+    private Map<String, Object> runFileScan(String scanId, Supplier<Map<String, Object>> run, Runnable cancel) {
+        if (scanId == null || scanId.isBlank()) return run.get();
+        UUID id;
+        try {
+            id = UUID.fromString(scanId);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("扫描标识格式错误");
+        }
+        if (fileScanCancellations.putIfAbsent(id, cancel) != null) {
             throw new IllegalArgumentException("扫描标识已使用");
         }
         try {
-            return scan.run();
+            return run.get();
         } finally {
-            largestFileScans.remove(id, scan);
+            fileScanCancellations.remove(id, cancel);
         }
     }
 
-    public boolean cancelLargestFileScan(UUID id) {
-        LargestFileScan scan = largestFileScans.get(id);
-        if (scan == null) return false;
-        scan.cancel();
+    public boolean cancelFileScan(UUID id) {
+        Runnable cancel = fileScanCancellations.get(id);
+        if (cancel == null) return false;
+        cancel.run();
         return true;
     }
 

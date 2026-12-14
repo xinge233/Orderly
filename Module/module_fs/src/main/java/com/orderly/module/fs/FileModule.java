@@ -68,6 +68,11 @@ public final class FileModule implements OrderlyModule {
                     runtime
             );
             case "fs.readGrantedText" -> readGrantedTextPayload(parameters, runtime);
+            case "fs.search" -> {
+                String rootId = parameters.get("rootId");
+                if (rootId == null || rootId.isBlank()) throw new IllegalArgumentException("请选择已授权的文件根");
+                yield runtime.searchAuthorizedFiles(rootId, parameters.getOrDefault("path", ""), parameters);
+            }
             case "fs.largestFiles" -> runtime.findLargestAuthorizedFiles(
                     parameters.get("rootId"), parameters.getOrDefault("path", ""), parameters.get("scanId"));
             case "fs.materials" -> materialsCatalog.load();

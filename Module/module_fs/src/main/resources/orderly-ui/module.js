@@ -96,6 +96,40 @@ function normalizeText(value) {
     return String(value ?? "").normalize("NFKC").toLocaleLowerCase("zh-CN");
 }
 
+const SEARCH_STOPS = {
+    cancelled: "已取消", time: "达到 4 秒时间上限", entries: "达到目录项上限",
+    depth: "达到搜索深度上限", results: "达到结果条数上限", bytes: "达到结果体积上限",
+    skipped: "有无法读取或不属于当前授权范围的条目"
+};
+
+export function fileSearchSummary(result) {
+    if (!Array.isArray(result?.entries) || result.count !== result.entries.length
+            || typeof result.complete !== "boolean" || !Number.isInteger(result.scanned)
+            || !Number.isInteger(result.skipped) || result.scanned < 0 || result.skipped < 0
+            || result.entries.some((entry) => typeof entry?.path !== "string"
+                || /^[A-Za-z]:|\\/.test(entry.path)
+                || entry.path.split("/").some((s) => !s || s === "." || s === ".."))) {
+        throw new TypeError("文件搜索结果无效，请重新搜索");
+    }
+    const scope = `已查 ${result.scanned} 个文件 · 跳过 ${result.skipped} 项`;
+    if (!result.complete || result.skipped || result.stopReason) {
+        const reason = SEARCH_STOPS[result.stopReason] || "仅覆盖部分目录";
+        return `搜索未完成（${reason}） · 当前命中 ${result.count} 项 · ${scope}。请缩小范围或调整条件。`;
+    }
+    return `${result.count ? "找到 " + result.count + " 个文件" : "未找到匹配文件"} · ${scope}`;
+}
+
+export function fileSearchArguments(rootId, path, inputs, scanId) {
+    const keyword = inputs.keyword?.trim();
+    if (!rootId || !keyword) throw new TypeError("请选择已授权的目录并填写文件名关键词");
+    const args = { rootId, path, keyword, scanId };
+    for (const key of ["extension", "minBytes", "maxBytes", "maxDepth", "maxEntries", "limit", "from", "to"]) {
+        const value = inputs[key]?.trim();
+        if (value) args[key] = key === "from" || key === "to" ? new Date(value).toISOString() : value;
+    }
+    return args;
+}
+
 export default async function mount(root, context) {
     const make = context.element;
     const state = {
@@ -199,7 +233,7 @@ export default async function mount(root, context) {
             "span",
             "",
             "默认显示本地磁盘；网络映射盘不显示。点击磁盘即开启本次运行的只读访问，"
-                + "手动变更仅对本次生效。每次只读取当前文件夹的直接子项。"
+                + "手动变更仅对本次生效。浏览时每次只读取当前文件夹的直接子项；“搜索子目录”会在当前授权范围内按文件名查找。"
         )
     );
 
@@ -685,11 +719,132 @@ export default async function mount(root, context) {
         scanResults.hidden = true;
         scanResults.setAttribute("aria-live", "polite");
         largest.addEventListener("click", () => findLargestFiles(largest, scanResults));
-        toolbar.append(up, newFolder, newText, upload, largest, trashButton);
+        const recursive = button("搜索子目录", "search", "fs-ui-button--secondary");
+        recursive.disabled = state.mode === "trash" || !activeRoot();
+        recursive.addEventListener("click", openFileSearch);
+        toolbar.append(up, newFolder, newText, upload, recursive, largest, trashButton);
         top.append(crumb, toolbar);
         const container = document.createDocumentFragment();
         container.append(top, scanResults);
         return container;
+    }
+
+    function openFileSearch() {
+        const selected = activeRoot();
+        if (!selected || state.mode === "trash") return;
+        const path = state.path;
+        const dialog = make("dialog", "fs-ui-transfer fs-ui-name-search");
+        dialog.setAttribute("aria-label", "搜索子目录");
+        const form = make("form", "fs-ui-name-search__form");
+        const fields = make("fieldset");
+        const inputs = make("div", "fs-ui-name-search__grid");
+        const advanced = make("details");
+        const filters = make("div", "fs-ui-name-search__grid");
+        advanced.append(make("summary", "", "修改时间、大小和搜索范围"), filters);
+
+        function addInput(target, key, label, type, attrs = {}) {
+            const group = make("label");
+            const input = make("input");
+            Object.assign(input, { name: key, type, ...attrs });
+            group.append(make("span", "", label), input);
+            target.append(group);
+        }
+        addInput(inputs, "keyword", "文件名包含", "search",
+            { autofocus: true, required: true, maxLength: 255, placeholder: "输入文件名中的文字" });
+        addInput(inputs, "extension", "扩展名（可选）", "text", { maxLength: 32, placeholder: "如 pdf" });
+        addInput(filters, "from", "修改时间起（含）", "datetime-local");
+        addInput(filters, "to", "修改时间止（含）", "datetime-local");
+        addInput(filters, "minBytes", "最小字节数", "number", { min: 0 });
+        addInput(filters, "maxBytes", "最大字节数", "number", { min: 0 });
+        addInput(filters, "maxDepth", "子目录层数（0–32）", "number", { min: 0, max: 32, value: 12 });
+        addInput(filters, "limit", "结果上限（1–30）", "number", { min: 1, max: 30, value: 20 });
+        addInput(filters, "maxEntries", "检查条目上限（含起点）", "number", { min: 1, max: 20000, value: 20000 });
+        fields.append(inputs, advanced);
+        const submit = button("开始搜索", "search", "fs-ui-button--primary");
+        submit.type = "submit";
+        const stop = button("停止搜索", "close", "fs-ui-button--secondary");
+        stop.hidden = true;
+        const close = button("关闭", "close", "fs-ui-button--secondary");
+        const actions = make("div", "fs-ui-transfer__actions");
+        actions.append(close, stop, submit);
+        const status = make("p", "fs-ui-name-search__summary");
+        status.setAttribute("role", "status");
+        const results = make("ol", "fs-ui-name-search__results");
+        form.append(fields, actions);
+        dialog.append(make("h3", "", "搜索子目录"),
+            make("p", "", `范围：${selected.label} / ${path || "根目录"}。只查文件名，不读正文，不跟随链接。`),
+            form, status, results);
+
+        let scanId = "";
+        function isCurrent() {
+            return dialog.open && selected.id === state.activeRootId && path === state.path && state.mode === "files";
+        }
+        function addMatch(entry) {
+            const locate = button(entry.path, "folder", "fs-ui-button--secondary");
+            locate.title = "定位到文件所在目录";
+            locate.setAttribute("aria-label", `定位到 ${entry.path}`);
+            locate.addEventListener("click", async () => {
+                if (!isCurrent()) return dialog.close();
+                dialog.close();
+                state.path = parentPath(entry.path);
+                state.selectedPath = entry.path;
+                if (await loadDirectory()) {
+                    const row = browser.querySelector(".fs-ui-file-row.is-selected");
+                    if (row) row.scrollIntoView({ block: "nearest" });
+                    else fail(new Error("文件位置已变化，请重新搜索"));
+                }
+            });
+            const item = make("li");
+            item.append(locate, make("small", "", `${formatSize(entry.size)} · ${formatTime(entry.modifiedAt)}`));
+            results.append(item);
+        }
+        form.addEventListener("input", () => {
+            if (scanId || !status.textContent) return;
+            results.replaceChildren();
+            status.textContent = "条件已更新，请重新搜索。";
+        });
+        form.addEventListener("submit", async (event) => {
+            event.preventDefault();
+            if (scanId || !isCurrent()) return;
+            results.replaceChildren();
+            try {
+                const args = fileSearchArguments(selected.id, path, Object.fromEntries(new FormData(form)), crypto.randomUUID());
+                scanId = args.scanId;
+                fields.disabled = submit.disabled = true;
+                stop.hidden = stop.disabled = false;
+                status.textContent = "正在搜索当前目录和子目录…";
+                const result = await context.query("fs.search", args);
+                if (!isCurrent()) return;
+                status.textContent = fileSearchSummary(result);
+                for (const entry of result.entries) addMatch(entry);
+            } catch (error) {
+                if (isCurrent()) status.textContent = error.message || "搜索失败，请重试";
+            } finally {
+                scanId = "";
+                fields.disabled = submit.disabled = false;
+                stop.hidden = true;
+            }
+        });
+        stop.addEventListener("click", async () => {
+            const id = scanId;
+            if (!id) return;
+            stop.disabled = true;
+            try {
+                const result = await context.fileBrowser.cancelScan(id);
+                if (id === scanId && !result.cancelled) stop.disabled = false;
+            } catch (error) {
+                if (id !== scanId) return;
+                stop.disabled = false;
+                status.textContent = error.message || "停止搜索失败，请重试";
+            }
+        });
+        close.addEventListener("click", () => dialog.close());
+        dialog.addEventListener("close", () => {
+            if (scanId) void context.fileBrowser.cancelScan(scanId).catch(() => {});
+            dialog.remove();
+        }, { once: true });
+        panel.append(dialog);
+        dialog.showModal();
     }
 
     async function findLargestFiles(trigger, output) {

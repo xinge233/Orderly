@@ -35,6 +35,11 @@ public interface ModuleRuntime {
     /** 列出授权根目录的直接子项；结果路径相对于该根。 */
     List<FileEntry> listAuthorizedDirectory(Path directory);
 
+    /** 在显式授权的可读根内按文件名有界检索，仅返回相对路径和元数据，不授予读取正文能力。 */
+    default Map<String, Object> searchAuthorizedFiles(String rootId, String relativePath, Map<String, String> options) {
+        throw new UnsupportedOperationException("运行时未提供文件名搜索");
+    }
+
     default Map<String, Object> findLargestAuthorizedFiles(String rootId, String relativePath, String scanId) {
         throw new UnsupportedOperationException("运行时未提供最大文件查询");
     }

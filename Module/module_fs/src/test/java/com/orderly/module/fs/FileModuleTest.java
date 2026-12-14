@@ -28,6 +28,17 @@ class FileModuleTest {
     Path temporaryDirectory;
 
     @Test
+    void searchRequiresExplicitRootAndDelegatesToBoundedRuntimeOnly() {
+        FileModule module = new FileModule();
+        FakeRuntime runtime = new FakeRuntime(temporaryDirectory);
+        assertThatThrownBy(() -> module.query("fs.search", Map.of("keyword", "蓝鲸"), runtime))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("授权");
+        var args = Map.of("rootId", "test", "keyword", "蓝鲸", "path", "旧稿", "maxDepth", "4");
+        assertThat(module.query("fs.search", args, runtime))
+                .containsEntry("root", "test").containsEntry("directory", "旧稿").containsEntry("options", args);
+    }
+
+    @Test
     void grantedReadReturnsTextWithoutExposingFilePath() throws Exception {
         Path root = Files.createDirectories(temporaryDirectory.resolve("root"));
         Files.writeString(root.resolve("note.txt"), "第一行\n第二行");
@@ -60,6 +71,11 @@ class FileModuleTest {
     }
 
     private static final class FakeRuntime implements ModuleRuntime {
+
+        @Override
+        public Map<String, Object> searchAuthorizedFiles(String rootId, String path, Map<String, String> options) {
+            return Map.of("root", rootId, "directory", path, "options", options);
+        }
         private final Path root;
         private final Map<String, List<Map<String, Object>>> collections = new LinkedHashMap<>();
         private final Map<String, String> grants = new LinkedHashMap<>();

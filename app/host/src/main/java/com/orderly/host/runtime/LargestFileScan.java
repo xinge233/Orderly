@@ -1,8 +1,5 @@
 package com.orderly.host.runtime;
 
-import com.sun.jna.platform.win32.Kernel32;
-import com.sun.jna.platform.win32.WinNT;
-
 import java.io.IOException;
 import java.nio.file.DirectoryIteratorException;
 import java.nio.file.Files;
@@ -81,14 +78,14 @@ final class LargestFileScan {
                 return;
             }
             if (excluded.test(path) || !readable.test(path)
-                    || isRedirected(path)) {
+                    || ScanPathGuard.isRedirected(path)) {
                 skipped++;
                 return;
             }
             var attributes = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (attributes.isDirectory() && depth < DEPTH_LIMIT) {
                 try (var children = Files.newDirectoryStream(path)) {
-                    if (isRedirected(path)) {
+                    if (ScanPathGuard.isRedirected(path)) {
                         skipped++;
                         return;
                     }
@@ -110,16 +107,6 @@ final class LargestFileScan {
         } catch (IOException | DirectoryIteratorException | IllegalArgumentException | SecurityException failure) {
             skipped++;
         }
-    }
-
-    private boolean isRedirected(Path path) throws IOException {
-        if (LocalVolumeIdentity.isWindows()) {
-            int attributes = Kernel32.INSTANCE.GetFileAttributes(path.toString());
-            if (attributes == -1 || (attributes & WinNT.FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-                return true;
-            }
-        }
-        return Files.isSymbolicLink(path) || !path.toRealPath().equals(path.toAbsolutePath().normalize());
     }
 
     private record Result(String path, long size) {}

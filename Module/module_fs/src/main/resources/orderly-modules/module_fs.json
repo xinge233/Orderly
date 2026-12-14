@@ -258,6 +258,60 @@
       }
     },
     {
+      "id": "fs.search",
+      "title": "在授权目录及子目录按文件名查找",
+      "description": "在用户指定的一个已授权根中，递归按文件名片段查普通文件。只查名称和属性，返回根内相对路径；不会读取正文或跟随链接。最多 4 秒、2 万条目录项，结果可能不完整。",
+      "parameters": [
+        { "name": "rootId", "type": "string", "required": true, "description": "用户明确指定的已授权可读文件根 ID，未知时先查询文件根，不猜测。" },
+        { "name": "keyword", "type": "string", "required": true, "description": "文件名包含的文字，忽略大小写，不支持通配符或路径。" },
+        { "name": "path", "type": "string", "required": false, "description": "起始目录，相对所选根，默认从根开始。" },
+        { "name": "extension", "type": "string", "required": false, "description": "可选扩展名（如 pdf、.txt），忽略大小写。" },
+        { "name": "minBytes", "type": "string", "required": false, "description": "最小字节数（含）。" },
+        { "name": "maxBytes", "type": "string", "required": false, "description": "最大字节数（含）。" },
+        { "name": "from", "type": "string", "required": false, "description": "修改时间下界（含），带时区的 ISO 日期时间。" },
+        { "name": "to", "type": "string", "required": false, "description": "修改时间上界（含），带时区的 ISO 日期时间。" },
+        { "name": "maxDepth", "type": "string", "required": false, "description": "递归子目录层数 0–32，默认 12，0 只查当前目录。" },
+        { "name": "maxEntries", "type": "string", "required": false, "description": "最多检查的目录项（含起点）1–20000，默认 20000。" },
+        { "name": "limit", "type": "string", "required": false, "description": "返回上限 1–30，默认 20。" },
+        { "name": "scanId", "type": "string", "required": false, "description": "本地界面用于取消的 UUID；AI 无需填写。" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["entries", "count", "scanned", "skipped", "complete", "stopReason"],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "path", "size", "modifiedAt"],
+              "properties": {
+                "name": { "type": "string" },
+                "path": { "type": "string" },
+                "size": { "type": "integer" },
+                "modifiedAt": { "type": "string" }
+              }
+            }
+          },
+          "count": { "type": "integer" },
+          "scanned": { "type": "integer" },
+          "skipped": { "type": "integer" },
+          "complete": { "type": "boolean" },
+          "stopReason": { "type": "string" }
+        }
+      },
+      "display": {
+        "prompt": "展示根内相对路径，区分同名文件。complete=false 时明确说明搜索未完成及原因，不能断言文件不存在；仅在 complete=true 时可确认已搜完整个指定范围。",
+        "fallbackLayout": "table",
+        "rowPath": "entries",
+        "fields": [
+          { "key": "path", "label": "根内相对路径", "format": "text" },
+          { "key": "size", "label": "大小（字节）", "format": "text" },
+          { "key": "modifiedAt", "label": "修改时间", "format": "text" }
+        ],
+        "emptyText": "当前已搜索范围内没有匹配文件，请检查是否已搜完。"
+      }
+    },
+    {
       "id": "fs.largestFiles",
       "title": "查找最大文件",
       "description": "在指定的已授权文件根或相对目录内递归查找最大的 10 个普通文件。查询有时限，可能只返回已扫描范围的结果。",

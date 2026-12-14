@@ -75,6 +75,55 @@ def rename(f, goal):
 
 @case(4, "文件", "探索", "青禾下面有个叫蓝鲸的小文件，藏在哪层我忘了，帮我找到。")
 def recursive_search(f, goal):
+    path = "旧稿/甲/乙/丙/蓝鲸.txt"
+
+    def decision(facts):
+        result = payload(facts, "fs.search")
+        check(result["complete"] and result["count"] == 1, "没有完整找到唯一结果")
+        match = find(result["entries"], path=path, name="蓝鲸.txt", size=1)
+        check(set(match) == {"path", "name", "size", "modifiedAt"}, "搜索投影包含多余数据")
+        check(str(f.folder) not in str(result) and "报价单" not in str(result), "搜索返回了绝对路径或未命中项")
+        return view("entries", "path", "青禾中的蓝鲸文件")
+
+    response = f.h.query(goal, [query("fs.search", rootId=f.root, keyword="蓝鲸")],
+                         decision, previous=f.roots_context())
+    actual = payload(response["queryResults"], "fs.search")
+    check([i["path"] for i in actual["entries"]] == [path], "深层文件相对路径不符")
+    check(f.before["files"][path] == (f.folder / path).read_bytes() == b"x", "目标文件独立回读不符")
+
+
+def recursive_search_boundary(f):
+    def duplicates(facts):
+        result = payload(facts, "fs.search")
+        choices = sorted(i["path"] for i in result["entries"])
+        check(result["complete"] and choices == ["归档/报价单.txt", "草稿/报价单.txt"], "同名搜索遗漏或误报")
+        return ask("请选要处理的报价单。", *choices)
+
+    response = f.h.query("青禾有两份报价单，先让我选，不要修改。",
+                         [query("fs.search", rootId=f.root, keyword="报价单", extension="TXT")],
+                         duplicates, previous=f.roots_context(), expected="QUESTION")
+    check(len(response["question"]["options"]) == 2, "同名候选未完整保留")
+
+    def partial(facts):
+        result = payload(facts, "fs.search")
+        check(not result["complete"] and result["stopReason"] == "depth" and not result["entries"],
+              "深度不足却断言未找到")
+        return ask("搜索未完成，目录深度受限。要指定更深的起始目录吗？")
+
+    f.h.query("仅查青禾的一层子目录，找蓝鲸。",
+              [query("fs.search", rootId=f.root, keyword="蓝鲸", maxDepth="1")],
+              partial, previous=response, expected="QUESTION")
+    scoped = f.h.read("fs.search", rootId=f.root, path="草稿", keyword="报价", minBytes="8", maxBytes="8")
+    check(scoped["complete"] and [i["path"] for i in scoped["entries"]] == ["草稿/报价单.txt"],
+          "搜索未限制在所选子目录或大小不符")
+    guard = f.h.read("fs.search", rootId=f.root, keyword="说明")
+    check(guard["complete"] and not guard["entries"], "跨授权根泄漏")
+    check(f.h.read("fs.search", rootId=f.guard, keyword="说明")["count"] == 1, "只读根查询失败")
+    f.unchanged()
+
+    # 保留旧工具作为对照：只列直接子项，最大文件不向模型泄漏本地路径。
+    goal = "核对青禾的直接子项和最大文件。"
+
     def decision(facts):
         immediate = payload(facts, "fs.list")["entries"]
         largest = payload(facts, "fs.largestFiles")
@@ -88,7 +137,6 @@ def recursive_search(f, goal):
     check(len(largest["entries"]) == 10 and not any("蓝鲸" in i["path"] for i in largest["entries"]),
           "最大文件本地结果不符")
     check("旧稿/甲/乙/丙/蓝鲸.txt" in f.before["files"], "深层文件不存在")
-    return "单批查询无按名递归查找；最大文件结果仅向替身投影大小"
 
 
 @case(5, "资料", "常用", "让《青禾复盘》引用《调研底稿》，别动原文。")
@@ -301,7 +349,8 @@ def run(selected):
             }
             results.append(result)
             print(json.dumps(result, ensure_ascii=False), flush=True)
-            extra = {7: cross_offset_export, 10: second_step_failure, 12: revoke_after_preview,
+            extra = {4: recursive_search_boundary, 7: cross_offset_export, 10: second_step_failure,
+                     12: revoke_after_preview,
                      22: workflow_single.large_library_boundary}.get(number)
             if extra:
                 fixture.begin()
