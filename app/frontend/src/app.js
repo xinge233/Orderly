@@ -6196,7 +6196,7 @@ function renderSystemSettings(panel) {
         buildSegmented.append(label);
     }
     buildField.append(buildSegmented);
-    if (state.buildSettingsError) {
+    if (state.buildSettingsError && !state.buildSettingsSaving) {
         buildField.append(element("p", "settings-note", state.buildSettingsError));
     }
     fields.append(buildField);
@@ -6250,38 +6250,42 @@ function renderSystemSettings(panel) {
  * @param {HTMLInputElement} input 当前单选项
  */
 async function persistBuildConcurrency(value, input) {
-    if (state.buildSettingsSaving) {
-        return;
-    }
-    const previous = state.buildSettings.maxParallel;
+    if (state.buildSettingsSaving) return;
+    const controls = () => document.querySelectorAll('#settings-panel input[name="buildMaxParallel"]');
+    const group = input.closest("fieldset");
     state.buildSettingsSaving = true;
-    input.disabled = true;
-    input.removeAttribute("aria-invalid");
+    group.setAttribute("aria-busy", "true");
+    group.querySelector(".settings-note")?.remove();
+    // 保留当前单选项的焦点；提交时仅锁住其他选项，避免连续按键造成假选中。
+    for (const radio of controls()) radio.disabled = radio !== input;
     setSettingsStatus("正在保存模块构建并发设置…");
-    let saved = false;
     try {
         const payload = await api.setBuildConcurrency(value);
-        state.buildSettings = normalizeBuildSettings(payload, value);
+        const saved = normalizeBuildSettings(payload, state.buildSettings.maxParallel);
+        if (payload?.maxParallel !== saved.maxParallel) {
+            throw new Error("未收到有效并发数，请刷新后核对。");
+        }
+        state.buildSettings = saved;
         state.buildSettingsError = "";
         state.buildSettingsLoading = false;
-        input.checked = state.buildSettings.maxParallel === value;
-        setSettingsStatus(`模块构建并发已设置为 ${state.buildSettings.maxParallel}。`);
-        toast(`模块构建并发已设置为 ${state.buildSettings.maxParallel}。`);
-        saved = true;
     } catch (error) {
-        input.checked = state.buildSettings.maxParallel === previous;
-        input.setAttribute("aria-invalid", "true");
-        const message = `模块构建并发设置失败：${errorMessage(error)}`;
-        state.buildSettingsError = message;
-        setSettingsStatus(message, { error: true });
-        toast(message, { error: true });
+        state.buildSettingsError = `模块构建并发设置失败：${errorMessage(error)}`;
     } finally {
         state.buildSettingsSaving = false;
-        if (saved) {
-            renderSettings({ focusPanel: true });
-        } else {
-            input.disabled = false;
-            input.focus({ preventScroll: true });
+        group.removeAttribute("aria-busy");
+        const keepFocus = document.activeElement === input;
+        let selected;
+        // 请求过程中面板可能已重建。以宿主最后确认的值同步当前组，不重绘或抢回焦点。
+        for (const radio of controls()) {
+            radio.disabled = state.buildSettingsLoading;
+            radio.checked = Number(radio.value) === state.buildSettings.maxParallel;
+            if (radio.checked) selected = radio;
+        }
+        if (selected && state.settingsSection === "system" && document.querySelector("#settings-dialog")?.open) {
+            if (keepFocus && selected !== input) selected.focus({ preventScroll: true });
+            setSettingsStatus(state.buildSettingsError || `模块构建并发已设置为 ${state.buildSettings.maxParallel}。`, {
+                error: Boolean(state.buildSettingsError)
+            });
         }
     }
 }
