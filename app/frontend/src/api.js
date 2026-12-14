@@ -370,6 +370,13 @@ export class OrderlyApi {
         });
     }
 
+    localTextScopes(moduleId, update) {
+        return this.request(`/api/local-text/${encodeURIComponent(moduleId)}/scopes`, !update ? {} : {
+            method: "POST", headers: { "X-Orderly-Action": "set-local-text-scope" },
+            body: { ...update, confirmed: true }
+        });
+    }
+
     previewOriginalTransfer(request) {
         return this.request("/api/original-transfers", {
             method: "POST", headers: { "X-Orderly-Action": "preview-original-transfer" }, body: request

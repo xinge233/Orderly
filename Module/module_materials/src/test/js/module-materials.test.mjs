@@ -7,6 +7,15 @@ const moduleUrl = new URL(
     import.meta.url
 );
 
+test("正文检索区分未授权、不完整及确实无匹配", async () => {
+    const { fullTextNotice } = await import(moduleUrl);
+    assert.match(fullTextNotice({ authorized: false, notice: "未授权" }), /未授权/);
+    const valid = { authorized: true, checked: 3, matched: 0, skipped: 0, notice: "未做 OCR" };
+    assert.match(fullTextNotice({ ...valid, complete: false }), /不完整/);
+    assert.doesNotMatch(fullTextNotice({ ...valid, complete: true }), /不完整/);
+    assert.match(fullTextNotice({ status: "TRUNCATED" }), /不完整/);
+});
+
 test("原件导出仅从有效资料进入，显式选择目标并经宿主预览确认", async () => {
     const source = await readFile(moduleUrl, "utf8");
     assert.match(source, /context\.originals\.preview\("materials\.exportOriginal"/);

@@ -361,6 +361,54 @@
   ],
   "queries": [
     {
+      "id": "materials.fulltext",
+      "title": "在已授权的资料正文中查找",
+      "description": "只在用户已从资料页授权的单个分类和格式中本地检索，返回命中题名与标识。不发送正文。未授权或不完整时须说明，不将未检索报告为无匹配。",
+      "parameters": [
+        { "name": "category", "type": "string", "required": true, "description": "资料完整分类名" },
+        { "name": "format", "type": "string", "required": true, "description": "PDF 文字层、TXT 或 MD；不支持 OCR" },
+        { "name": "keyword", "type": "string", "required": true, "description": "要查找的原文关键词，1 至 100 字" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["items", "count", "authorized", "complete", "matched", "checked", "skipped", "partial", "notice"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "title", "format", "partial"],
+              "properties": {
+                "id": { "type": "string" },
+                "title": { "type": "string" },
+                "format": { "type": "string" },
+                "partial": { "type": "boolean" }
+              }
+            }
+          },
+          "count": { "type": "integer" },
+          "authorized": { "type": "boolean" },
+          "complete": { "type": "boolean" },
+          "matched": { "type": "integer" },
+          "checked": { "type": "integer" },
+          "skipped": { "type": "integer" },
+          "partial": { "type": "integer" },
+          "notice": { "type": "string" }
+        }
+      },
+      "display": {
+        "prompt": "仅展示命中题名及格式，同时说明检索范围与限制；若未授权请提示在资料页的“正文检索”手动授权；不臆测内容。",
+        "fallbackLayout": "table",
+        "rowPath": "items",
+        "fields": [
+          { "key": "title", "label": "资料", "format": "text" },
+          { "key": "format", "label": "格式", "format": "text" },
+          { "key": "partial", "label": "仅部分检索", "format": "text" }
+        ],
+        "emptyText": "已检索范围没有匹配，请同时核对授权范围与是否完整"
+      }
+    },
+    {
       "id": "materials.categories",
       "title": "资料分类",
       "description": "只读返回有效资料中已有的分类名，用于匹配明确目标分类。",

@@ -31,7 +31,10 @@ def pdf_fixture():
         b"<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-H "
         b"/DescendantFonts [6 0 R] >>",
         b"<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light "
-        b"/CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> >>",
+        # Type0/CIDFont 必须指定 FontDescriptor，缺少时 PDFBox 无法可靠解析中文文字层。
+        b"/FontDescriptor << /Type /FontDescriptor /FontName /STSong-Light /Flags 4 "
+        b"/FontBBox [-25 -254 1000 880] /ItalicAngle 0 /Ascent 880 /Descent -120 "
+        b"/CapHeight 737 /StemV 58 >> /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> >>",
     ]
     data = b"%PDF-1.4\n"
     offsets = []

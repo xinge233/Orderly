@@ -32,6 +32,11 @@ public interface ModuleRuntime {
      */
     Path resolveAuthorizedPath(String rootId, String relativePath);
 
+    /** 仅在用户于本机界面单独授权的范围内查找，返回有限的定位元数据。 */
+    default java.util.Map<String, Object> searchLocalText(String category, String format, String keyword) {
+        throw new UnsupportedOperationException("未启用本地正文查询");
+    }
+
     /** 只读校验另一模块主动公开的导航目标，不授予文件或模块集合的读写权。 */
     default java.util.Optional<ResourceReference> resolveReference(String peer, String queryId, String id) {
         return java.util.Optional.empty();

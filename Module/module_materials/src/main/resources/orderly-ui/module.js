@@ -503,7 +503,8 @@ export default async function mount(root, context) {
     const importButton = iconTextButton(context, "file", "导入资料", "materials-ui-primary");
     const refreshButton = iconButton(context, "refresh", "刷新资料");
     const findButton = iconTextButton(context, "search", "精准查找", "materials-ui-secondary");
-    headerActions.append(findButton, importButton, refreshButton);
+    const textButton = iconTextButton(context, "search", "正文检索", "materials-ui-secondary");
+    headerActions.append(findButton, textButton, importButton, refreshButton);
     header.append(heading, headerActions);
 
     const controls = make("div", "materials-ui-controls");
@@ -696,6 +697,7 @@ export default async function mount(root, context) {
     const searchDialog = createSearchDialog();
     workspace.append(searchDialog.dialog);
     findButton.addEventListener("click", searchDialog.open);
+    textButton.addEventListener("click", () => void localTextDialog().catch(showError));
     const importDialog = createImportDialog();
     const editDialog = createEditDialog();
     const confirmDialog = createConfirmDialog();
@@ -947,7 +949,7 @@ export default async function mount(root, context) {
         trashTab.setAttribute("aria-pressed", String(state.view === "trash"));
         relationTab.setAttribute("aria-pressed", String(state.view === "relations"));
         positionViewIndicator(animateSwitch === true);
-        findButton.hidden = importButton.hidden = state.view !== "active";
+        textButton.hidden = findButton.hidden = importButton.hidden = state.view !== "active";
         renderFormatOptions();
         renderCategories();
 
@@ -3087,6 +3089,133 @@ export default async function mount(root, context) {
         }, state === "success" ? 2200 : 4200);
     }
 
+    async function localTextDialog() {
+        const dialog = make("dialog", "materials-ui-dialog materials-ui-search-dialog");
+        const form = make("form", "materials-ui-dialog-form");
+        const scope = field("检索范围 · 当前进程、当前版本", "select");
+        const keyword = field("正文关键词", "input");
+        keyword.control.maxLength = 100;
+        keyword.control.required = true;
+        const fields = make("div", "materials-ui-search-fields");
+        const controls = make("div", "materials-ui-dialog-footer");
+        const message = make("p", "materials-ui-muted");
+        message.setAttribute("role", "status");
+        const results = make("div", "materials-ui-search-results");
+        const grant = make("button", "materials-ui-secondary", "授权此范围");
+        const revoke = make("button", "materials-ui-secondary", "撤销授权");
+        const close = make("button", "materials-ui-secondary", "关闭");
+        const find = make("button", "materials-ui-primary", "查找");
+        grant.type = revoke.type = close.type = "button";
+        find.type = "submit";
+        fields.append(scope.field, keyword.field);
+        controls.append(close, grant, revoke, find);
+        form.append(make("h2", "materials-ui-dialog-title", "正文检索"),
+            make("p", "materials-ui-muted", "仅在本机内存检索 PDF 文字层、UTF-8 的 TXT 或 MD。不含 OCR；不上传原文。每范围最多 256 份、单份 8 MiB，首次查找时建立索引；退出或撤权清除。"),
+            fields, controls, message, results);
+        dialog.append(form);
+        const key = (item) => JSON.stringify([item.category, item.format]);
+        const entries = new Map();
+        for (const row of state.activeItems) {
+            if (!row.category || !["MD", "TXT", "PDF"].includes(row.format)) continue;
+            const old = entries.get(key(row));
+            entries.set(key(row), { category: row.category, format: row.format, count: (old?.count || 0) + 1 });
+        }
+        let grants = [];
+        let pending = false;
+        const selected = () => entries.get(scope.control.value);
+        function refresh() {
+            const target = selected();
+            const active = grants.find((item) => key(item) === scope.control.value);
+            results.replaceChildren();
+            grant.textContent = active ? "更新授权" : "授权此范围";
+            grant.disabled = !target?.count;
+            revoke.disabled = find.disabled = !active;
+            message.textContent = active ? "已授权 " + active.count + " 份。新增或变更后须更新授权。" :
+                target ? "此范围尚未授权。" : "没有可索引的已分类 PDF、TXT 或 MD 资料。";
+        }
+        function populate(payload) {
+            const current = scope.control.value;
+            grants = payload.scopes || [];
+            grants.forEach((entry) => {
+                if (!entries.has(key(entry))) entries.set(key(entry), { ...entry, count: 0 });
+            });
+            scope.control.replaceChildren();
+            for (const entry of entries.values()) {
+                const active = grants.some((item) => key(item) === key(entry));
+                const option = make("option", "", entry.category + " / " + entry.format + " · " +
+                    entry.count + " 份" + (active ? " · 已授权" : ""));
+                option.value = key(entry);
+                scope.control.append(option);
+            }
+            if (entries.has(current)) scope.control.value = current;
+            refresh();
+        }
+        async function manage(enable) {
+            const target = selected();
+            if (pending || !target) return;
+            const prompt = enable ? "允许本机助手按关键词检索当前版本，返回命中题名，不返回正文？" :
+                "立即停止检索并清除这个范围的内存索引？";
+            if (!window.confirm(target.category + " / " + target.format + " · " + target.count + " 份。 " + prompt)) return;
+            pending = true;
+            try {
+                populate(await context.localTextScopes({ category: target.category, format: target.format, enable }));
+            } catch (error) {
+                message.textContent = error.message || "未能变更授权。";
+            } finally {
+                pending = false;
+            }
+        }
+        grant.addEventListener("click", () => void manage(true));
+        revoke.addEventListener("click", () => void manage(false));
+        close.addEventListener("click", () => dialog.close());
+        dialog.addEventListener("close", () => dialog.remove(), { once: true });
+        form.addEventListener("input", refresh);
+        form.addEventListener("submit", async (event) => {
+            event.preventDefault();
+            const target = selected();
+            if (pending || !target || find.disabled) return;
+            const word = keyword.control.value.trim();
+            if (!word) return;
+            pending = true;
+            message.textContent = "正在本机检索…";
+            results.replaceChildren();
+            try {
+                const result = await context.query("materials.fulltext", {
+                    category: target.category, format: target.format, keyword: word
+                });
+                if (!dialog.open || selected() !== target || word !== keyword.control.value.trim()) return;
+                message.textContent = fullTextNotice(result);
+                if (!result.authorized) return;
+                for (const item of result.items) {
+                    const button = make("button", "materials-ui-search-result", item.title + " · #" + item.id.slice(-8));
+                    button.type = "button";
+                    button.addEventListener("click", () => {
+                        if (!state.activeItems.some((row) => row.id === item.id)) {
+                            message.textContent = "资料已变化，请刷新后重新查询。";
+                            return;
+                        }
+                        dialog.close();
+                        resetBatchSelection();
+                        state.category = state.format = "ALL";
+                        state.keyword = searchInput.value = "";
+                        state.selectedId = item.id;
+                        renderView();
+                        list.querySelector('.materials-ui-row[data-selected="true"]')?.scrollIntoView({ block: "nearest" });
+                    });
+                    results.append(button);
+                }
+            } catch (error) {
+                message.textContent = error.message || "检索未完成。";
+            } finally {
+                pending = false;
+            }
+        });
+        populate(await context.localTextScopes());
+        if (!workspace.isConnected) return;
+        workspace.append(dialog);
+        showDialog(dialog);
+    }
+
     function createSearchDialog() {
         const pager = createMaterialSearchPager((id, args) => context.query(id, args));
         const dialog = make("dialog", "materials-ui-dialog materials-ui-search-dialog");
@@ -3707,6 +3836,12 @@ export default async function mount(root, context) {
             dialog.removeAttribute("open");
         }
     }
+}
+
+export function fullTextNotice(result) {
+    if (!result?.authorized) return result?.notice || "未取得授权或结果不完整。";
+    return "已检查 " + result.checked + " 份，命中 " + result.matched + " 份，跳过 " + result.skipped +
+        " 份；" + (result.complete ? "" : "不完整。") + result.notice;
 }
 
 function materialFileExtension(fileName) {

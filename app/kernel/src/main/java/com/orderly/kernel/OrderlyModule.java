@@ -19,6 +19,15 @@ public interface OrderlyModule {
      */
     String moduleId();
 
+    /** 本模块声明的授权后本地正文查询。默认不具备正文索引能力。 */
+    default String localTextQuery() { return ""; }
+
+    /** 只枚举所选分类与格式的有效资料，不得读取文件或返回任意来源路径。 */
+    default java.util.List<ResourceReference> localTextDocuments(
+            String category, String format, ModuleRuntime runtime) {
+        return java.util.List.of();
+    }
+
     /** 声明本模块允许引用的其他模块查询。默认无外部依赖；宿主只允许单向读取导航元数据。 */
     default boolean acceptsReference(String peer, String queryId) { return false; }
 

@@ -94,6 +94,8 @@ public final class MaterialsModule implements OrderlyModule {
     ) {
         List<Map<String, Object>> items = runtime.readItems(ITEMS);
         return switch (queryId) {
+            case "materials.fulltext" -> runtime.searchLocalText(parameters.get("category"),
+                    parameters.get("format"), parameters.get("keyword"));
             case "materials.list" -> result("ACTIVE", items);
             case "materials.search" -> MaterialSearch.search(items, parameters);
             case "materials.relations" -> relationResult(runtime.readItems(RELATIONS));
@@ -129,6 +131,22 @@ public final class MaterialsModule implements OrderlyModule {
                 "items", copy(runtime.readItems(ITEMS)),
                 "relations", copy(runtime.readItems(RELATIONS))
         );
+    }
+
+    @Override
+    public String localTextQuery() { return "materials.fulltext"; }
+
+    @Override
+    public List<com.orderly.kernel.ResourceReference> localTextDocuments(
+            String category, String format, ModuleRuntime runtime) {
+        if (!List.of("MD", "TXT", "PDF").contains(format)) return List.of();
+        return runtime.readItems(ITEMS).stream()
+                .filter(row -> "ACTIVE".equals(row.get("status")) && category.equals(row.get("category"))
+                        && format.equals(row.get("format")))
+                .filter(row -> ("files/" + row.get("id") + "/file." + format.toLowerCase(Locale.ROOT))
+                        .equals(row.get("storagePath")))
+                .map(row -> new com.orderly.kernel.ResourceReference(text(row.get("id")), text(row.get("title")),
+                        text(row.get("updatedAt")))).toList();
     }
 
     @Override

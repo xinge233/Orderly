@@ -154,14 +154,59 @@ def relation(f, goal):
 
 @case(6, "资料", "探索", "项目复盘里，哪份 PDF 正文提过‘海棠路’？")
 def full_text(f, goal):
-    def decision(facts):
-        listing = payload(facts, "materials.list")
-        find(listing["items"], format="PDF", category=CATEGORY)
-        check("海棠路" not in json.dumps(listing, ensure_ascii=False), "正文被当作元数据发出")
-        return ask("资料清单只有元数据，不能据此回答正文问题。请在资料管理中授权查看内容。")
-    f.h.query(goal, [query("materials.list")], decision, expected="QUESTION")
+    args = {"category": CATEGORY, "format": "PDF", "keyword": "海棠路"}
+    check(not f.h.read("materials.fulltext", **args)["authorized"], "默认授权了正文读取")
     check("海棠路".encode("utf-16-be").hex().encode() in f.content(f.pdf), "缺少正文匹配样本")
-    return "任务工具只返回资料元数据，不能由清单判断 PDF 正文"
+    check("海棠路" not in json.dumps(f.pdf, ensure_ascii=False), "正文问题被元数据绕过")
+
+    def decision(facts):
+        result = payload(facts, "materials.fulltext")
+        check(result["authorized"] and result["complete"] and result["checked"] == 1, f"查询不完整：{result}")
+        item = find(result["items"], title="实地访谈", format="PDF")
+        check(item["id"] == f.pdf["id"] and result["matched"] == 1, "未命中原版 PDF")
+        check("海棠路" not in json.dumps(result, ensure_ascii=False) and "storagePath" not in item, "正文泄漏到模型")
+        return view("items", "title", "文字层匹配")
+    grant_text(f, "PDF", True)
+    try:
+        f.h.query(goal, [query("materials.fulltext", **args)], decision, expected="VIEW")
+        check(f.h.get(SCOPES)["scopes"][0]["indexed"] == 1, "未建立本地会话索引")
+        check(f.h.read("materials.fulltext", **{**args, "keyword": "空白街"})["matched"] == 0, "无匹配误报")
+    finally:
+        grant_text(f, "PDF", False)
+    check(not f.h.get(SCOPES)["scopes"] and not f.h.read("materials.fulltext", **args)["authorized"],
+          "撤权后仍能查询正文或索引未清理")
+
+
+SCOPES = "local-text/module_materials/scopes"
+
+
+def grant_text(f, kind, enable):
+    return f.h.post(SCOPES, {"confirmed": True, "category": CATEGORY, "format": kind, "enable": enable},
+                    header="set-local-text-scope")
+
+
+def full_text_boundary(f):
+    f.h.post(SCOPES, {"confirmed": False, "category": CATEGORY, "format": "PDF", "enable": True},
+             header="set-local-text-scope", code=400)
+    grant_text(f, "MD", True)
+    try:
+        def lookup(**changes):
+            args = {"category": CATEGORY, "format": "MD", "keyword": "青禾复盘"}
+            return f.h.read("materials.fulltext", **{**args, **changes})
+        check(not lookup(format="PDF")["authorized"] and not lookup(category="其他")["authorized"], "跨范围检索")
+        check(lookup()["matched"] == 1, "Markdown 本地匹配失败")
+        edited = f.h.post("modules/module_materials/actions/materials.update", {"confirmed": True, "arguments": {
+            "id": f.a["id"], "description": "授权后有变更"}})
+        changed = lookup()
+        check(not changed["complete"] and changed["skipped"] == 1 and changed["matched"] == 0, "未隔离变更版本")
+        f.h.undo(edited)
+        removed = f.h.post("modules/module_materials/actions/materials.trash", {"confirmed": True, "arguments": {
+            "id": f.a["id"]}})
+        check(lookup()["matched"] == 0, "已回收资料仍命中缓存")
+        f.h.undo(removed)
+        workflow_pairs.check_recovered(f)
+    finally:
+        grant_text(f, "MD", False)
 
 
 @case(7, "日程+文件", "常用", "把明天还要开的会合成一份会议.md，放到青禾下，别覆盖。")
@@ -349,7 +394,8 @@ def run(selected):
             }
             results.append(result)
             print(json.dumps(result, ensure_ascii=False), flush=True)
-            extra = {4: recursive_search_boundary, 7: cross_offset_export, 10: second_step_failure,
+            extra = {4: recursive_search_boundary, 6: full_text_boundary, 7: cross_offset_export,
+                     10: second_step_failure,
                      12: revoke_after_preview, 15: workflow_single.series_boundary,
                      22: workflow_single.large_library_boundary, 42: workflow_pairs.import_boundary,
                      43: workflow_pairs.export_boundary, 35: workflow_pairs.link_boundary}.get(number)

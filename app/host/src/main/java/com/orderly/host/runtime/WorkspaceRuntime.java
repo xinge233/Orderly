@@ -148,6 +148,17 @@ public class WorkspaceRuntime implements ModuleRuntime {
         this(dataDirectory, objectMapper, null, new WindowsShellFileOpener());
     }
 
+    @Autowired
+    private org.springframework.beans.factory.ObjectProvider<LocalTextIndex> localText;
+
+    @Override
+    public Map<String, Object> searchLocalText(String category, String format, String keyword) {
+        if (localText == null || activeReminderOwner.get() == null) {
+            throw new IllegalArgumentException("无法确认正文检索所属的模块");
+        }
+        return localText.getObject().query(activeReminderOwner.get(), category, format, keyword, this);
+    }
+
     // 延迟解析避免目录加载及生命周期服务互相依赖。直接构造的受限运行时默认拒绝。
     @Autowired
     private org.springframework.beans.factory.ObjectProvider<ReferenceBroker> referenceBroker;
@@ -1499,6 +1510,7 @@ public class WorkspaceRuntime implements ModuleRuntime {
         if (this.reminders == null) {
             throw new IllegalStateException("宿主提醒服务尚未初始化");
         }
+        if (!enabled && localText != null) localText.getObject().forget(moduleId);
         this.reminders.setModuleEnabled(moduleId, enabled);
     }
 
