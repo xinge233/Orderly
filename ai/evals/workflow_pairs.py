@@ -102,6 +102,8 @@ def watch_folder(f, goal):
                         previous=f.roots_context(), expected="PLAN")
     after = f.apply(preview, "rules")
     rule = find(after["rules"].values(), kind="FILE_ARRIVAL", enabled=False, status="DISABLED")
+    check("「青禾」" in rule["summary"] and "草稿" in rule["summary"] and f.root not in rule["summary"]
+          and str(f.folder) not in rule["summary"], "规则卡未展示可识别的授权范围")
     key = rule["id"]
     manage(f, key, "enable")
     check("plan" not in current_rule(f, key), "误扫了已有文件")
@@ -111,6 +113,7 @@ def watch_folder(f, goal):
     f.undo.append(added)
     # 只读轮询，不触发人工扫描；证明实际宿主的调度器在运行。
     waiting = await_pending(f, key)
+    check("「青禾」" in waiting["summary"] and "草稿/新文件.txt" in waiting["summary"], "缺少待确认的目录范围")
     check(waiting["steps"][0]["arguments"]["title"] == "新文件.txt" and "offline-sample" not in str(waiting),
           "待办标题不符或读取了正文")
     f.unchanged({"rules", "files"})

@@ -137,6 +137,20 @@ public class WorkspaceRuntime implements ModuleRuntime {
         return grantGenerations.computeIfAbsent(grant.id(), ignored -> newId());
     }
 
+    /** 只为已登记的单个根生成本机展示名。不是路径凭据，不用于识别、签名或执行。 */
+    String ruleRootLabel(String id) {
+        try {
+            String label = requireFileRoot(id).label().strip();
+            if (label.isEmpty() || label.contains("/") || label.contains("\\")
+                    || label.codePoints().anyMatch(c -> Character.isISOControl(c)
+                    || Character.getType(c) == Character.FORMAT || Character.isSpaceChar(c) && c != ' '))
+                return "本机目录";
+            return label.replace('「', '﹁').replace('」', '﹂');
+        } catch (IllegalArgumentException unavailable) {
+            return "授权已失效或目录不可用";
+        }
+    }
+
     private void retireGrant(String id) {
         grantGenerations.remove(id);
         readGrants.entrySet().removeIf(entry -> entry.getValue().rootId().equals(id));

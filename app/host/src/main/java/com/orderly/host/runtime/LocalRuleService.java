@@ -196,6 +196,19 @@ public final class LocalRuleService {
             var row = new LinkedHashMap<String, Object>();
             for (var key : List.of("id", "kind", "summary", "status", "updatedAt", "note", "executionId", "audit"))
                 if (saved.containsKey(key)) row.put(key, saved.get(key));
+            // 展示时从当前授权解析昵称，不接受模型提供的根名；保留短编号区分重名。
+            // 已保存的授权 ID、规则定义和确认票据始终按原值核验。
+            var args = map(saved.get("args"));
+            String root = value(args, "rootId");
+            String caption = "";
+            if (!root.isBlank()) {
+                caption = "「" + runtime.ruleRootLabel(root) + "」〔" + root.substring(0, Math.min(8, root.length())) + "〕";
+                String summary = value(saved, "summary");
+                int index = summary.indexOf(root + " / ");
+                row.put("summary", index >= 0 && index == summary.lastIndexOf(root + " / ")
+                        ? summary.substring(0, index) + caption + summary.substring(index + root.length())
+                        : "授权目录" + caption + "。" + summary);
+            }
             row.put("enabled", active.contains(id));
             if (!active.contains(id) && Set.of("PENDING", "WATCHING", "EXECUTING").contains(saved.get("status"))) {
                 row.put("status", "PAUSED");
@@ -204,7 +217,8 @@ public final class LocalRuleService {
             Pending plan = pending.get(id);
             if (active.contains(id) && plan != null && Instant.now().isBefore(plan.expiresAt())) {
                 row.put("plan", Map.of("id", plan.id(), "expiresAt", plan.expiresAt().toString(),
-                        "summary", plan.poll().summary(), "steps", plan.poll().calls()));
+                        "summary", (caption.isEmpty() ? "" : "授权目录" + caption + "。") + plan.poll().summary(),
+                        "steps", plan.poll().calls()));
             }
             result.add(row);
         }

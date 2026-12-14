@@ -22,6 +22,20 @@ class WorkspaceRuntimeAuthorizedFilesTest {
     Path temporaryDirectory;
 
     @Test
+    void ruleCaptionShowsCurrentLabelNeverPhysicalPathsOrControlText() throws Exception {
+        Path root = Files.createDirectories(temporaryDirectory.resolve("scope"));
+        WorkspaceRuntime runtime = runtime(temporaryDirectory.resolve("data"));
+        String id = runtime.authorizeFileRoot(root.toString(), "青禾", true, false).id();
+        assertThat(runtime.ruleRootLabel(id)).isEqualTo("青禾");
+        for (String unsafe : List.of(root.toAbsolutePath().toString(), "甲\n乙", "甲" + (char) 0x202E + "乙")) {
+            runtime.authorizeFileRoot(root.toString(), unsafe, true, false);
+            assertThat(runtime.ruleRootLabel(id)).isEqualTo("本机目录");
+        }
+        runtime.revokeFileRoot(id);
+        assertThat(runtime.ruleRootLabel(id)).contains("不可用");
+    }
+
+    @Test
     void largestFilesRanksNestedFilesAndRequiresActiveAuthorization() throws Exception {
         Path root = Files.createDirectories(temporaryDirectory.resolve("authorized"));
         Path nested = Files.createDirectory(root.resolve("nested"));

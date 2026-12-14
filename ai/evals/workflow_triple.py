@@ -188,10 +188,14 @@ def sync(f, goal):
                                    startAt=selected["at"], rootId=f.root, path=path, category=CATEGORY)),
                        previous=response)
     after = f.apply(preview, "rules")
-    key = find(after["rules"].values(), enabled=False, kind="EVENT_ARCHIVE")["id"]
+    rule = find(after["rules"].values(), enabled=False, kind="EVENT_ARCHIVE")
+    check("「青禾」" in rule["summary"] and path in rule["summary"] and f.root not in rule["summary"]
+          and str(f.folder) not in rule["summary"], "双归档范围未显示为授权目录名或泄漏物理路径")
+    key = rule["id"]
     manage(f, key, "enable")
     first = await_pending(f, key)
-    check(len(first["steps"]) == 2 and path in first["summary"] and "13:45" in first["summary"],
+    check(len(first["steps"]) == 2 and path in first["summary"] and "13:45" in first["summary"]
+          and "「青禾」" in first["summary"] and str(f.folder) not in first["summary"],
           "首次归档未预览两步与内容")
     f.unchanged({"rules"})
     created = accept(f, key, first)
@@ -201,7 +205,8 @@ def sync(f, goal):
     doc = check_archive(f, baseline, path, "13:45", "14:15")
     moved = reschedule(f)
     second = await_pending(f, key)  # 不调“立即检查”，等宿主定时发现改期。
-    check(first["id"] != second["id"] and len(second["steps"]) == 2 and "15:00" in second["summary"],
+    check(first["id"] != second["id"] and len(second["steps"]) == 2 and "15:00" in second["summary"]
+          and "「青禾」" in second["summary"] and str(f.folder) not in second["summary"],
           "改期后没有生成新的双份更新预览")
     waiting = f.unchanged(normal | {"events"})
     check(all(waiting[k] == baseline[k] for k in ("files", "originals", "materials")), "未确认却改写了归档")
