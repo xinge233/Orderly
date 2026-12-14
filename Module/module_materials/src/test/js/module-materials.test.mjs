@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 
 const moduleUrl = new URL(
     "../../main/resources/orderly-ui/module.js",
@@ -305,4 +306,135 @@ test("materials list recognizes double-clicks without rebuilding the selected ro
     assert.doesNotMatch(click, /renderView\(|replaceChildren\(/);
     assert.match(row, /dblclick[\s\S]*?state\.view !== "active" \|\| state\.selectionMode[\s\S]*?closest\("\.materials-ui-row-actions"\)[\s\S]*?void openMaterial\(item\)/);
     assert.match(row, /event\.detail <= 1\) void openMaterial\(item\)/);
+});
+
+async function uploadFixture(overrides = {}, refreshData = async () => {}) {
+    const source = await readFile(moduleUrl, "utf8");
+    const { materialUploadIssue, materialDropTitle } = await import(moduleUrl);
+    const uploads = source.slice(source.indexOf("async function startImmediateUploads("),
+        source.indexOf("async function localTextDialog("));
+    const timers = new Map();
+    const messages = [];
+    const context = {
+        async stageModuleUpload() {}, async executeAction() {}, async cleanupModuleUpload() {},
+        toast: (...args) => messages.push(args), ...overrides
+    };
+    const api = runInNewContext(`
+        let uploadInProgress = false, uploadCancelRequested = false, uploadController, uploadAlertTimer = null;
+        ${uploads}
+        const uploadAlert = createUploadAlert();
+        ({ ...uploadAlert, start: startImmediateUploads, cancelUpload: cancelActiveUpload })
+    `, {
+        context, AbortController, materialUploadIssue, materialDropTitle,
+        materialFileExtension: () => "txt", createUploadId: () => "test", normalizeFileType: (file) => file,
+        workspace: { isConnected: true }, refreshData,
+        window: {
+            setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
+            clearTimeout(fn) { timers.delete(fn); }
+        },
+        make: () => ({
+            dataset: {}, textContent: "", append() {}, addEventListener() {},
+            setAttribute(key, value) { this[key] = value; }
+        })
+    });
+    return { ...api, timers, messages };
+}
+
+const uploadFile = (name) => ({ name, size: 100, type: "text/plain" });
+
+test("资料上传只礼貌播报批次进度，逐个文件的更新不触发警报", async () => {
+    const f = await uploadFixture({
+        async stageModuleUpload(_, file) {
+            assert.equal(f.alert["aria-busy"], "true");
+            assert.equal(f.detail.textContent, file.name);
+            assert.equal(f.status.textContent, "正在上传资料，准备上传 2 个文件");
+            assert.equal(f.failure.textContent, "");
+        }
+    });
+    await f.start([uploadFile("a.txt"), uploadFile("b.txt")]);
+    assert.equal(f.alert.role, undefined);
+    assert.equal(f.alert["aria-live"], undefined);
+    assert.equal(f.status.role, "status");
+    assert.equal(f.status["aria-live"], "polite");
+    assert.equal(f.failure.role, "alert");
+    assert.equal(f.alert["aria-busy"], "false");
+    assert.equal(f.alert.dataset.state, "success");
+    assert.equal(f.status.textContent, "资料上传完成，已导入 2 个文件");
+    assert.equal(f.failure.textContent, "");
+    assert.equal(f.cancel.hidden, true);
+    assert.deepEqual([...f.timers.values()], [2200]);
+});
+
+test("主动取消与意外中断分开反馈，保留失败和清理说明，下一批重置警报", async () => {
+    let attempt = 0;
+    const canceled = [];
+    const f = await uploadFixture({
+        async stageModuleUpload(_, file, { signal }) {
+            attempt++;
+            if (attempt === 2) throw new Error("上传不可用");
+            if (attempt === 1 || attempt === 3) {
+                f.cancelUpload();
+                canceled.push(signal.aborted);
+            }
+            if (attempt <= 4) throw Object.assign(new Error("中途断开"), { name: "AbortError" });
+        },
+        async cleanupModuleUpload() { throw new Error("稍后清理"); }
+    });
+    const a = uploadFile("a.txt"), b = uploadFile("b.txt");
+    await f.start([a]);
+    assert.equal(f.alert.dataset.state, "cancelled");
+    assert.match(f.status.textContent, /已取消上传请求.*暂存清理/);
+    assert.equal(f.failure.textContent, "");
+    await f.start([a, b]);
+    assert.equal(f.alert.dataset.state, "error");
+    assert.equal(f.status.textContent, "");
+    assert.match(f.failure.textContent, /资料上传失败.*a.txt：上传不可用.*已取消剩余上传.*暂存/);
+    assert.deepEqual(canceled, [true, true]);
+    await f.start([b, a]);
+    assert.match(f.failure.textContent, /资料上传失败.*b.txt：中途断开.*1 个未继续上传/);
+    assert.deepEqual([...f.timers.values()], [6500]);
+    await f.start([a]);
+    assert.equal(f.failure.textContent, "");
+    assert.match(f.status.textContent, /上传完成/);
+    assert.equal(f.timers.size, 1);
+});
+
+test("预检拒绝和导入失败不会误报全部成功，单批失败原因只出现一次", async () => {
+    const f = await uploadFixture({
+        async executeAction(name, args) {
+            assert.equal(name, "materials.import");
+            if (args.fileName === "b.txt") throw new Error("资料已存在");
+        }
+    });
+    const invalid = uploadFile("test.zip");
+    await f.start([invalid]);
+    assert.equal(f.messages[0][1], "error");
+    await f.start([invalid, uploadFile("a.txt"), uploadFile("b.txt")]);
+    assert.equal(f.messages.length, 1);
+    assert.equal(f.alert.dataset.state, "error");
+    assert.match(f.failure.textContent, /部分资料未上传.*已导入 1 个文件.*1 个失败：b.txt：资料已存在.*已跳过 1 个文件.*test.zip/);
+    assert.equal(f.detail.textContent.split("资料已存在").length, 2);
+});
+
+test("上一批列表刷新迟到时，不隐藏或覆盖下一批上传进度", async () => {
+    const refresh = Promise.withResolvers();
+    const staged = Promise.withResolvers();
+    const firstResult = Promise.withResolvers();
+    const f = await uploadFixture({
+        async stageModuleUpload(_, file) {
+            if (file.name === "b.txt") await staged.promise;
+        }
+    }, () => { firstResult.resolve(); return refresh.promise; });
+    const first = f.start([uploadFile("a.txt")]);
+    await firstResult.promise;
+    const second = f.start([uploadFile("b.txt")]);
+    refresh.resolve();
+    await first;
+    assert.equal(f.detail.textContent, "b.txt");
+    assert.equal(f.alert.dataset.state, "uploading");
+    assert.equal(f.cancel.hidden, false);
+    assert.equal(f.timers.size, 0);
+    staged.resolve();
+    await second;
+    assert.equal(f.alert.dataset.state, "success");
 });

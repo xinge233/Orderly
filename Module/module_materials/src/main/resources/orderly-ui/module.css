@@ -57,6 +57,12 @@
     transform: translateX(-50%);
 }
 
+.materials-ui-upload-alert:is([data-state="success"], [data-state="cancelled"]) {
+    padding-block: var(--space-2);
+    border-color: var(--color-line);
+    box-shadow: none;
+}
+
 .materials-ui-upload-alert[hidden] {
     display: none !important;
 }
@@ -280,6 +286,7 @@
     white-space: nowrap;
 }
 
+.materials-ui-upload-announcement,
 .materials-ui-auto-summary-input {
     position: absolute;
     width: 1px;

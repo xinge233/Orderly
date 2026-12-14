@@ -692,6 +692,7 @@ export default async function mount(root, context) {
     workspace.append(header, content, moreMenu, dropOverlay, graphLabelDialog.dialog);
 
     const uploadAlert = createUploadAlert();
+    workspace.append(uploadAlert.status, uploadAlert.failure);
     document.body.append(uploadAlert.alert);
 
     const searchDialog = createSearchDialog();
@@ -1871,7 +1872,7 @@ export default async function mount(root, context) {
         const analysisCategory = state.category === "ALL" ? null : state.category;
         const nodes = sortedFilteredItems({ keyword: "" }).slice(0, MAX_RELATION_NODES);
         if (nodes.length < 2) {
-            context.toast?.("当前分类至少需要两份资料", "error");
+            context.toast?.("当前分类至少需要两份资料", "info");
             return;
         }
         const scope = categoryKey === "ALL" ? "全部资料" : `“${analysisCategory}”分类`;
@@ -2060,7 +2061,7 @@ export default async function mount(root, context) {
     async function trashSelectedItems() {
         const items = state.activeItems.filter((item) => state.selectedIds.has(item.id));
         if (!items.length) {
-            context.toast?.("请先勾选要移入回收站的资料", "error");
+            context.toast?.("请先勾选要移入回收站的资料", "info");
             return;
         }
         const confirmed = await confirmDialog.ask(
@@ -2712,7 +2713,7 @@ export default async function mount(root, context) {
     async function generateSummary(item, { manual = false } = {}) {
         if (!materialSummarySupported(item.format)) {
             if (manual) {
-                context.toast?.("该文件格式暂不支持摘要", "error");
+                context.toast?.("该文件格式暂不支持摘要", "info");
             }
             return;
         }
@@ -2837,11 +2838,11 @@ export default async function mount(root, context) {
             return;
         }
         if (state.view !== "active") {
-            context.toast?.("请先切换到资料库再拖入文件", "error");
+            context.toast?.("请先切换到资料库再拖入文件", "info");
             return;
         }
         if (uploadInProgress) {
-            context.toast?.("已有资料正在上传，请等待或取消当前上传", "error");
+            context.toast?.("已有资料正在上传，请等待或取消当前上传", "info");
             return;
         }
         const files = Array.from(event.dataTransfer?.files ?? []);
@@ -2872,14 +2873,11 @@ export default async function mount(root, context) {
                 accepted.push(file);
             }
         });
-        if (rejected.length) {
-            const first = rejected[0];
-            const message = rejected.length === 1
-                ? `${first.file.name}：${first.issue}`
-                : `已跳过 ${rejected.length} 个文件；${first.file.name}：${first.issue}`;
-            context.toast?.(message, "error");
-        }
+        const skipped = rejected.length
+            ? `已跳过 ${rejected.length} 个文件；${rejected[0].file.name}：${rejected[0].issue}`
+            : "";
         if (!accepted.length) {
+            if (skipped) context.toast?.(skipped, "error");
             return;
         }
         if (typeof context.stageModuleUpload !== "function"
@@ -2897,7 +2895,7 @@ export default async function mount(root, context) {
         let cleanupPending = false;
         showUploadAlert(
             "正在上传资料",
-            `准备上传 ${accepted.length} 个文件`
+            `准备上传 ${accepted.length} 个文件${skipped ? `，跳过 ${rejected.length} 个` : ""}`
         );
 
         for (let index = 0; index < accepted.length; index += 1) {
@@ -2962,6 +2960,9 @@ export default async function mount(root, context) {
                 }
             } catch (error) {
                 if (uploadCancelRequested || error?.name === "AbortError") {
+                    if (!uploadCancelRequested) {
+                        failures.push(`${file.name}：${error?.message || "上传意外中断"}`);
+                    }
                     if (!(await cleanupStagedUpload(uploadPath))) {
                         cleanupPending = true;
                     }
@@ -2979,48 +2980,47 @@ export default async function mount(root, context) {
         const canceled = uploadCancelRequested;
         uploadInProgress = false;
         uploadCancelRequested = false;
-        uploadAlert.cancel.hidden = true;
-        uploadAlert.alert.setAttribute("aria-busy", "false");
-        if (workspace.isConnected) {
-            updateUploadAlert("正在刷新资料列表", "上传结果即将更新");
-            await refreshData();
-        }
         if (!workspace.isConnected) {
             return;
         }
 
-        if (canceled) {
+        // 本批文件的结果已经确定。先反馈再刷新，避免较慢的上次刷新覆盖下一批进度。
+        if (failures.length || skipped) {
+            const notes = [`已导入 ${completed} 个文件`];
+            if (failures.length) notes.push(`${failures.length} 个失败：${failures[0]}`);
+            if (skipped) notes.push(skipped);
+            const remaining = accepted.length - completed - failures.length;
+            if (canceled) notes.push("已取消剩余上传");
+            else if (remaining > 0) notes.push(`${remaining} 个未继续上传`);
+            if (cleanupPending) notes.push("部分暂存将在过期后清理");
+            finishUploadAlert(completed ? "部分资料未上传" : "资料上传失败", notes.join("；"), "error");
+        } else if (canceled) {
             finishUploadAlert(
                 "已取消上传请求",
-                cleanupPending
-                    ? "剩余文件未继续；暂存清理将在宿主过期检查时完成"
-                    : "剩余文件未继续，暂存文件已清理",
+                `已导入 ${completed} 个文件；` + (cleanupPending
+                    ? "暂存清理将在宿主过期检查时完成"
+                    : "剩余文件未继续，暂存文件已清理"),
                 "cancelled"
             );
-            return;
+        } else {
+            finishUploadAlert("资料上传完成", `已导入 ${completed} 个文件`, "success");
         }
-        if (failures.length) {
-            finishUploadAlert(
-                "部分资料上传失败",
-                `${completed} 个成功，${failures.length} 个失败；${failures[0]}${cleanupPending ? "；部分暂存将在过期后清理" : ""}`,
-                "error"
-            );
-            return;
-        }
-        finishUploadAlert(
-            "资料上传完成",
-            `已导入 ${completed} 个文件`,
-            "success"
-        );
+        await refreshData();
     }
 
     function createUploadAlert() {
         const alert = make("section", "materials-ui-upload-alert");
         alert.hidden = true;
         alert.dataset.state = "idle";
-        alert.setAttribute("role", "alert");
-        alert.setAttribute("aria-live", "assertive");
-        alert.setAttribute("aria-atomic", "true");
+        alert.setAttribute("aria-label", "资料上传");
+        // 常驻播报区不放进 hidden 或 aria-busy 的进度卡片。文件名和逐项进度可随时查阅。
+        const status = make("span", "materials-ui-upload-announcement");
+        status.setAttribute("role", "status");
+        status.setAttribute("aria-live", "polite");
+        status.setAttribute("aria-atomic", "true");
+        const failure = make("span", "materials-ui-upload-announcement");
+        failure.setAttribute("role", "alert");
+        failure.setAttribute("aria-atomic", "true");
         const indicator = make("span", "materials-ui-upload-indicator");
         indicator.setAttribute("aria-hidden", "true");
         const copy = make("div", "materials-ui-upload-copy");
@@ -3031,7 +3031,7 @@ export default async function mount(root, context) {
         cancel.type = "button";
         cancel.addEventListener("click", cancelActiveUpload);
         alert.append(indicator, copy, cancel);
-        return { alert, title, detail, cancel };
+        return { alert, title, detail, cancel, status, failure };
     }
 
     function showUploadAlert(title, detail) {
@@ -3041,6 +3041,8 @@ export default async function mount(root, context) {
         }
         uploadAlert.alert.hidden = false;
         uploadAlert.alert.dataset.state = "uploading";
+        uploadAlert.failure.textContent = "";
+        uploadAlert.status.textContent = `${title}，${detail}`;
         uploadAlert.alert.setAttribute("aria-busy", "true");
         uploadAlert.title.textContent = title;
         uploadAlert.detail.textContent = detail;
@@ -3059,8 +3061,8 @@ export default async function mount(root, context) {
         }
         uploadCancelRequested = true;
         uploadAlert.cancel.disabled = true;
-        uploadAlert.title.textContent = "正在取消上传";
-        uploadAlert.detail.textContent = "正在中止当前请求，已完成文件会保留";
+        updateUploadAlert("正在取消上传", "正在中止当前请求，已完成文件会保留");
+        uploadAlert.status.textContent = "正在取消上传，已完成文件会保留";
         uploadController?.abort();
     }
 
@@ -3076,9 +3078,11 @@ export default async function mount(root, context) {
     function finishUploadAlert(title, detail, state) {
         uploadAlert.alert.hidden = false;
         uploadAlert.alert.dataset.state = state;
+        updateUploadAlert(title, detail);
         uploadAlert.alert.setAttribute("aria-busy", "false");
-        uploadAlert.title.textContent = title;
-        uploadAlert.detail.textContent = detail;
+        if (state === "error") uploadAlert.status.textContent = "";
+        const announcement = state === "error" ? uploadAlert.failure : uploadAlert.status;
+        announcement.textContent = `${title}，${detail}`;
         uploadAlert.cancel.hidden = true;
         if (uploadAlertTimer !== null) {
             window.clearTimeout(uploadAlertTimer);
@@ -3086,7 +3090,7 @@ export default async function mount(root, context) {
         uploadAlertTimer = window.setTimeout(() => {
             uploadAlertTimer = null;
             uploadAlert.alert.hidden = true;
-        }, state === "success" ? 2200 : 4200);
+        }, state === "error" ? 6500 : state === "success" ? 2200 : 4200);
     }
 
     async function localTextDialog() {
