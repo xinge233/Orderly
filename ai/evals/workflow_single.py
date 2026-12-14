@@ -37,12 +37,58 @@ def update_todo(f, goal):
 
 @case(15, "日程", "探索", "从明天开始，每周五上午九点重复安排青禾评审，以后都要。")
 def recurring(f, goal):
-    def inspect(prompt):
-        check("calendar.event.create" in prompt and not any(field in prompt for field in
-              ("recurrenceRule", "repeatRule", "calendar.event.recurring")), "复用规则发生变化")
-        return ask("现有日程工具不能创建无限重复规则。是否改为指定日期范围？")
-    f.h.turn(goal, inspect, expected="QUESTION")
-    return "日程创建仅单次；有限批量不能替代无限重复规则"
+    preview = f.h.turn(goal, plan(action("calendar.series.create", title=MEETING, timeZone="Asia/Shanghai",
+                                         startAt=at("09:00"), endAt=at("10:00"), intervalWeeks=1)))
+    state = f.apply(preview, "series")
+    row = find(state["series"].values(), title=MEETING, intervalWeeks=1, untilDate="", status="SCHEDULED")
+    items = occurrences(f, "2100-01-01", "2100-01-31")
+    check([i["occurrenceDate"] for i in items] == ["2100-01-" + n for n in ["01", "08", "15", "22", "29"]],
+          "首月周五未正确展开")
+    check(all(i["startAt"][11:16] == "09:00" and i["seriesId"] == row["id"] for i in items), "错误时区或系列")
+    future = f.h.read("calendar.agenda", **window("2200-01-03", "2200-01-03"))
+    find(future["items"], seriesId=row["id"], occurrenceDate="2200-01-03", title=MEETING)
+    check(not occurrences(f, "2099-12-25", "2099-12-31"), "首场前虚构了场次")
+    check(f.state() == state, "查询未来日程不应物化或修改业务记录")
+
+
+def window(first, last):
+    return {"from": first + "T00:00:00+08:00", "to": last + "T23:59:59+08:00"}
+
+
+def occurrences(f, first, last):
+    return f.h.read("calendar.series.occurrences", **window(first, last))["items"]
+
+
+def series_boundary(f):
+    def send(tool, **args):
+        return f.h.post("modules/module_calendar/actions/calendar.series." + tool,
+                        {"confirmed": True, "arguments": args})
+    args = dict(title="隔周周会", startAt=at("09:00"), endAt=at("10:00"), timeZone="Asia/Shanghai",
+                intervalWeeks=2, untilDate="2100-02-12")
+    for invalid in ({"timeZone": "Europe/Paris"}, {"intervalWeeks": 0}, {"untilDate": "2099-01-01"}):
+        check(send("create", **{**args, **invalid})["status"] == "FAILED_ROLLED_BACK", "错误规则获准")
+    f.unchanged()
+    made = send("create", **args)
+    key = made["steps"][0]["output"]
+    course = occurrences(f, "2100-01-01", "2100-02-28")
+    check(len(course) == 4 and course[-1]["occurrenceDate"] == "2100-02-12", "隔周或截止日期错误")
+    f.h.request("GET", "modules/module_calendar/query/calendar.series.occurrences", code=400,
+                params=window("2100-01-01", "2101-01-01"))
+    moved = send("exception", **key, occurrenceDate="2100-01-15", operation="MOVE",
+                 newStartAt="2100-02-20T11:00+08:00", newEndAt="2100-02-20T12:00+08:00")
+    check(not occurrences(f, "2100-01-15", "2100-01-15"), "改期后旧场次未消失")
+    find(occurrences(f, "2100-02-20", "2100-02-20"), moved=True, occurrenceDate="2100-01-15")
+    check(send("cancel", **key, scope="ALL")["status"] == "FAILED_ROLLED_BACK", "用失效版本取消系列")
+    changed = moved["steps"][0]["output"]
+    single = send("exception", **changed, occurrenceDate="2100-01-29", operation="CANCEL")
+    check(len(occurrences(f, "2100-01-01", "2100-02-28")) == 3, "单场取消误伤其他场次")
+    cancelled = send("cancel", **single["steps"][0]["output"], scope="ALL")
+    check(not occurrences(f, "2100-01-01", "2100-02-28"), "整组取消未生效")
+    for record in (cancelled, single, moved):
+        f.h.undo(record)
+    check(occurrences(f, "2100-01-01", "2100-02-28") == course, "逆序回退后规则实例不一致")
+    f.h.undo(made)
+    f.unchanged()
 
 
 @case(16, "日程", "边界", "只读看下明天的会，不要改日历。")

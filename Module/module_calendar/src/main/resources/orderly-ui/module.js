@@ -98,6 +98,24 @@ const WEATHER_LABELS = new Map([
  * @param {object} context 宿主 mount context，所有模块数据访问和动作执行都由此注入。
  * @returns {Promise<void>} 首次查询与局部渲染完成后结束，后续交互由监听器处理。
  */
+export function calendarSeriesWindow(selected) {
+    const y = selected.getFullYear();
+    const m = selected.getMonth();
+    return { from: new Date(y, m, -6).toISOString(), to: new Date(y, m + 1, 8, 23, 59, 59, 999).toISOString() };
+}
+
+export function calendarLocalOffset(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) throw new Error("时间无效");
+    const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+    if (typeof value === "string" && value !== local && value !== local.slice(0, 16)) {
+        throw new Error("本地时区不存在这个钟点，请核对夏令时。");
+    }
+    const minutes = -date.getTimezoneOffset();
+    const pad = (number) => String(Math.abs(number)).padStart(2, "0");
+    return local + (minutes >= 0 ? "+" : "-") + pad(Math.trunc(minutes / 60)) + ":" + pad(minutes % 60);
+}
+
 export async function openLinkedMaterial(context, eventId, selected) {
     const latest = await context.query("calendar.material.links", { eventId });
     const link = latest.items?.find((item) => item.id === selected.id && item.available
@@ -294,15 +312,21 @@ export default async function mount(root, context) {
     async function reloadData() {
         // 三类集合共同组成一个视图快照；全部成功后再替换，避免局部成功造成跨代数据混排。
         try {
-            const [events, todos, spaces] = await Promise.all([
+            const selected = calendarSeriesWindow(state.selectedDate);
+            const [events, occurrences, todos, spaces] = await Promise.all([
                 context.query("calendar.list"),
+                context.query("calendar.series.occurrences", selected),
                 context.query("calendar.todo.list"),
                 context.query("calendar.space.list")
             ]);
             if (!workspace.isConnected) {
                 return;
             }
-            state.events = Array.isArray(events?.items) ? events.items : [];
+            if (selected.from !== calendarSeriesWindow(state.selectedDate).from) {
+                dataRefreshRequested = true;
+                return;
+            }
+            state.events = [...(events?.items || []), ...(occurrences?.items || [])];
             state.todos = Array.isArray(todos?.items) ? todos.items : [];
             renderTodos();
             renderAgenda();
@@ -347,7 +371,9 @@ export default async function mount(root, context) {
                 button.classList.add("has-item");
             }
             button.addEventListener("click", () => {
+                const otherMonth = date.getMonth() !== state.selectedDate.getMonth();
                 state.selectedDate = date;
+                if (otherMonth) void refreshData();
                 renderCalendar();
                 renderDateStrip();
                 renderAgenda();
@@ -365,6 +391,7 @@ export default async function mount(root, context) {
         renderCalendar();
         renderDateStrip();
         renderAgenda();
+        void refreshData();
     }
 
     function startClock() {
@@ -429,7 +456,9 @@ export default async function mount(root, context) {
                 button.classList.add("is-active");
             }
             button.addEventListener("click", () => {
+                const otherMonth = date.getMonth() !== state.selectedDate.getMonth();
                 state.selectedDate = date;
+                if (otherMonth) void refreshData();
                 renderCalendar();
                 renderDateStrip();
                 renderAgenda();
@@ -521,7 +550,7 @@ export default async function mount(root, context) {
                 make("strong", "", item.data.title || (item.kind === "todo" ? "未命名待办" : "未命名日程")),
                 make("span", "", item.kind === "todo"
                     ? `待办 · ${item.data.category || "未分类"}`
-                    : agendaEventMeta(item.data))
+                    : (item.data.seriesId ? (item.data.moved ? "周期 · 已改期 · " : "周期 · ") : "") + agendaEventMeta(item.data))
             );
             const reminder = reminderSummary(item.data);
             if (reminder) {
@@ -612,7 +641,8 @@ export default async function mount(root, context) {
 
     function openEventDialog(event = null) {
         eventDialog.dialog.dataset.id = event?.id || "";
-        eventDialog.heading.textContent = event ? "编辑日程" : "新增日程";
+        eventDialog.heading.textContent = event?.seriesId ? "编辑本次 · " + event.timeZone : event ? "编辑日程" : "新增日程";
+        eventDialog.configureSeries(event);
         eventDialog.title.value = event?.title || "";
         eventDialog.title.disabled = Boolean(event);
         eventDialog.startAt.value = event?.startAt ? toDateTimeLocal(event.startAt, true) : toDateTimeLocal(new Date());
@@ -620,7 +650,7 @@ export default async function mount(root, context) {
         eventDialog.reminder.setValues(event);
         eventDialog.cancel.hidden = !event;
         eventDialog.dialog.showModal();
-        void renderLinkedMaterials(event?.id).catch(showError);
+        void renderLinkedMaterials(event?.seriesId ? "" : event?.id).catch(showError);
     }
 
     function createTodoDialog() {
@@ -700,18 +730,54 @@ export default async function mount(root, context) {
         const reminder = createReminderControl();
         const footer = make("footer", "calendar-dialog-footer");
         const links = make("section", "calendar-linked-materials");
+        let occurrence = null;
+        const weekly = make("input");
+        weekly.type = "checkbox";
+        const repeat = labeled("每周同一时间重复", weekly);
+        const until = field("截止日期（留空表示长期，不带提醒）", "input");
+        until.control.type = "date";
+        const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        const zoneInfo = make("small", "", "按当地钟点重复 · " + zone);
+        function updateSeries() {
+            reminder.container.hidden = Boolean(occurrence) || weekly.checked;
+            endAt.required = Boolean(occurrence) || weekly.checked;
+            until.field.hidden = zoneInfo.hidden = !weekly.checked;
+        }
+        weekly.addEventListener("change", updateSeries);
+        const cancelSeries = make("button", "calendar-danger-button", "取消整个系列");
+        cancelSeries.type = "button";
         const cancelEvent = make("button", "calendar-danger-button", "取消日程");
         cancelEvent.type = "button";
         const cancel = make("button", "calendar-secondary-button", "关闭");
         cancel.type = "button";
         const submit = make("button", "calendar-primary-button", "保存");
         submit.type = "submit";
+        function configureSeries(event) {
+            occurrence = event?.seriesId ? event : null;
+            weekly.checked = false;
+            repeat.hidden = Boolean(event);
+            until.control.value = "";
+            cancelSeries.hidden = !occurrence;
+            cancelEvent.textContent = occurrence ? "取消本次" : "取消日程";
+            submit.textContent = occurrence ? "仅改本次" : "保存";
+            updateSeries();
+        }
+        cancelSeries.addEventListener("click", async () => {
+            if (!occurrence || !window.confirm("取消「" + occurrence.title + "」整个系列（含全部场次）？")) return;
+            try {
+                await runAction("calendar.series.cancel", { scope: "ALL",
+                    seriesId: occurrence.seriesId, revision: occurrence.revision });
+                dialog.close();
+                await refreshData();
+            } catch (error) { showError(error); }
+        });
         footer.append(cancelEvent, cancel, submit);
         form.append(
             heading,
             labeled("标题", title),
             labeled("开始时间", startAt),
             labeled("结束时间", endAt),
+            repeat, until.field, zoneInfo, cancelSeries,
             reminder.container,
             links,
             footer
@@ -720,11 +786,16 @@ export default async function mount(root, context) {
         cancel.addEventListener("click", () => dialog.close());
         cancelEvent.addEventListener("click", async () => {
             const id = dialog.dataset.id;
-            if (!id || !window.confirm("取消这条日程？")) {
+            if (!id || !window.confirm(occurrence ? "只取消这一次？其他场次不变。" : "取消这条日程？")) {
                 return;
             }
             try {
-                await runAction("calendar.event.cancel", { eventId: id });
+                if (occurrence) {
+                    await runAction("calendar.series.exception", {
+                        seriesId: occurrence.seriesId, revision: occurrence.revision,
+                        occurrenceDate: occurrence.occurrenceDate, operation: "CANCEL"
+                    });
+                } else await runAction("calendar.event.cancel", { eventId: id });
                 dialog.close();
                 await refreshData();
             } catch (error) {
@@ -736,7 +807,21 @@ export default async function mount(root, context) {
             submit.disabled = true;
             try {
                 const id = dialog.dataset.id;
-                if (id) {
+                if (occurrence) {
+                    if (!window.confirm("仅改期当前这一场，其他场次不变？")) return;
+                    await runAction("calendar.series.exception", {
+                        seriesId: occurrence.seriesId, revision: occurrence.revision,
+                        occurrenceDate: occurrence.occurrenceDate, operation: "MOVE",
+                        newStartAt: calendarLocalOffset(startAt.value), newEndAt: calendarLocalOffset(endAt.value)
+                    });
+                } else if (!id && weekly.checked) {
+                    const args = { title: title.value.trim(), timeZone: zone,
+                        startAt: calendarLocalOffset(startAt.value), endAt: calendarLocalOffset(endAt.value),
+                        ...(until.control.value ? { untilDate: until.control.value } : {}) };
+                    const ending = args.untilDate ? "至 " + args.untilDate : "长期重复";
+                    if (!window.confirm("从 " + args.startAt + " 起每周重复「" + args.title + "」，" + ending + "，确定创建？")) return;
+                    await runAction("calendar.series.create", args);
+                } else if (id) {
                     await runAction("calendar.event.reschedule", {
                         eventId: id,
                         newStartAt: new Date(startAt.value).toISOString(),
@@ -761,7 +846,7 @@ export default async function mount(root, context) {
                 submit.disabled = false;
             }
         });
-        return { dialog, heading, title, startAt, endAt, reminder, links, cancel: cancelEvent };
+        return { dialog, heading, title, startAt, endAt, reminder, links, configureSeries, cancel: cancelEvent };
     }
 
     async function loadWeather() {

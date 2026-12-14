@@ -2,6 +2,16 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
+test("周期日程只拉取月视窗，提交当地时间含明确偏移", async () => {
+    const { calendarSeriesWindow, calendarLocalOffset } = await import(
+        new URL("../../main/resources/orderly-ui/module.js", import.meta.url));
+    const local = new Date(2100, 0, 1, 9, 0, 0);
+    const range = calendarSeriesWindow(local);
+    assert.ok(new Date(range.from) < local && new Date(range.to) > new Date(2100, 1, 5));
+    assert.equal(Date.parse(calendarLocalOffset("2100-01-01T09:00")), local.getTime());
+    assert.throws(() => calendarLocalOffset("2100-02-29T09:00"));
+});
+
 test("跳转前复核稳定 ID，不误开同名、回收、已解除或已禁用的目标", async () => {
     const { openLinkedMaterial } = await import(new URL("../../main/resources/orderly-ui/module.js", import.meta.url));
     const selected = { id: "link", title: "同名", eventId: "event", materialId: "right", available: true };

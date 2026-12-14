@@ -5,6 +5,72 @@
   "order": 30,
   "actions": [
     {
+      "id": "calendar.series.create",
+      "title": "新增每周重复日程",
+      "description": "设立真实每周（日历周）重复规则，首场决定星期和当地钟点，跨夏令时保留钟点。截止日留空表示长期。首版无周期提醒。",
+      "risk": "WRITE",
+      "confirmationRequired": true,
+      "parameters": [
+        { "name": "title", "type": "string", "required": true, "description": "日程标题" },
+        { "name": "startAt", "type": "string", "required": true, "description": "首场的开始时间，须带当地偏移和日期" },
+        { "name": "endAt", "type": "string", "required": true, "description": "首场结束时间，须带当地偏移" },
+        { "name": "timeZone", "type": "string", "required": true, "description": "IANA 时区（如 Asia/Shanghai），需与首场偏移一致" },
+        { "name": "intervalWeeks", "type": "integer", "required": false, "description": "每隔几周，1 至 52，默认 1" },
+        { "name": "untilDate", "type": "string", "required": false, "description": "含当天的最后日期 YYYY-MM-DD；不填则无限" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["seriesId", "revision"],
+        "properties": {
+          "seriesId": { "type": "string" },
+          "revision": { "type": "string" }
+        }
+      }
+    },
+    {
+      "id": "calendar.series.exception",
+      "title": "单独调整周期日程中的一场",
+      "description": "仅取消或改期一个实例，其他场次保持不变。以原定日期为准，不用一次性日程的接口。",
+      "risk": "WRITE",
+      "confirmationRequired": true,
+      "parameters": [
+        { "name": "seriesId", "type": "string", "required": true, "description": "日程系列 ID" },
+        { "name": "revision", "type": "string", "required": true, "description": "最近一次查询返回的 revision" },
+        { "name": "occurrenceDate", "type": "string", "required": true, "description": "原定场次日期 YYYY-MM-DD" },
+        { "name": "operation", "type": "string", "required": true, "description": "CANCEL 取消该次，MOVE 改期该次" },
+        { "name": "newStartAt", "type": "string", "required": false, "description": "改期后的带偏移开始时间，仅 MOVE 必填" },
+        { "name": "newEndAt", "type": "string", "required": false, "description": "改期后的带偏移结束时间，仅 MOVE 必填" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["seriesId", "revision"],
+        "properties": {
+          "seriesId": { "type": "string" },
+          "revision": { "type": "string" }
+        }
+      }
+    },
+    {
+      "id": "calendar.series.cancel",
+      "title": "取消整个日程系列",
+      "description": "仅在用户明确要求取消整个系列时使用。保留系列记录；单场取消请使用 calendar.series.exception。",
+      "risk": "WRITE",
+      "confirmationRequired": true,
+      "parameters": [
+        { "name": "seriesId", "type": "string", "required": true, "description": "日程系列 ID" },
+        { "name": "revision", "type": "string", "required": true, "description": "最近一次查询返回的 revision" },
+        { "name": "scope", "type": "string", "required": true, "description": "必须显式为 ALL，不能推断" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["seriesId", "revision"],
+        "properties": {
+          "seriesId": { "type": "string" },
+          "revision": { "type": "string" }
+        }
+      }
+    },
+    {
       "id": "calendar.material.link",
       "title": "关联资料到日程",
       "description": "保留日程和资料原件，在这场日程详情添加可跳转的关联。先查询唯一日程与有效资料，已有关联不重复创建。",
@@ -283,6 +349,101 @@
   ],
   "queries": [
     {
+      "id": "calendar.series.list",
+      "title": "查看周期日程规则",
+      "description": "查看原始每周日程规则、状态与当前版本，非展开场次。",
+      "parameters": [
+
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["items", "count"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "title", "startAt", "endAt", "timeZone", "intervalWeeks", "untilDate", "status", "revision", "exceptionCount"],
+              "properties": {
+                "id": { "type": "string" },
+                "title": { "type": "string" },
+                "startAt": { "type": "string" },
+                "endAt": { "type": "string" },
+                "timeZone": { "type": "string" },
+                "intervalWeeks": { "type": "integer" },
+                "untilDate": { "type": "string" },
+                "status": { "type": "string" },
+                "revision": { "type": "string" },
+                "exceptionCount": { "type": "integer" }
+              }
+            }
+          },
+          "count": { "type": "integer" }
+        }
+      },
+      "display": {
+        "prompt": "按系列列出每周日程；没有截止日期时为长期，已取消系列不能当作未来安排。",
+        "fallbackLayout": "table",
+        "rowPath": "items",
+        "fields": [
+          { "key": "title", "label": "系列", "format": "text" },
+          { "key": "startAt", "label": "首场", "format": "datetime" },
+          { "key": "timeZone", "label": "时区", "format": "text" },
+          { "key": "intervalWeeks", "label": "间隔周数", "format": "text" },
+          { "key": "untilDate", "label": "截止日期", "format": "text" },
+          { "key": "status", "label": "状态", "format": "status" }
+        ],
+        "emptyText": "暂无日程系列"
+      }
+    },
+    {
+      "id": "calendar.series.occurrences",
+      "title": "按范围展开周期日程",
+      "description": "列出给定时间段内实际生效的周期场次，应用单次改期和取消，最多 93 天及 512 场。",
+      "parameters": [
+        { "name": "from", "type": "string", "required": true, "description": "带时区起点" },
+        { "name": "to", "type": "string", "required": true, "description": "带时区终点" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["items", "count"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "seriesId", "title", "startAt", "endAt", "timeZone", "occurrenceDate", "status", "revision", "moved"],
+              "properties": {
+                "id": { "type": "string" },
+                "seriesId": { "type": "string" },
+                "title": { "type": "string" },
+                "startAt": { "type": "string" },
+                "endAt": { "type": "string" },
+                "timeZone": { "type": "string" },
+                "occurrenceDate": { "type": "string" },
+                "status": { "type": "string" },
+                "revision": { "type": "string" },
+                "moved": { "type": "boolean" }
+              }
+            }
+          },
+          "count": { "type": "integer" }
+        }
+      },
+      "display": {
+        "prompt": "按实际发生时刻列举周期日程。单次修改使用 seriesId、occurrenceDate、revision。",
+        "fallbackLayout": "table",
+        "rowPath": "items",
+        "fields": [
+          { "key": "title", "label": "日程", "format": "text" },
+          { "key": "startAt", "label": "开始", "format": "datetime" },
+          { "key": "endAt", "label": "结束", "format": "datetime" },
+          { "key": "timeZone", "label": "时区", "format": "text" }
+        ],
+        "emptyText": "此范围没有周期日程"
+      }
+    },
+    {
       "id": "calendar.material.links",
       "title": "查看日程关联资料",
       "description": "通过单个日程 ID 查看关联资料。资料失效或不可访问时仅可解除关联。",
@@ -324,7 +485,7 @@
     {
       "id": "calendar.list",
       "title": "日程列表",
-      "description": "只读读取模块自有日程集合。",
+      "description": "只读读取单次日程，包含周期日程的时间线请查询 calendar.agenda。",
       "parameters": [],
       "outputSchema": {
         "type": "object",
@@ -468,7 +629,7 @@
     {
       "id": "calendar.agenda",
       "title": "日程与待办时间线",
-      "description": "只读合并日程和待办截止时间，不建立数据关联。",
+      "description": "合并单次及周期日程和待办截止时间。存在周期日程时必须输入 93 天以内的完整区间。",
       "parameters": [
         { "name": "from", "type": "string", "required": false, "description": "时间线起点；格式同 startAt" },
         { "name": "to", "type": "string", "required": false, "description": "时间线终点；格式同 startAt" }
@@ -483,6 +644,9 @@
               "type": "object",
               "required": ["kind", "id", "title", "at", "status"],
               "properties": {
+                "seriesId": { "type": "string" },
+                "occurrenceDate": { "type": "string" },
+                "revision": { "type": "string" },
                 "kind": { "type": "string" },
                 "id": { "type": "string" },
                 "title": { "type": "string" },

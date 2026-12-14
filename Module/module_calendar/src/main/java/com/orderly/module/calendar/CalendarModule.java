@@ -224,6 +224,12 @@ public final class CalendarModule implements OrderlyModule {
         return switch (queryId) {
             case "calendar.material.links" -> CalendarLinks.listing(
                     parameters.get("eventId"), runtime.readItems(EVENTS), runtime);
+            case "calendar.series.list" -> CalendarSeries.list(runtime);
+            case "calendar.series.occurrences" -> {
+                var occurrences = CalendarSeries.expand(CalendarSeries.rows(runtime),
+                        normalizeDateTime(parameters.get("from")), normalizeDateTime(parameters.get("to")));
+                yield Map.of("items", occurrences, "count", occurrences.size());
+            }
             case "calendar.list" -> eventList(runtime);
             case "calendar.todo.list" -> todoList(parameters, runtime);
             case "calendar.space.list" -> spaceList(runtime);
@@ -244,6 +250,7 @@ public final class CalendarModule implements OrderlyModule {
             ModuleInvocation invocation,
             ModuleRuntime runtime
     ) {
+        if (invocation.actionId().startsWith("calendar.series.")) return CalendarSeries.snapshot(invocation, runtime);
         if (invocation.actionId().startsWith("calendar.material.")) return Map.of("targeted", true);
         if (invocation.actionId().startsWith("calendar.todo.")) {
             return Map.of("items", copy(runtime.readItems(TODOS)));
@@ -275,6 +282,8 @@ public final class CalendarModule implements OrderlyModule {
             return switch (actionId) {
                 case "calendar.material.link", "calendar.material.unlink" ->
                         CalendarLinks.execute(invocation, runtime.readItems(EVENTS), runtime);
+                case "calendar.series.create", "calendar.series.exception", "calendar.series.cancel" ->
+                        CalendarSeries.execute(invocation, runtime);
                 case "calendar.event.create" -> createEvent(invocation, runtime);
                 case "calendar.event.reschedule", "calendar.reschedule" ->
                         rescheduleEvent(invocation, runtime);
@@ -314,6 +323,9 @@ public final class CalendarModule implements OrderlyModule {
             Map<String, Object> executionOutput,
             ModuleRuntime runtime
     ) {
+        if (invocation.actionId().startsWith("calendar.series.")) {
+            return CalendarSeries.undo(snapshot, executionOutput, runtime);
+        }
         if (invocation.actionId().startsWith("calendar.material.")) {
             return CalendarLinks.undo(invocation, executionOutput, runtime);
         }
@@ -426,6 +438,13 @@ public final class CalendarModule implements OrderlyModule {
                         "category", text(item.get("category")),
                         "status", text(item.get("status"))
                 )));
+        for (var occurrence : CalendarSeries.expand(CalendarSeries.rows(runtime),
+                from.isBlank() ? "" : normalizeDateTime(from), to.isBlank() ? "" : normalizeDateTime(to))) {
+            var row = new LinkedHashMap<>(occurrence);
+            row.put("at", row.remove("startAt"));
+            row.put("kind", "EVENT");
+            items.add(row);
+        }
         items.sort(byInstant("at"));
         return Map.of("items", items, "count", items.size());
     }

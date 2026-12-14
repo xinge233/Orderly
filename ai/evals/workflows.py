@@ -350,7 +350,7 @@ def run(selected):
             results.append(result)
             print(json.dumps(result, ensure_ascii=False), flush=True)
             extra = {4: recursive_search_boundary, 7: cross_offset_export, 10: second_step_failure,
-                     12: revoke_after_preview,
+                     12: revoke_after_preview, 15: workflow_single.series_boundary,
                      22: workflow_single.large_library_boundary, 42: workflow_pairs.import_boundary,
                      43: workflow_pairs.export_boundary, 35: workflow_pairs.link_boundary}.get(number)
             if extra:
