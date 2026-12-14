@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { chronicleStarChart } from "../src/chronicle-star-chart.js";
 import { funkierryBlueprint, funkierrySeal } from "../src/chronicle-funkierry-plate.js";
 
@@ -141,4 +142,88 @@ test("FriksD bird drift reaches SVG use instances without replacing parallax", (
     ]);
     assert.match(motion, /@keyframes chronicle-friks-drift\{from\{transform:translate\(-5px,4px\)\}to\{transform:translate\(7px,-6px\)\}\}/);
     assert.equal((chronicleStarChart.match(/chronicle-depth-bird/g) ?? []).length, 8);
+});
+
+function composerGeometry() {
+    const source = readFileSync(new URL("../src/ai-dialog.js", import.meta.url), "utf8");
+    const state = { lift: 0, writes: 0, scroll: 0, open: true };
+    const slot = {
+        isConnected: true,
+        style: {
+            getPropertyValue: () => state.lift + "px",
+            setProperty(key, px) {
+                assert.equal(key, "--chronicle-composer-lift");
+                state.lift = Number.parseFloat(px);
+                state.writes++;
+            },
+            removeProperty() { state.lift = 0; state.writes++; }
+        },
+        getBoundingClientRect: () => ({ top: state.base - state.lift - state.scroll })
+    };
+    const stage = { getBoundingClientRect: () => ({ top: state.top - state.scroll, height: state.size }) };
+    const composerForm = { getBoundingClientRect: () => ({
+        bottom: slot.getBoundingClientRect().top + state.rowEnd,
+        height: 48
+    }) };
+    state.fit = runInNewContext(
+        source.slice(source.indexOf("function fitWorkspaceComposer("), source.indexOf("function updateExpandedGeometry("))
+        + "\nfitWorkspaceComposer", {
+            workspace: { slot, stage }, nodes: { composerForm },
+            dialog: { get composerOpen() { return state.open; } },
+            window: { get scrollY() { return state.scroll; } },
+            document: { documentElement: { get clientHeight() { return state.height; } } }
+        }
+    );
+    return state;
+}
+
+test("首屏输入框按实测行底补偿，不移动原星盘或覆盖扫描热区（模拟 CSS 像素）", () => {
+    const css = readFileSync(new URL("../../../themes/living-chronicle/workspace.css", import.meta.url), "utf8");
+    assert.match(css, /margin: calc\(var\(--chronicle-composer-offset, 8px\) - var\(--chronicle-composer-lift, 0px\)\) auto 0/);
+    assert.match(css, /--chronicle-composer-offset: -176px;/);
+    assert.match(css, /--chronicle-composer-offset: min\(8px, calc\(36svh - 175px\)\)/);
+    assert.match(css, /--chronicle-composer-offset: min\(0px, calc\(43svh - 230px\)\)/);
+    assert.match(app, /data-scan x="417" y="389" width="166" height="166"/);
+    const g = composerGeometry();
+    // 宽、高、星盘顶边、直径、未补偿的槽位顶边、表单下缘相对槽位的高度、预期补偿。
+    for (const [width, height, top, size, base, rowEnd, expected] of [
+        [1920, 1080, 26, 1028, 888, 111, 0],
+        [1280, 720, 26, 668, 528, 111, 0],
+        [1024, 576, 86, 368.64, 462.64, 73, 0],
+        [960, 540, 86, 345.6, 439.6, 111, 19],
+        [853, 480, 86, 307.2, 391, 111, 30],
+        [768, 432, 140, 246.24, 342, 111, 29],
+        [640, 360, 140, 205.2, 270, 98, 15],
+        [320, 480, 134, 248, 358.4, 145, 32]
+    ]) {
+        Object.assign(g, { height, top, size, base, rowEnd });
+        g.fit();
+        assert.equal(g.lift, expected, width + " × " + height);
+        assert.ok(base - g.lift + rowEnd <= height);
+        assert.ok(base - g.lift > top + size * 0.555);
+        const writes = g.writes;
+        g.scroll = 90;
+        g.fit();
+        assert.equal(g.writes, writes, "测量不得跟随滚动或反复写入");
+        g.scroll = 0;
+    }
+});
+
+test("聊天多行、附件或提示增高时只用剩余空间，恢复窗口后清零", () => {
+    const g = composerGeometry();
+    Object.assign(g, { height: 540, top: 86, size: 345.6, base: 439.6, rowEnd: 73 });
+    g.fit();
+    assert.equal(g.writes, 0);
+    g.rowEnd = 173;
+    g.fit();
+    assert.equal(g.lift, 81);
+    g.rowEnd = 340;
+    g.fit();
+    assert.ok(g.base - g.lift > g.top + g.size * 0.555);
+    g.open = false;
+    g.fit();
+    assert.equal(g.lift, 0);
+    Object.assign(g, { open: true, rowEnd: 111, height: 720, top: 26, size: 668, base: 528 });
+    g.fit();
+    assert.equal(g.lift, 0);
 });

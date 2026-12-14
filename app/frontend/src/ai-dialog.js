@@ -620,6 +620,8 @@ export function mountAiDialog({
     const workspaceComposerMark = dock.querySelector(".chronicle-composer-mark");
     const workspaceComposerEntry = dock.querySelector("#chronicle-composer-entry");
     let workspace = null;
+    const workspaceComposerResize = typeof ResizeObserver === "function"
+        ? new ResizeObserver(fitWorkspaceComposer) : null;
     let workspaceComposing = false;
     let workspaceFlight = null;
     let workspaceAnchorChanged = false;
@@ -853,6 +855,26 @@ export function mountAiDialog({
         }
     }
 
+    // 只补偿首屏放不下的实际高度；不把下方计划和结果算进去，也不跟随页面滚动。
+    function fitWorkspaceComposer() {
+        if (!workspace?.slot.isConnected) return;
+        const { slot, stage } = workspace;
+        const key = "--chronicle-composer-lift";
+        const previous = Number.parseFloat(slot.style.getPropertyValue(key)) || 0;
+        const form = nodes.composerForm.getBoundingClientRect();
+        const overflow = form.bottom + window.scrollY + 8 - document.documentElement.clientHeight;
+        const needed = form.height && dialog.composerOpen ? Math.max(0, Math.ceil(previous + overflow)) : 0;
+        if (!needed && !previous) return;
+
+        // 图纸扫描热区下缘在星盘高度的 55.5%。空间不足时保留页面滚动，不覆盖圆心。
+        const dial = stage.getBoundingClientRect();
+        const free = slot.getBoundingClientRect().top + previous - (dial.top + dial.height * 0.56);
+        const lift = Math.min(needed, Math.max(0, Math.floor(free)));
+        if (lift === previous) return;
+        if (lift) slot.style.setProperty(key, lift + "px");
+        else slot.style.removeProperty(key);
+    }
+
     // 根据 Dock 真实位置和 CSS 语义尺寸计算四个方向的可用空间。结果通过 dataset 与
     // CSS 变量交给主题样式消费，确保展开面不越出视口、不覆盖 Dock 主体。
     function updateExpandedGeometry() {
@@ -861,6 +883,7 @@ export function mountAiDialog({
             return;
         }
         if (workspace) {
+            fitWorkspaceComposer();
             const availableWidth = rect.width;
             const planWidth = Math.min(availableWidth, dialog.panelWidth);
             nodes.plan.style.width = planWidth + "px";
@@ -2370,11 +2393,14 @@ export function mountAiDialog({
         const departingIdle = workspace?.stage.hasAttribute("data-idle") === true;
         workspace?.stage.removeAttribute("data-idle");
         workspace?.stage.removeAttribute("data-assemble");
+        workspaceComposerResize?.disconnect();
+        workspace?.slot.style.removeProperty("--chronicle-composer-lift");
         workspace = next;
         workspaceComposing = false;
         if (workspace) {
             dock.dataset.workspace = "true";
             workspace.slot.append(dock);
+            workspaceComposerResize?.observe(nodes.composer);
             for (const surface of [nodes.composer, nodes.plan, nodes.progress]) {
                 for (const property of ["left", "right", "top", "bottom"]) {
                     surface.style.removeProperty(property);
@@ -3923,6 +3949,8 @@ export function mountAiDialog({
             dialog.runGeneration += 1;
             stop();
             attachments.destroy();
+            workspaceComposerResize?.disconnect();
+            workspace?.slot.style.removeProperty("--chronicle-composer-lift");
             document.removeEventListener("keydown", onMorphKeyDown);
             window.removeEventListener("pagehide", stop);
             window.removeEventListener("resize", onWindowResize);
