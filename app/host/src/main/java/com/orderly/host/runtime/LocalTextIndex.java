@@ -56,15 +56,47 @@ public final class LocalTextIndex {
         }
     }
 
+    private record Version(String revision, String fileKey, String digest) {}
+    private record Sample(Version version, byte[] data) {}
+
     private static final class Scope {
-        final Map<String, String> versions;
+        final Map<String, Version> versions;
         final Map<String, PageText> indexed = new ConcurrentHashMap<>();
-        Scope(List<ResourceReference> documents) {
-            Map<String, String> map = new HashMap<>();
-            for (var document : documents) map.put(document.id(), document.revision());
-            versions = Map.copyOf(map);
+        Scope(Map<String, Version> versions) { this.versions = Map.copyOf(versions); }
+    }
+
+    /** 授权与检索共用读取边界；仅保留本机指纹，确认时不做提取或索引。 */
+    private static final class Budget {
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        long remaining = 64L * 1024 * 1024;
+
+        Sample read(Key key, ResourceReference doc, WorkspaceRuntime runtime) throws IOException {
+            if (System.nanoTime() > deadline) throw new IOException("已达核验时间上限");
+            String storage = "modules/" + key.owner() + "/files/" + doc.id() + "/file."
+                    + key.format().toLowerCase(Locale.ROOT);
+            var source = runtime.resolveWorkspacePath(storage);
+            OriginalReview.checkManaged(runtime, key.owner(), source);
+            try (var lock = LocalVolumeIdentity.isWindows() ? WindowsPreviewSource.lock(source) : null) {
+                var attrs = Files.readAttributes(source, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (!attrs.isRegularFile() || attrs.size() > MAX_FILE_BYTES || attrs.size() > remaining)
+                    throw new IOException("文件超出索引限制");
+                remaining -= attrs.size();
+                String identity = OriginalReview.objectKey(source, attrs);
+                byte[] data;
+                try (var input = Files.newInputStream(source, LinkOption.NOFOLLOW_LINKS)) {
+                    data = input.readNBytes((int) attrs.size() + 1);
+                }
+                var after = Files.readAttributes(source, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (data.length != attrs.size() || data.length != after.size()
+                        || !attrs.lastModifiedTime().equals(after.lastModifiedTime())
+                        || !identity.equals(OriginalReview.objectKey(source, after)))
+                    throw new IOException("读取期间原件已改变");
+                return new Sample(new Version(doc.revision(), identity, digest(data)), data);
+            }
         }
     }
+
+    private final Map<Key, Object> pendingGrants = new ConcurrentHashMap<>();
 
     public List<Map<String, Object>> scopes(String owner) {
         List<Map<String, Object>> rows = new ArrayList<>();
@@ -77,9 +109,11 @@ public final class LocalTextIndex {
 
     public synchronized void forget(String owner) {
         for (Key key : List.copyOf(active.keySet())) if (key.owner().equals(owner)) revoke(key);
+        for (Key key : List.copyOf(pendingGrants.keySet())) if (key.owner().equals(owner)) revoke(key);
     }
 
     private synchronized void revoke(Key key) {
+        pendingGrants.remove(key);
         Scope previous = active.remove(key);
         if (previous != null) previous.indexed.clear();
     }
@@ -99,11 +133,32 @@ public final class LocalTextIndex {
             var docs = documents(key, runtime);
             if (docs.isEmpty() || docs.size() > 256)
                 throw new IllegalArgumentException("每个授权范围需有 1 至 256 份有效资料，请先调整分类");
+            Object request = new Object();
             synchronized (this) {
-                if (!active.containsKey(key) && active.size() >= 8) throw new IllegalArgumentException("最多同时授权 8 个范围");
+                if (!active.containsKey(key) && !pendingGrants.containsKey(key)
+                        && active.size() + pendingGrants.size() >= 8)
+                    throw new IllegalArgumentException("最多同时授权 8 个范围");
                 revoke(key);
-                active.put(key, new Scope(docs));
+                pendingGrants.put(key, request);
             }
+            try {
+                var budget = new Budget();
+                Map<String, Version> versions = new HashMap<>();
+                for (var doc : docs) {
+                    if (pendingGrants.get(key) != request) throw new IllegalArgumentException("本次授权已撤回");
+                    try {
+                        versions.put(doc.id(), budget.read(key, doc, runtime).version());
+                    } catch (IOException | RuntimeException unreadable) {
+                        // 当前无法核对的资料不授权。即使稍后可读，也要用户重新确认。
+                    }
+                }
+                if (versions.isEmpty()) throw new IllegalArgumentException("没有可核对原件，请检查范围、大小与权限");
+                if (!docs.equals(documents(key, runtime))) throw new IllegalArgumentException("资料已变化，请重新授权");
+                synchronized (this) {
+                    if (!pendingGrants.remove(key, request)) throw new IllegalArgumentException("本次授权已撤回");
+                    active.put(key, new Scope(versions));
+                }
+            } finally { pendingGrants.remove(key, request); }
             return true;
         });
     }
@@ -135,34 +190,25 @@ public final class LocalTextIndex {
         var docs = documents(key, runtime);
         var hits = new ArrayList<Map<String, Object>>();
         var retained = new HashMap<String, PageText>();
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        var budget = new Budget();
         int checked = 0, skipped = 0, partial = 0, matched = 0, cached = 0;
-        long bytes = 0;
         for (var doc : docs) {
             if (active.get(key) != scope) return unavailable();
-            if (!doc.revision().equals(scope.versions.get(doc.id())) || System.nanoTime() > deadline) {
+            var version = scope.versions.get(doc.id());
+            if (version == null || !doc.revision().equals(version.revision()) || System.nanoTime() > budget.deadline) {
                 skipped++;
                 continue;
             }
             try {
-                String storage = "modules/" + key.owner() + "/files/" + doc.id() + "/file." +
-                        key.format().toLowerCase(Locale.ROOT);
-                var source = runtime.resolveWorkspacePath(storage);
-                OriginalReview.checkManaged(runtime, key.owner(), source);
-                byte[] data;
-                try (var lock = LocalVolumeIdentity.isWindows() ? WindowsPreviewSource.lock(source) : null) {
-                    var attrs = Files.readAttributes(source, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                    if (!attrs.isRegularFile() || attrs.size() > MAX_FILE_BYTES || bytes + attrs.size() > 64L * 1024 * 1024)
-                        throw new IOException("文件超出索引限制");
-                    bytes += attrs.size();
-                    try (var input = Files.newInputStream(source, LinkOption.NOFOLLOW_LINKS)) {
-                        data = input.readNBytes((int) attrs.size() + 1);
-                    }
-                    if (data.length != attrs.size()) throw new IOException("读取期间已改变");
+                var sample = budget.read(key, doc, runtime);
+                // 文件被直接替换时，资料记录的 updatedAt 可能完全没变。指纹不符时禁止提取或命中缓存。
+                if (!version.equals(sample.version())) {
+                    skipped++;
+                    continue;
                 }
-                String fingerprint = doc.id() + ":" + digest(data);
+                String fingerprint = doc.id() + ":" + version.digest();
                 var page = scope.indexed.get(fingerprint);
-                if (page == null) page = extract(data, key.format(), deadline);
+                if (page == null) page = extract(sample.data(), key.format(), budget.deadline);
                 checked++;
                 if (page.partial) partial++;
                 if (cached + page.normalized.length() <= MAX_CACHE) {
@@ -182,7 +228,7 @@ public final class LocalTextIndex {
             if (active.get(key) != scope) return unavailable();
             if (!docs.equals(documents(key, runtime))) {
                 scope.indexed.clear();
-                throw new IllegalArgumentException("索引范围已发生变化，请重新检索");
+                throw new IllegalArgumentException("检索范围已变化，请在资料页「正文检索」选择原范围，点击「更新授权」后再试");
             }
             scope.indexed.clear();
             scope.indexed.putAll(retained);
@@ -191,7 +237,7 @@ public final class LocalTextIndex {
         return Map.of("items", hits, "count", hits.size(), "complete", complete, "authorized", true,
                 "matched", matched, "checked", checked, "skipped", skipped, "partial", partial,
                 "notice", complete ? "仅命中已授权文字层，不含 OCR" :
-                        "结果不完整。最多展示 8 项；扫描页不做 OCR，新增或已变更的资料需重新授权，超限或无法读取的资料已跳过");
+                        "最多展示 8 项，不含 OCR；超限或无法读取的资料已跳过。新增或变更后需重新授权：资料页「正文检索」选择原范围，点击「更新授权」。");
     }
 
     private static String digest(byte[] data) {

@@ -3110,7 +3110,7 @@ export default async function mount(root, context) {
         fields.append(scope.field, keyword.field);
         controls.append(close, grant, revoke, find);
         form.append(make("h2", "materials-ui-dialog-title", "正文检索"),
-            make("p", "materials-ui-muted", "仅在本机内存检索 PDF 文字层、UTF-8 的 TXT 或 MD。不含 OCR；不上传原文。每范围最多 256 份、单份 8 MiB，首次查找时建立索引；退出或撤权清除。"),
+            make("p", "materials-ui-muted", "仅在本机内存检索 PDF 文字层、UTF-8 的 TXT 或 MD。不含 OCR；不上传原文。每范围最多 256 份、单份 8 MiB，总计最多 64 MiB。授权时本地核对原件指纹，首次查找时建立索引；退出或撤权清除。"),
             fields, controls, message, results);
         dialog.append(form);
         const key = (item) => JSON.stringify([item.category, item.format]);
@@ -3153,14 +3153,18 @@ export default async function mount(root, context) {
         async function manage(enable) {
             const target = selected();
             if (pending || !target) return;
-            const prompt = enable ? "允许本机助手按关键词检索当前版本，返回命中题名，不返回正文？" :
+            const prompt = enable ? "允许本机核对原件指纹，按关键词检索当前版本？仅返回命中题名，不返回正文。" :
                 "立即停止检索并清除这个范围的内存索引？";
             if (!window.confirm(target.category + " / " + target.format + " · " + target.count + " 份。 " + prompt)) return;
             pending = true;
+            results.replaceChildren();
+            message.textContent = enable ? "正在本机核对当前版本…" : "正在撤销授权…";
             try {
                 populate(await context.localTextScopes({ category: target.category, format: target.format, enable }));
             } catch (error) {
-                message.textContent = error.message || "未能变更授权。";
+                try { populate(await context.localTextScopes()); }
+                catch { populate({ scopes: [] }); }
+                message.textContent = error.message || "未能变更授权，请重新核对当前范围。";
             } finally {
                 pending = false;
             }
