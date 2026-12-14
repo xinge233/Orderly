@@ -2655,19 +2655,40 @@ function applyAiModuleActivity(input) {
 
     clearAiModuleActivityTimers(activity);
     activity.phase = phase;
-    activity.status = String(input?.status ?? "").trim().toUpperCase();
     aiModuleActivities.set(moduleId, activity);
     refreshAiModuleActivity(moduleId);
     activity.resultTimer = window.setTimeout(() => {
         activity.resultTimer = null;
         activity.phase = "leaving";
-        refreshAiModuleActivity(moduleId);
-        activity.exitTimer = window.setTimeout(() => {
-            activity.exitTimer = null;
-            aiModuleActivities.delete(moduleId);
-            refreshAiModuleActivity(moduleId);
-        }, AI_MODULE_RESULT_EXIT_MS);
+        leaveAiModuleResult(moduleId, activity);
     }, AI_MODULE_RESULT_HOLD_MS);
+}
+
+/** 在原气泡上淡出，不重建已播报的状态，也不让旧退场事件清除新调用。 */
+function leaveAiModuleResult(moduleId, activity) {
+    const result = [...document.querySelectorAll(
+        "#nav-ai-result-layer .nav-ai-result, .nav-item--module[data-module-id] .nav-ai-result"
+    )].find((node) => node.dataset.moduleId === moduleId);
+    const finish = () => {
+        if (aiModuleActivities.get(moduleId) !== activity || activity.phase !== "leaving") return;
+        clearAiModuleActivityTimers(activity);
+        aiModuleActivities.delete(moduleId);
+        refreshAiModuleActivity(moduleId);
+    };
+    if (!result || document.documentElement.dataset.motion === "none") {
+        finish();
+        return;
+    }
+    const fallback = window.setTimeout(finish, AI_MODULE_RESULT_EXIT_MS);
+    activity.exitTimer = fallback;
+    const onFade = (event) => {
+        if (event.target === result && event.propertyName === "opacity" && activity.exitTimer === fallback) {
+            finish();
+        }
+    };
+    result.addEventListener("transitionend", onFade);
+    result.addEventListener("transitioncancel", onFade);
+    result.classList.add("is-leaving");
 }
 
 function refreshAiModuleActivity(moduleId) {
@@ -2772,10 +2793,12 @@ function syncAiModuleActivity(button, moduleId) {
     if (!button || !moduleId) {
         return;
     }
-    button.querySelector(".nav-ai-progress")?.remove();
+    const activity = aiModuleActivities.get(moduleId);
+    const progressNode = button.querySelector(".nav-ai-progress");
+    if (activity?.phase === "running" && progressNode) return;
+    progressNode?.remove();
     button.querySelector(".nav-ai-result")?.remove();
     removeAiModuleResult(moduleId);
-    const activity = aiModuleActivities.get(moduleId);
     if (!activity) {
         button.removeAttribute("data-ai-activity");
         return;
@@ -2789,11 +2812,10 @@ function syncAiModuleActivity(button, moduleId) {
         button.append(progress);
         return;
     }
-    if (!["success", "failure", "leaving"].includes(activity.phase)) {
+    if (!["success", "failure"].includes(activity.phase)) {
         return;
     }
-    const successful = activity.phase === "success"
-        || (activity.phase === "leaving" && activity.status !== "FAILED");
+    const successful = activity.phase === "success";
     const result = element("span", "nav-ai-result");
     const iconNode = element("span", "nav-ai-result__icon");
     const label = successful
@@ -2805,9 +2827,6 @@ function syncAiModuleActivity(button, moduleId) {
     result.setAttribute("aria-live", "polite");
     result.dataset.phase = successful ? "success" : "failure";
     result.dataset.moduleId = moduleId;
-    if (activity.phase === "leaving") {
-        result.classList.add("is-leaving");
-    }
     if (positionAiModuleResult(result, button)) {
         bindAiModuleResultLayer();
         document.querySelector("#nav-ai-result-layer")?.append(result);

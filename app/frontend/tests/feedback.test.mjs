@@ -114,3 +114,111 @@ test("music adjusts in place and announces only the settled value without a glob
     assert.match(source, /volumeStatus\.setAttribute\("role", "status"\)/);
     assert.match(source, /!popover\.matches\(":hover, :focus-within"\)/);
 });
+
+function activityFixture(motion, desktop = true) {
+    const timers = new Map();
+    const nodes = new Set();
+    const rect = () => ({ left: 0, right: 72, top: 12, height: 48, width: 72 });
+    const put = (node) => nodes.add(node);
+    const select = (cls) => [...nodes].find((node) => node.cls === cls);
+    const button = {
+        isConnected: true, dataset: { moduleId: "demo" }, append: put, getBoundingClientRect: rect,
+        removeAttribute() { delete this.dataset.aiActivity; },
+        querySelector: (selector) => selector === ".nav-copy strong" ? { textContent: "演示" }
+            : desktop && selector === ".nav-ai-result" ? null : select(selector.slice(1))
+    };
+    const layer = { append: put, replaceChildren: () => nodes.clear() };
+    const sidebar = { getBoundingClientRect: rect, classList: { contains: () => false } };
+    const apply = runInNewContext(
+        "const aiModuleActivities = new Map(); let aiModuleResultLayerBound = false;\n"
+        + app.slice(app.indexOf("function clearAiModuleActivityTimers("), app.indexOf("async function navigate("))
+        + "\napplyAiModuleActivity", {
+            AI_MODULE_RESULT_HOLD_MS: 2800, AI_MODULE_RESULT_EXIT_MS: 180,
+            AI_ANONYMOUS_STEP: Symbol("anonymous"), DESKTOP_SIDEBAR_QUERY: "desktop", icon: (name) => name,
+            getComputedStyle: () => ({ getPropertyValue: () => "" }),
+            document: {
+                documentElement: { dataset: { motion } },
+                querySelector: (s) => ({ "#nav-ai-result-layer": layer, "#sidebar": sidebar })[s],
+                querySelectorAll(s) {
+                    if (s.startsWith(".nav-item")) return [button];
+                    if (!desktop && s === "#nav-ai-result-layer .nav-ai-result") return [];
+                    return [...nodes].filter((node) => node.cls === "nav-ai-result");
+                }
+            },
+            window: {
+                setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
+                clearTimeout: (fn) => timers.delete(fn),
+                matchMedia: () => ({ matches: desktop }), addEventListener() {}
+            },
+            element: (_, cls, textContent) => ({
+                cls, textContent, dataset: {}, style: {}, classList: new Set(),
+                append(...children) { this.children = children; },
+                addEventListener(type, fn) { this[type] = fn; },
+                setAttribute(key, value) { this[key] = value; }, remove() { nodes.delete(this); }
+            })
+        }
+    );
+    return {
+        emit: (phase, stepId = "a") => apply({ moduleId: "demo", phase, stepId }),
+        tick(ms) {
+            const [fn, duration] = timers.entries().next().value;
+            assert.equal(duration, ms);
+            timers.delete(fn);
+            fn();
+        },
+        timers, nodes, get result() { return select("nav-ai-result"); },
+        get progress() { return select("nav-ai-progress"); }
+    };
+}
+
+test("导航结果原位淡出，失败不翻成成功，桌面和窄屏都不重复播报", () => {
+    for (const desktop of [true, false]) {
+        const f = activityFixture("gentle", desktop);
+        f.emit("running");
+        const progress = f.progress;
+        f.emit("running", "b");
+        f.emit("success");
+        assert.equal(f.progress, progress);
+        assert.equal(f.result, undefined);
+        f.emit("failure", "b");
+        const result = f.result;
+        f.tick(2800);
+        assert.equal(f.result, result);
+        assert.ok(result.classList.has("is-leaving"));
+        assert.equal(result.dataset.phase, "failure");
+        assert.match(result.children[1].textContent, /失败/);
+        result.transitionend({ target: result, propertyName: "left" });
+        assert.equal(f.result, result);
+        result.transitionend({ target: result, propertyName: "opacity" });
+        assert.equal(f.nodes.size, 0);
+        assert.equal(f.timers.size, 0);
+    }
+});
+
+test("新调用打断旧退场；克制档可超时清理，关闭动效不多等退场时间", () => {
+    const f = activityFixture("minimal");
+    f.emit("success");
+    f.tick(2800);
+    const old = f.result;
+    f.emit("running");
+    old.transitioncancel({ target: old, propertyName: "opacity" });
+    assert.ok(f.progress);
+    f.emit("success");
+    f.tick(2800);
+    old.transitionend({ target: old, propertyName: "opacity" });
+    assert.ok(f.result);
+    f.tick(180);
+    assert.equal(f.nodes.size, 0);
+    const still = activityFixture("none");
+    still.emit("failure");
+    assert.ok(still.result);
+    still.tick(2800);
+    assert.equal(still.timers.size, 0);
+    assert.equal(still.nodes.size, 0);
+});
+
+test("众生行记的成功轻摆等入场完成，从中性姿态接上", async () => {
+    const css = await readFile(new URL("../../../themes/living-chronicle/motion.css", import.meta.url), "utf8");
+    assert.match(css, /living-chronicle-nav-ai-result-sway var\(--duration-ai-activity\) var\(--ease-out\) var\(--duration-slow\) infinite/);
+    assert.match(css, /@keyframes living-chronicle-nav-ai-result-sway\s*\{\s*0%,\s*100%\s*\{\s*translate: 0 0;\s*rotate: 0deg;/);
+});

@@ -347,7 +347,7 @@
     html[data-theme="living-chronicle"] .nav-ai-result[data-phase="success"]:not(.is-leaving) {
         animation:
             living-chronicle-nav-ai-result-in var(--duration-slow) var(--ease-spring) backwards,
-            living-chronicle-nav-ai-result-sway var(--duration-ai-activity) var(--ease-out) infinite;
+            living-chronicle-nav-ai-result-sway var(--duration-ai-activity) var(--ease-out) var(--duration-slow) infinite;
     }
 
     html[data-theme="living-chronicle"] [data-motion-scope="module-card"] {
@@ -490,14 +490,14 @@
     @keyframes living-chronicle-nav-ai-result-in {
         0% {
             opacity: 0;
-            transform: translateY(-50%) scale(0.68) rotate(-7deg);
+            transform: translateY(-50%) scale(0.78) rotate(-5deg);
         }
         55% {
             opacity: 1;
-            transform: translateY(-50%) scale(1.08) rotate(3deg);
+            transform: translateY(-50%) scale(1.05) rotate(2deg);
         }
         76% {
-            transform: translateY(-50%) scale(0.96) rotate(-1.5deg);
+            transform: translateY(-50%) scale(0.98) rotate(-1deg);
         }
         100% {
             transform: translateY(-50%) scale(1);
@@ -507,10 +507,14 @@
     @keyframes living-chronicle-nav-ai-result-sway {
         0%,
         100% {
+            translate: 0 0;
+            rotate: 0deg;
+        }
+        25% {
             translate: -0.6px 0;
             rotate: -1deg;
         }
-        50% {
+        75% {
             translate: 1px 0;
             rotate: 1.2deg;
         }
