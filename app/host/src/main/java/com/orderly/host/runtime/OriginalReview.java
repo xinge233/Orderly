@@ -134,6 +134,26 @@ public final class OriginalReview {
         requirePlainPath(runtime.workspaceRoot(), resource);
     }
 
+    /** NTFS 同名重建时可沿用旧路径的创建时间。改用卷/文件 ID、修改时间、长度与字节证明来跨重命名核对。 */
+    static String exportIdentity(Path path) throws IOException {
+        try (var locked = LocalVolumeIdentity.isWindows() ? WindowsPreviewSource.lock(path) : null) {
+            var attr = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!attr.isRegularFile() || attr.size() < 1 || attr.size() > ModuleDataService.MAX_BYTES) {
+                throw new IOException("非本次导出原件");
+            }
+            var hash = java.security.MessageDigest.getInstance("SHA-256");
+            String identity = objectKey(path, attr) + ":" + attr.lastModifiedTime() + ":" + attr.size() + ":";
+            hash.update(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            try (var input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS);
+                 var out = new java.security.DigestOutputStream(java.io.OutputStream.nullOutputStream(), hash)) {
+                if (input.transferTo(out) != attr.size()) throw new IOException("副本正在变化");
+            }
+            return java.util.HexFormat.of().formatHex(hash.digest());
+        } catch (java.security.NoSuchAlgorithmException failure) {
+            throw new IllegalStateException(failure);
+        }
+    }
+
     static String copy(WorkspaceRuntime runtime, String owner, ModuleInvocation invocation,
                        OriginalTransfer spec, Path managed) {
         Ticket ticket = require(owner, invocation);
@@ -171,7 +191,7 @@ public final class OriginalReview {
             Files.createFile(stage);
             try {
                 Files.write(stage, data, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
-                String identity = FileCopyTree.identity(stage);
+                String identity = exportIdentity(stage);
                 if (!ticket.grant().equals(runtime.originalGrant(spec.rootId(), spec.path(), true))) {
                     throw new IllegalArgumentException("目标授权已变化");
                 }

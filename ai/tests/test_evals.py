@@ -29,7 +29,8 @@ def test_corpus_tracks_module_contracts_and_fixed_clock():
     }
     actions = {a.action_id: a for m in modules for a in m.actions}
     queries = {q.query_id: q for m in modules for q in m.queries}
-    assert len(actions) == 32 and len(queries) == 20
+    assert len(actions) == 33 and len(queries) == 20
+    assert {p.name for p in actions["materials.exportOriginal"].parameters} == {"id", "rootId", "path"}
     assert {p.name for p in actions["materials.importFile"].parameters} == {"rootId", "path", "title", "category"}
     assert {p.name for p in queries["materials.search"].parameters} == {
         "keyword", "title", "category", "tag", "format", "sort", "pageSize", "cursor",

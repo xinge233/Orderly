@@ -121,7 +121,7 @@ public final class MaterialsModule implements OrderlyModule {
             ModuleInvocation invocation,
             ModuleRuntime runtime
     ) {
-        if ("materials.importFile".equals(invocation.actionId())) {
+        if ("materials.importFile".equals(invocation.actionId()) || "materials.exportOriginal".equals(invocation.actionId())) {
             runtime.requireOriginalReview(invocation);
             return Map.of("createsOnly", true);
         }
@@ -133,6 +133,26 @@ public final class MaterialsModule implements OrderlyModule {
 
     @Override
     public synchronized OriginalTransfer reviewOriginal(ModuleInvocation invocation, ModuleRuntime runtime) {
+        if ("materials.exportOriginal".equals(invocation.actionId())) {
+            requireModule(invocation);
+            String id = safeId(required(invocation, "id"));
+            var items = runtime.readItems(ITEMS);
+            requireActiveItem(items, id);
+            var item = items.get(findById(items, id));
+            String path = required(invocation, "path");
+            String format = text(item.get("format")).toLowerCase(Locale.ROOT);
+            String storage = "files/" + id + "/file." + format;
+            if (!FORMATS.contains(format) || !storage.equals(item.get("storagePath"))) {
+                throw new IllegalArgumentException("资料原件路径或格式异常，无法导出");
+            }
+            String targetName = path.substring(path.lastIndexOf('/') + 1);
+            if (!targetName.equals(safeFileName(targetName)) || !extension(targetName).equals(format)) {
+                throw new IllegalArgumentException("导出必须保留原件格式，请使用 ." + format + " 扩展名");
+            }
+            return new OriginalTransfer(OriginalTransfer.Direction.EXPORT, required(invocation, "rootId"), path,
+                    storage, text(item.get("updatedAt")), text(item.get("title")) + " · " + text(item.get("fileName")),
+                    "module_fs", "fs.write");
+        }
         if (!"materials.importFile".equals(invocation.actionId())) return null;
         requireModule(invocation);
         String path = required(invocation, "path");
@@ -197,6 +217,12 @@ public final class MaterialsModule implements OrderlyModule {
     public synchronized ModuleResult execute(ModuleInvocation invocation, ModuleRuntime runtime) {
         requireModule(invocation);
         return switch (invocation.actionId()) {
+            case "materials.exportOriginal" -> {
+                var spec = reviewOriginal(invocation, runtime);
+                String proof = runtime.copyReviewedOriginal(invocation, spec, resolve(runtime, spec.managedSource()));
+                yield new ModuleResult("原件已导出：" + spec.path(), Map.of(
+                        "id", required(invocation, "id"), "path", spec.path(), "originalIdentity", proof));
+            }
             case "materials.importFile" -> importFile(invocation, runtime);
             case "materials.import" -> importMaterial(invocation, runtime);
             case "materials.createCalendarMarkdown" -> createCalendarMarkdown(invocation, runtime);
@@ -227,6 +253,10 @@ public final class MaterialsModule implements OrderlyModule {
         requireModule(invocation);
         return switch (invocation.actionId()) {
             case "materials.update" -> rollbackUpdate(invocation, executionOutput, runtime);
+            case "materials.exportOriginal" -> {
+                runtime.rollbackOriginal(invocation, null);
+                yield ModuleResult.completed("已撤销本次原件导出，资料库原件未修改");
+            }
             case "materials.importFile" -> undoImportedFile(invocation, executionOutput, runtime);
             case "materials.import" -> rollbackImport(
                     invocation,

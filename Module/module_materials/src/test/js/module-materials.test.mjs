@@ -7,6 +7,14 @@ const moduleUrl = new URL(
     import.meta.url
 );
 
+test("原件导出仅从有效资料进入，显式选择目标并经宿主预览确认", async () => {
+    const source = await readFile(moduleUrl, "utf8");
+    assert.match(source, /context\.originals\.preview\("materials\.exportOriginal"/);
+    assert.match(source, /context\.originals\.confirm\(ticket\.token\)/);
+    assert.match(source, /form\.addEventListener\("input", reset\)/);
+    assert.doesNotMatch(source, /executeAction\("materials\.exportOriginal"/);
+});
+
 test("精准查询跨页沿用条件、过滤空白、拒绝过期响应和不完整结果", async () => {
     const { createMaterialSearchPager } = await import(moduleUrl);
     const calls = [];

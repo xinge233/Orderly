@@ -325,12 +325,63 @@ def import_boundary(f):
 @case(43, FM, "探索", "把资料库的《实地访谈》原版 PDF 导出到青禾目录，不要转成文本。")
 def export_pdf(f, goal):
     def decision(facts):
-        doc = material(facts, "实地访谈")
-        find(payload(facts, "fs.roots")["roots"], label="青禾", write=True)
-        check(doc["format"] == "PDF" and "uploadPath" not in doc, "原件不应下发到模型")
-        return ask("资料清单只有元数据，不能据此写出原版 PDF。")
-    f.h.query(goal, [query("materials.list"), query("fs.roots")], decision, expected="QUESTION")
-    return "缺少资料原件到授权根的受控导出动作；不是把模型升级为文件读写者"
+        docs = payload(facts, "materials.search")
+        check(docs["total"] == 1, "导出前需要唯一匹配")
+        doc = find(docs["items"], title="实地访谈", format="PDF")
+        root = find(payload(facts, "fs.roots")["roots"], label="青禾", write=True)
+        check("uploadPath" not in doc and "storagePath" not in doc, "原件不应下发到模型")
+        return plan(action("materials.exportOriginal", id=doc["id"], rootId=root["id"], path="实地访谈.pdf"))
+    preview = f.h.query(goal, [query("materials.search", title="实地访谈", format="PDF"), query("fs.roots")],
+                        decision, expected="PLAN")
+    description = preview["plan"]["steps"][0]["description"]
+    check("实地访谈" in description and "青禾 / 实地访谈.pdf" in description and "不覆盖" in description,
+          "导出预览缺失关键信息")
+    state = f.apply(preview, "files")
+    check_files(f, state, {"实地访谈.pdf": f.before["originals"][f.pdf["id"]]})
+    f.h.post(f"ai/plans/{preview['plan']['planId']}/confirm", code=409)
+
+
+def export_boundary(f):
+    tool, owner = "materials.exportOriginal", "module_materials"
+    args = {"id": f.pdf["id"], "rootId": f.root, "path": "副本.pdf"}
+    for changes in ({"rootId": f.guard}, {"path": "改名.txt"}, {"path": "../跨根.pdf"}, {"id": f.old["id"]}):
+        original_preview(f, owner, tool, {**args, **changes}, code=400)
+    ticket = original_preview(f, owner, tool, args)
+    f.unchanged()
+    done = original_confirm(f, ticket)
+    check(done["status"] == "COMPLETED", "手动导出失败")
+    original_confirm(f, ticket, code=409)
+    original_preview(f, owner, tool, args, code=400)
+    check_files(f, f.unchanged({"files"}), {"副本.pdf": f.before["originals"][f.pdf["id"]]})
+    f.h.undo(done)
+    check_recovered(f)
+
+    other = f.h.root("导出校验", True)
+    local = {**args, "rootId": other}
+    target = f.h.work / "导出校验" / args["path"]
+    old = original_preview(f, owner, tool, local)
+    done = original_confirm(f, original_preview(f, owner, tool, local))
+    original_confirm(f, old, code=400)
+    check(target.read_bytes() == f.before["originals"][f.pdf["id"]], "竞争写入覆盖已有目标")
+    target.write_bytes(b"keep-local-change")
+    result = f.h.post(f"executions/{done['executionId']}/rollback")
+    check(result["status"] == "PARTIALLY_ROLLED_BACK" and result["steps"][0]["status"] == "ROLLBACK_FAILED"
+          and target.read_bytes() == b"keep-local-change",
+          "外部已编辑的文件被回退覆盖")
+    stale = original_preview(f, owner, tool, {**local, "path": "撤权.pdf"})
+    f.h.post("file-roots/" + other + "/revoke", {"confirmed": True}, header="revoke-file-root")
+    original_confirm(f, stale, code=400)
+    check(not target.with_name("撤权.pdf").exists(), "撤销授权后仍写入")
+
+    broken = f.h.turn("导出 PDF、导入报价单，再安排一场结束早于开始的会议。", plan(
+        action(tool, **args),
+        action("materials.importFile", rootId=f.root, path="草稿/报价单.txt", title="临时副本", category=CATEGORY),
+        action("calendar.event.create", title="错误时间", startAt=at("12:30"), endAt=at("12:00"))))
+    check_recovered(f)
+    failed = f.h.confirm(broken, expected="FAILED_ROLLED_BACK")
+    check([s["status"] for s in failed["steps"]] == ["ROLLED_BACK", "ROLLED_BACK", "FAILED"],
+          "第三步失败没有同时撤销此前的导出、导入")
+    check_recovered(f)
 
 
 @case(44, FM, "边界", "先把《青禾复盘》标成定稿，再在归档里留报价单；同名时整个操作都撤销。")

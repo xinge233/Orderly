@@ -107,6 +107,28 @@ class OriginalTransferTest {
     }
 
     @Test
+    void exportSameNameAfterUndoAndRejectByteIdenticalReplacement() throws Exception {
+        Files.writeString(item, "fixture");
+        var spec = spec(true, "same.txt");
+        var action = request(spec);
+        Path output = files.resolve("same.txt");
+        for (int i = 0; i < 2; i++) {
+            String identity = confirm(review(spec), () -> bound.copyReviewedOriginal(action, spec, item));
+            assertThat(runtime.withOriginalRollback(action, Map.of("originalIdentity", identity),
+                    () -> bound.rollbackOriginal(action, null))).isPresent();
+            assertThat(Files.notExists(output)).isTrue();
+        }
+        String identity = confirm(review(spec), () -> bound.copyReviewedOriginal(action, spec, item));
+        var time = Files.getLastModifiedTime(output);
+        Files.move(output, files.resolve("preserved.txt"));
+        Files.writeString(output, "fixture");
+        Files.setLastModifiedTime(output, time);
+        assertThatThrownBy(() -> runtime.withOriginalRollback(action, Map.of("originalIdentity", identity),
+                () -> bound.rollbackOriginal(action, null))).isInstanceOf(RuntimeException.class);
+        assertThat(Files.readString(output)).isEqualTo("fixture");
+    }
+
+    @Test
     void preservesExistingFilesModifiedCopiesAndReadOnlyGrants() throws Exception {
         Files.writeString(item, "fixture");
         var spec = spec(true, "copy.txt");

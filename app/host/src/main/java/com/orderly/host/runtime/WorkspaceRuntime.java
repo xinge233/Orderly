@@ -521,7 +521,8 @@ public class WorkspaceRuntime implements ModuleRuntime {
             if (exporting) OriginalReview.requirePlainPath(base, target);
             else OriginalReview.checkManaged(this, invocation.moduleId(), target);
             return Optional.of(moveToTrashInternal(target, base, invocation.planId(), invocation.stepId(), candidate -> {
-                if (!evidence.identity().equals(prefix + FileCopyTree.identity(candidate))) {
+                String actual = exporting ? OriginalReview.exportIdentity(candidate) : FileCopyTree.identity(candidate);
+                if (!evidence.identity().equals(prefix + actual)) {
                     throw new IOException("副本已变化");
                 }
             }));

@@ -2373,7 +2373,9 @@ export default async function mount(root, context) {
             });
             const edit = iconButton(context, "file", "编辑资料信息");
             edit.addEventListener("click", () => editDialog.open(item));
-            actions.append(summaryButton, edit);
+            const exportButton = iconTextButton(context, "file", "导出原件", "materials-ui-secondary");
+            exportButton.addEventListener("click", () => void exportOriginal(item).catch(showError));
+            actions.append(summaryButton, exportButton, edit);
         } else {
             const restore = iconTextButton(context, "undo", "恢复资料", "materials-ui-secondary");
             restore.addEventListener("click", () => void restoreItem(item));
@@ -3504,6 +3506,74 @@ export default async function mount(root, context) {
                 input.control.select();
             }
         };
+    }
+
+    async function exportOriginal(item) {
+        const payload = await context.fileRoots.list();
+        const roots = payload.roots.filter((entry) => entry.write && entry.read);
+        if (!roots.length) throw new Error("请先在文件模块授权一个可写目录。");
+        const dialog = make("dialog", "materials-ui-dialog");
+        const form = make("form", "materials-ui-dialog-form");
+        const target = field("可写授权目录", "select");
+        const name = field("目标相对路径（含文件名，保留原格式）", "input");
+        name.control.value = item.fileName || "";
+        name.control.required = target.control.required = true;
+        const empty = make("option", "", "请选择目标目录");
+        empty.value = "";
+        target.control.append(empty);
+        roots.forEach((entry) => {
+            const option = make("option", "", entry.label + " · " + entry.id.slice(-8));
+            option.value = entry.id;
+            target.control.append(option);
+        });
+        const status = make("p", "materials-ui-confirm-message", "保留资料原件。同名时不覆盖，请更换目标名称。");
+        status.setAttribute("role", "status");
+        const footer = make("footer", "materials-ui-dialog-footer");
+        const cancel = make("button", "materials-ui-secondary", "取消");
+        cancel.type = "button";
+        const submit = make("button", "materials-ui-primary", "预览导出");
+        submit.type = "submit";
+        footer.append(cancel, submit);
+        form.append(make("h2", "materials-ui-dialog-title", "导出原件 · " + item.title),
+            target.field, name.field, status, footer);
+        dialog.append(form);
+        root.append(dialog);
+        let ticket = null;
+        function reset() {
+            ticket = null;
+            submit.textContent = "预览导出";
+            status.textContent = "请预览并核对目标，确认后才会复制。";
+        }
+        form.addEventListener("input", reset);
+        cancel.addEventListener("click", () => dialog.close());
+        dialog.addEventListener("close", () => dialog.remove(), { once: true });
+        dialog.addEventListener("cancel", (event) => { if (submit.disabled) event.preventDefault(); });
+        form.addEventListener("submit", async (event) => {
+            event.preventDefault();
+            if (submit.disabled) return;
+            const controls = [name.control, target.control, cancel, submit];
+            controls.forEach((control) => { control.disabled = true; });
+            try {
+                if (!ticket) {
+                    ticket = await context.originals.preview("materials.exportOriginal", {
+                        id: item.id, rootId: target.control.value, path: name.control.value
+                    });
+                    status.textContent = ticket.description;
+                    submit.textContent = "确认导出";
+                    return;
+                }
+                const record = await context.originals.confirm(ticket.token);
+                if (record.status !== "COMPLETED") throw new Error(record.steps?.[0]?.message || "导出未完成，请核对目标");
+                context.toast?.("已导出原件：" + name.control.value, "success");
+                dialog.close();
+            } catch (error) {
+                reset();
+                status.textContent = error.message || "导出未完成，请核对后重试。";
+            } finally {
+                controls.forEach((control) => { control.disabled = false; });
+            }
+        });
+        showDialog(dialog);
     }
 
     function createConfirmDialog() {

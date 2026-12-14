@@ -5,6 +5,27 @@
   "order": 15,
   "actions": [
     {
+      "id": "materials.exportOriginal",
+      "title": "导出资料原件",
+      "description": "将一份有效资料的原件按字节复制到用户选定的可写授权目录，保留资料，不改格式，不覆盖同名文件。必须先预览后确认。",
+      "risk": "WRITE",
+      "confirmationRequired": true,
+      "parameters": [
+        { "name": "id", "type": "string", "required": true, "description": "用 materials.search 取得且已消歧的有效资料 ID" },
+        { "name": "rootId", "type": "string", "required": true, "description": "用户指定且可写的授权根 ID" },
+        { "name": "path", "type": "string", "required": true, "description": "含原扩展名的目标相对路径，父目录须存在，同名须先询问新文件名" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["id", "path", "originalIdentity"],
+        "properties": {
+          "id": { "type": "string" },
+          "path": { "type": "string" },
+          "originalIdentity": { "type": "string" }
+        }
+      }
+    },
+    {
       "id": "materials.importFile",
       "title": "从授权目录导入原件",
       "description": "将指定根下一个已定位的普通文件复制到资料库，保留原件，需计划预览和本机确认。不传正文或暂存路径。同分类同标题须改名后再次确认。",
