@@ -67,6 +67,9 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
     slider.addEventListener("input", () => seekTo(Number(slider.value)));
     seek.append(currentTime, slider, duration);
     anchor.append(popover);
+    const volumeStatus = node("span", "sr-only");
+    volumeStatus.setAttribute("role", "status");
+    anchor.append(volumeStatus);
     document.body.append(audio, seek);
     trigger.setAttribute("aria-keyshortcuts", "ArrowDown ArrowLeft ArrowRight");
     trigger.setAttribute("aria-description", "滚轮或加减键调节音量");
@@ -85,6 +88,7 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
     let artworkKey = "";
     let volumeDraft;
     let volumeTimer;
+    let volumeHintTimer;
     let volumeVersion = 0;
     let settingsBody;
     let closeTimer;
@@ -227,6 +231,9 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
         const current = volumeDraft ?? snapshot.preferences.volume;
         volumeDraft = Math.max(0, Math.min(100, current + step * VOLUME_STEP));
         syncVolume();
+        // 音量即时显示在曲名原位，保留正在滚动的标题；只播报最终确认值。
+        clearTimeout(volumeHintTimer);
+        titleBox.dataset.volume = `音量 ${volumeDraft}%`;
         clearTimeout(volumeTimer);
         const version = ++volumeVersion;
         volumeTimer = setTimeout(async () => {
@@ -236,7 +243,15 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
                 volumeDraft = undefined;
                 syncVolume();
                 if (saved) {
-                    notice(`音量 ${volume}%`);
+                    const confirmed = `音量 ${snapshot.preferences.volume}%`;
+                    titleBox.dataset.volume = confirmed;
+                    volumeStatus.textContent = confirmed;
+                    volumeHintTimer = setTimeout(() => {
+                        delete titleBox.dataset.volume;
+                        volumeStatus.textContent = "";
+                    }, 1600);
+                } else {
+                    delete titleBox.dataset.volume;
                 }
             }
         }, VOLUME_SAVE_DELAY_MS);
@@ -522,7 +537,7 @@ export function mountMusicPlayer({ api, openSettings, notice, allowOpening }) {
     function scheduleClose() {
         clearTimeout(closeTimer);
         closeTimer = setTimeout(() => {
-            if (!pinned && !anchor.matches(":hover") && !popover.matches(":hover")) {
+            if (!pinned && !anchor.matches(":hover") && !popover.matches(":hover, :focus-within")) {
                 closeList();
             }
         }, 140);

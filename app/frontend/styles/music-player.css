@@ -107,6 +107,24 @@
         font-size: var(--font-size-control);
     }
 
+    .music-title[data-volume] {
+        position: relative;
+        min-block-size: 1.5em;
+    }
+
+    .music-title[data-volume] > * {
+        visibility: hidden;
+    }
+
+    .music-title[data-volume]::before {
+        content: attr(data-volume);
+        position: absolute;
+        inset-inline: 0;
+        top: 50%;
+        transform: translateY(-50%);
+        font-variant-numeric: tabular-nums;
+    }
+
     .music-title > span {
         display: inline-block;
         white-space: nowrap;

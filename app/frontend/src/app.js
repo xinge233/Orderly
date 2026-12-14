@@ -284,6 +284,7 @@ let suppressNavigationClickUntil = 0;
 let sidebarOrderRequestGeneration = 0;
 let moduleBuildPollTimer = null;
 let moduleBuildReloadInFlight = false;
+let moduleBuildRefreshError = "";
 let aiDialog = null;
 const CHRONICLE_THEME = "living-chronicle";
 let sidebarNoticeController = null;
@@ -356,29 +357,53 @@ function setText(root, selector, value) {
     }
 }
 
+/** 只在当前提示仍代表这条消息时退场，避免旧计时器隐藏新的结果。 */
+function hideToast(node) {
+    window.clearTimeout(toast.timer);
+    node.classList.remove("is-visible");
+    node.dataset.motionState = "idle";
+    node.dataset.motionPhase = "idle";
+    delete node.dataset.feedbackSource;
+}
+
 /**
- * 展示短暂状态提示。
- *
+ * 兼容模块的字符串级别和框架的选项对象。普通提示不替代确认或权限弹窗。
  * @param {string} message 消息
- * @param {{error?: boolean}} options 配置
+ * @param {{error?: boolean, tone?: string, source?: string} | string} options 配置
  */
-function toast(message, { error = false } = {}) {
+function toast(message, options = {}) {
     const node = document.querySelector("#toast");
-    if (!node) {
-        return;
-    }
+    if (!node) return;
+    const error = options === "error" || options?.error === true || options?.tone === "error";
+    const tone = error ? "error" : options === "success" || options?.tone === "success" ? "success" : "info";
+    const text = String(message ?? "");
+    const source = options?.source ?? "";
+    if (!error && node.dataset.motionState === tone && node.lastElementChild?.textContent === text) return;
+
+    const mark = element("span", "toast__icon");
+    mark.setAttribute("aria-hidden", "true");
+    mark.innerHTML = icon(error ? "alert" : tone === "success" ? "check-plain" : "info", 16);
     node.dataset.motionScope = "feedback";
-    node.dataset.motionState = error ? "error" : "success";
+    node.dataset.motionState = tone;
     node.dataset.motionPhase = "active";
-    node.textContent = message;
+    node.dataset.feedbackSource = source;
+    node.replaceChildren(mark, element("span", "", text));
     node.classList.toggle("is-error", error);
     node.classList.add("is-visible");
     window.clearTimeout(toast.timer);
-    toast.timer = window.setTimeout(() => {
-        node.classList.remove("is-visible");
-        node.dataset.motionState = "idle";
-        node.dataset.motionPhase = "idle";
-    }, 3200);
+    toast.timer = window.setTimeout(() => hideToast(node), error ? 5200 : 3200);
+}
+
+// 后台每秒轮询一次。一次连续故障只播报一次，原因变更或恢复后再失败则重新提示。
+function reportBuildRefresh(message) {
+    if (message === moduleBuildRefreshError) return;
+    moduleBuildRefreshError = message;
+    if (message) {
+        toast(message, { error: true, source: "build-refresh" });
+    } else {
+        const node = document.querySelector("#toast");
+        if (node?.dataset.feedbackSource === "build-refresh") hideToast(node);
+    }
 }
 
 /**
@@ -1107,14 +1132,16 @@ async function refreshModuleBuilds() {
             const loaded = state.modules.find((module) =>
                 readySources.includes(module.moduleId));
             if (loaded && activeSource && readySources.includes(activeSource)) {
+                reportBuildRefresh("");
                 await navigate(moduleNavigationItem(loaded).id);
                 return;
             }
         }
         refreshModuleBuildViews();
+        reportBuildRefresh("");
     } catch (error) {
         state.moduleBuildLoading = false;
-        toast(`模块构建状态刷新失败：${errorMessage(error)}`, { error: true });
+        reportBuildRefresh(`模块构建状态刷新失败：${errorMessage(error)}`);
     } finally {
         moduleBuildReloadInFlight = false;
     }
@@ -1141,14 +1168,14 @@ function scheduleModuleBuildPoll() {
 async function openModuleBuild(sourceName, { focusView = false } = {}) {
     const entry = pendingBuildEntry(sourceName);
     if (!entry) {
-        toast("该模块已不在后台构建队列中，正在刷新目录。", { error: true });
+        toast("该模块已不在后台构建队列中，正在刷新目录。");
         await refreshModuleBuilds();
         return;
     }
     try {
         const payload = await api.prioritizeModuleBuild(sourceName);
         state.moduleBuilds = normalizeModuleBuildSnapshot(payload);
-        toast(`已将 ${entry.title} 移到优先构建位置。`);
+        toast(`已将 ${entry.title} 移到优先构建位置。`, { tone: "success" });
     } catch (error) {
         toast(`优先构建请求失败：${errorMessage(error)}`, { error: true });
         return;
