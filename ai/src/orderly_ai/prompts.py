@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
 from typing import Iterable
@@ -16,16 +17,22 @@ from typing import Iterable
 from .models import ProductContext, QueryResultItem, ToolModule
 
 
+@lru_cache(maxsize=16)
+def _packaged_template(name: str) -> str:
+    return _read_template(files(__package__).joinpath("prompts").joinpath(name), name)
+
+
 def load_prompt_template(name: str, *, root: Path | None = None) -> str:
     """读取随包分发的 Markdown 提示词模板。
 
     资源缺失时直接失败关闭，避免悄悄回退到第二份硬编码提示词。
     """
-    resource = (
-        Path(root) / name
-        if root is not None
-        else files(__package__).joinpath("prompts").joinpath(name)
-    )
+    if root is None:
+        return _packaged_template(name)
+    return _read_template(root / name, name)
+
+
+def _read_template(resource, name: str) -> str:
     try:
         content = resource.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
@@ -67,18 +74,30 @@ def build_system_prompt(
     allow_query: bool,
     allow_view: bool = False,
     prompt_template: str | None = None,
+    result_sources: set[tuple[str, str]] | None = None,
 ) -> str:
     """生成包含当前时间、能力开关和工具卡的只读系统规则。
 
-    ``PLAN``、``QUERY`` 与删除直执是否出现在提示中，分别由当前功能开关和
+    ``PLAN``、``QUERY`` 与无计划删除预览是否出现在提示中，分别由当前功能开关和
     安全策略决定。提示层只表达模型可见范围，Java 仍会独立复核最终决策与
     删除授权。
     """
-    module_cards = [
-        module.model_dump(by_alias=True, exclude_none=True)
-        for module in modules
-    ]
-    catalog = json.dumps(module_cards, ensure_ascii=False, indent=2)
+    # 首轮保留全部可调用签名；展示元数据只在已查询的结果可引用时才有用。
+    module_cards = []
+    for module in modules:
+        card = module.model_dump(by_alias=True, exclude_none=True, exclude={"queries"})
+        queries = []
+        for query in module.queries:
+            if allow_query:
+                excluded = {"output_schema", "display"}
+            elif allow_view and (result_sources is None or (module.module_id, query.query_id) in result_sources):
+                excluded = {"parameters"}
+            else:
+                continue
+            queries.append(query.model_dump(by_alias=True, exclude_none=True, exclude=excluded))
+        if queries or card["actions"]:
+            module_cards.append({**card, "queries": queries})
+    catalog = json.dumps(module_cards, ensure_ascii=False, separators=(",", ":"))
     allowed_kinds = ["ACTIONS", "QUESTION"]
     if ai_plan_enabled:
         allowed_kinds.insert(1, "PLAN")
@@ -109,7 +128,7 @@ def build_system_prompt(
         else "当前禁止返回 VIEW；VIEW 只能在 Query 结果续聊阶段使用。"
     )
     delete_rule = (
-        "明确删除意图可以放入 ACTIONS，但 Java 宿主仍会执行最终风险与确认校验。"
+        "明确删除意图可以放入 ACTIONS，宿主仍需预览并取得确认。"
         if allow_delete_direct
         else "删除不得直接放入 ACTIONS；应返回 QUESTION 或可审查的 PLAN。"
     )

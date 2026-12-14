@@ -127,16 +127,13 @@ class AiInterpretServiceTest {
     }
 
     @Test
-    void executesWriteActionsWhenIntentIsExplicit() {
+    void explicitWriteWaitsForConfirmationEvenWhenPlansAreOff() {
         when(systemFeatures.aiPlansEnabled()).thenReturn(false);
         when(aiService.createTurn(any(), any())).thenReturn(decision(
                 "ACTIONS",
                 new AiContracts.Action("module_fs", "fs.mkdir", Map.of("path", "归档"))
         ));
         when(actions.preview(anyList())).thenReturn(preview(RiskLevel.WRITE, "fs.mkdir"));
-        ExecutionRecord record = mock(ExecutionRecord.class);
-        when(actions.executeAiDirect(anyList())).thenReturn(record);
-
         AiContracts.TurnResponse response = service.interpret(new AiContracts.TurnRequest(
                 "创建归档目录",
                 null,
@@ -145,7 +142,62 @@ class AiInterpretServiceTest {
 
         assertThat(response.kind()).isEqualTo("ACTIONS");
         assertThat(response.highestRisk()).isEqualTo(RiskLevel.WRITE);
-        assertThat(response.execution()).isSameAs(record);
+        assertThat(response.execution()).isNull();
+        assertThat(response.message()).contains("尚未执行");
+        assertThat(response.actions()).hasSize(1);
+        verify(actions, never()).executeAiDirect(anyList());
+    }
+
+    @Test
+    void mixedBatchWaitsForPlanConfirmationAndReplayIsHarmless() {
+        var batch = List.of(
+                new AiContracts.Action("module_fs", "fs.read", Map.of("path", "报告")),
+                new AiContracts.Action("module_fs", "fs.mkdir", Map.of("path", "归档")));
+        when(aiService.createTurn(any(), any())).thenReturn(new AiContracts.ServiceDecision(
+                "ACTIONS", "mixed", "已完成", batch, null, null));
+        when(actions.preview(batch.stream().map(action -> new AiActionService.ActionCall(
+                action.moduleId(), action.actionId(), action.arguments())).toList()))
+                .thenReturn(preview(RiskLevel.WRITE, "fs.mkdir"));
+        when(plans.create("归档", batch)).thenReturn(new AiContracts.Plan(
+                "plan-mixed", "归档", "PREVIEW", RiskLevel.WRITE, List.of(),
+                Instant.now(), Instant.now().plusSeconds(60)));
+        var request = new AiContracts.TurnRequest("归档", null, "mixed", false);
+        var response = service.interpret(request);
+        assertThat(response.kind()).isEqualTo("PLAN");
+        assertThat(response.message()).contains("尚未执行").doesNotContain("已完成");
+        assertThat(response.execution()).isNull();
+        assertThat(service.interpret(request)).isEqualTo(response);
+        verify(plans).create("归档", batch);
+        verify(actions, never()).executeAiDirect(anyList());
+    }
+
+    @Test
+    void deleteSwitchOnlyAllowsPreviewWithoutPlans() {
+        when(systemFeatures.aiPlansEnabled()).thenReturn(false);
+        when(aiService.settings(any())).thenReturn(settings(false), settings(true));
+        when(aiService.createTurn(any(), any())).thenReturn(decision("ACTIONS",
+                new AiContracts.Action("module_fs", "fs.trash", Map.of("path", "旧文件"))));
+        when(actions.preview(anyList())).thenReturn(preview(RiskLevel.DELETE, "fs.trash"));
+        assertThat(service.interpret(new AiContracts.TurnRequest("删除", null, "off")).kind())
+                .isEqualTo("QUESTION");
+        var preview = service.interpret(new AiContracts.TurnRequest("删除", null, "on", false));
+        assertThat(preview.kind()).isEqualTo("ACTIONS");
+        assertThat(preview.execution()).isNull();
+        assertThat(preview.actions()).hasSize(1);
+        verify(actions, never()).executeAiDirect(anyList());
+    }
+
+    @Test
+    void readOnlyBatchExecutesOnceEvenOnReplay() {
+        when(aiService.createTurn(any(), any())).thenReturn(decision("ACTIONS",
+                new AiContracts.Action("module_fs", "fs.read", Map.of("path", "报告"))));
+        when(actions.preview(anyList())).thenReturn(preview(RiskLevel.READ_ONLY, "fs.read"));
+        ExecutionRecord record = mock(ExecutionRecord.class);
+        when(actions.executeAiDirect(anyList())).thenReturn(record);
+        var request = new AiContracts.TurnRequest("读取报告", null, "read");
+        assertThat(service.interpret(request).execution()).isSameAs(record);
+        assertThat(service.interpret(request).execution()).isSameAs(record);
+        verify(actions).executeAiDirect(anyList());
     }
 
     @Test

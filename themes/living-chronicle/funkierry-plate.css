@@ -127,10 +127,10 @@
         html[data-theme="living-chronicle"][data-motion="gentle"] .chronicle-reticle { display: block; }
         html[data-theme="living-chronicle"][data-motion="gentle"] .has-chronicle-reticle,
         html[data-theme="living-chronicle"][data-motion="gentle"] .has-chronicle-reticle * {
-            cursor: none !important;
+            cursor: none;
         }
         html[data-theme="living-chronicle"][data-motion="gentle"] .has-chronicle-reticle :is(input:not([type="range"]), textarea, [contenteditable]):not(.chronicle-composer-slot *) {
-            cursor: text !important;
+            cursor: text;
         }
         /* A tiny perimeter tick, only on a locked target. */
         .chronicle-reticle.locked .r-box::before {

@@ -20,7 +20,7 @@
     "memoryContextId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{8,100}$" },
     "requireConfirmation": {
       "type": "boolean",
-      "description": "要求写入或删除先预览确认，用于从聊天提交任务。"
+      "description": "兼容聊天任务的确认标记。宿主始终要求写入或删除先预览确认，省略或传 false 不能豁免。"
     },
     "clientRequestId": {
       "type": "string",

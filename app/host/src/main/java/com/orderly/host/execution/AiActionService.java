@@ -119,14 +119,9 @@ public class AiActionService {
         return new Preview(List.copyOf(actions), List.copyOf(steps), highestRisk);
     }
 
-    /**
-     * 用户已明确要求执行时由宿主调用，批次按已确认处理。
-     *
-     * <p>“已确认”只豁免本方法的二次确认；AI 可调用、模块启用、快照和回滚仍由
-     * 统一执行核心保证。</p>
-     */
+    /** 自动执行只读批次。预检后仍由执行核心复核风险，不授予确认。 */
     public ExecutionRecord executeAiDirect(List<ActionCall> actions) {
-        return executeBatch("AI_DIRECT", true, actions, true);
+        return executeBatch("AI_DIRECT", false, actions, true);
     }
 
     /** 独立 AI 计划确认后执行，来源记为 AI_PLAN，并复用同一数组执行状态机。 */

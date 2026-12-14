@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from collections import deque
+from copy import deepcopy
+
+import pytest
 
 from conftest import AUTH_HEADERS, configure_settings, turn_body
 
@@ -381,3 +384,36 @@ def test_query_results_array_is_limited_to_four(make_client):
 
     assert response.status_code == 400
     assert response.json()["code"] == "INVALID_REQUEST"
+
+
+@pytest.mark.parametrize("endpoint", ["/v1/turns", "/v1/turns/query-results"])
+@pytest.mark.parametrize("change", ["plan", "module", "tool", "context"])
+def test_plan_replay_requires_the_same_decision_inputs(make_client, provider, endpoint, change):
+    client = make_client()
+    configure_settings(client)
+    provider.responses.append(
+        '{"kind":"PLAN","actions":[{"moduleId":"module_fs",'
+        '"actionId":"fs.mkdir","arguments":{"path":"验收"}}]}'
+    )
+    body = turn_body()
+    if endpoint.endswith("query-results"):
+        body["queryResults"] = [
+            {"moduleId": "module_fs", "queryId": "fs.summary", "status": "OK", "payload": {"files": 2}},
+        ]
+    first = client.post(endpoint, headers=AUTH_HEADERS, json=body)
+    assert first.status_code == 200 and first.json()["kind"] == "PLAN"
+    changed = deepcopy(body)
+    if change == "plan":
+        changed["aiPlanEnabled"] = False
+    elif change == "module":
+        changed["modules"] = []
+    elif change == "tool":
+        changed["modules"][0]["actions"] = []
+    else:
+        changed["productContext"] = {"chatEnabled": False, "aiPlanEnabled": True, "complete": True, "modules": []}
+    conflict = client.post(endpoint, headers=AUTH_HEADERS, json=changed)
+    assert conflict.status_code == 409 and conflict.json()["code"] == "AI_CLIENT_REQUEST_ID_CONFLICT"
+    assert "actions" not in conflict.json()
+    replay = client.post(endpoint, headers=AUTH_HEADERS, json=dict(reversed(body.items())))
+    assert replay.status_code == 200 and replay.json() == first.json()
+    assert len(provider.calls) == 1

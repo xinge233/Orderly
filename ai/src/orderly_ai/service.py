@@ -16,7 +16,9 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
+from hashlib import sha256
 from typing import Protocol, Sequence
+from weakref import WeakValueDictionary
 
 from .chat import ChatService
 from .decisions import parse_decision, validate_decision_tools
@@ -105,10 +107,20 @@ class Conversation:
 class Replay:
     """已成功完成的请求结果，用于 HTTP 重试时返回首次决策。"""
 
-    fingerprint: str
+    fingerprint: bytes
     decision: Decision
     expires_at: float
     version: int
+
+    def decision_for(self, fingerprint: bytes) -> Decision:
+        """目标、授权工具或其他决策输入改变后，不能复用原请求 ID。"""
+        if self.fingerprint != fingerprint:
+            raise ServiceError(
+                409,
+                "AI_CLIENT_REQUEST_ID_CONFLICT",
+                "同一 clientRequestId 不能用于不同内容。",
+            )
+        return self.decision
 
 
 class AIService:
@@ -141,7 +153,8 @@ class AIService:
         self._local_now = local_now or (lambda: datetime.now().astimezone())
         self._conversations: dict[tuple[int, str], Conversation] = {}
         self._replays: dict[tuple[str, int, str, str], Replay] = {}
-        self._locks: dict[tuple[str, int, str, str], asyncio.Lock] = {}
+        # 持锁或等待中的请求各自强引用同一把锁。最后一个请求离开后，不再保留其请求和会话 ID。
+        self._locks: WeakValueDictionary[tuple[int, str, str | None], asyncio.Lock] = WeakValueDictionary()
         self._locks_guard = asyncio.Lock()
         self._catalogs: dict[ModelSource, tuple[ModelCatalogView, float]] = {}
         self._catalog_locks = {source: asyncio.Lock() for source in self._settings_by_source}
@@ -191,6 +204,9 @@ class AIService:
     def _invalidate_settings_state(self, source: ModelSource) -> None:
         self._catalogs.pop(source, None)
         if source == "global":
+            # 清除设置后可能不再有下一轮请求，不能依赖后续清理释放已失效的历史。
+            self._conversations.clear()
+            self._replays.clear()
             self.chat.clear()
 
     async def test_connection(self) -> ConnectionTestView:
@@ -459,7 +475,6 @@ class AIService:
             request_id=request.client_request_id,
             conversation_id=conversation_id,
             replay_conversation_id=replay_conversation_id,
-            goal=request.goal,
             ai_plan_enabled=request.ai_plan_enabled,
             modules=request.modules,
             preferences=request.preferences.model_dump(by_alias=True, exclude_none=True),
@@ -469,11 +484,7 @@ class AIService:
             allow_view=False,
             query_results=None,
             initial_user_message=request.goal,
-            fingerprint_source={
-                "goal": request.goal,
-                "preferences": request.preferences.model_dump(by_alias=True, exclude_none=True),
-                "conversationId": replay_conversation_id,
-            },
+            fingerprint=_request_fingerprint(request),
         )
 
     async def query_results(self, request: QueryResultsRequest) -> Decision:
@@ -483,16 +494,11 @@ class AIService:
         """
         config = self.settings.require_configured()
         self._validate_query_result_sizes(request)
-        serialized_results = [
-            result.model_dump(by_alias=True, exclude_none=True)
-            for result in request.query_results
-        ]
         return await self._run_completion(
             namespace="query-results",
             request_id=request.client_request_id,
             conversation_id=request.conversation_id,
             replay_conversation_id=request.conversation_id,
-            goal=request.goal,
             ai_plan_enabled=request.ai_plan_enabled,
             modules=request.modules,
             preferences=request.preferences.model_dump(by_alias=True, exclude_none=True),
@@ -504,12 +510,7 @@ class AIService:
             initial_user_message=build_query_results_message(
                 request.query_results
             ),
-            fingerprint_source={
-                "goal": request.goal,
-                "preferences": request.preferences.model_dump(by_alias=True, exclude_none=True),
-                "conversationId": request.conversation_id,
-                "queryResults": serialized_results,
-            },
+            fingerprint=_request_fingerprint(request),
         )
 
     async def _run_completion(
@@ -519,7 +520,6 @@ class AIService:
         request_id: str,
         conversation_id: str,
         replay_conversation_id: str,
-        goal: str,
         ai_plan_enabled: bool,
         modules: list,
         preferences: dict[str, str],
@@ -529,39 +529,37 @@ class AIService:
         allow_view: bool,
         query_results: list | None,
         initial_user_message: str,
-        fingerprint_source: dict,
+        fingerprint: bytes,
     ) -> Decision:
-        """在单一请求锁内完成去重、会话读取、模型调用和状态提交。
+        """同一设置代次、同一会话的首次决策与查询续聊按 IPC 到达顺序串行更新历史。
 
         重放键包含命名空间、设置代次、调用方会话 ID 和请求 ID。相同键若
         指纹不同返回 409；相同指纹直接返回首次决策。成功结果、会话历史和
         重放记录使用同一 TTL，并在 Provider 返回后再次核对设置代次，确保
         安全开关在调用途中的变化不会被旧结果掩盖。
         """
-        now_tick = self._monotonic()
-        self._prune(now_tick, config.version)
         replay_key = (
             namespace,
             config.version,
             replay_conversation_id,
             request_id,
         )
-        fingerprint = _stable_json(fingerprint_source)
-        lock = await self._lock_for(replay_key)
+        # 已完成的重试不读写历史，不必等待正在进行的下一轮模型调用。
+        self._require_same_settings("global", config)
+        replay = self._replays.get(replay_key)
+        if replay is not None and self._monotonic() < replay.expires_at:
+            return replay.decision_for(fingerprint)
 
+        # 已有会话跨请求 ID 和命名空间共用锁。首轮尚无会话 ID，只让同一请求的重试排队。
+        lock_key = (config.version, replay_conversation_id, None if replay_conversation_id else request_id)
+        lock = await self._lock_for(lock_key)
         async with lock:
-            # 等锁期间可能有其他请求完成或 TTL 到期，因此进入临界区后重新清理。
-            now_tick = self._monotonic()
-            self._prune(now_tick, config.version)
+            # 旧等待者不能按旧代次清理新会话、重放记录或再次调用模型。
+            self._require_same_settings("global", config)
+            self._prune(self._monotonic(), config.version)
             replay = self._replays.get(replay_key)
             if replay is not None:
-                if replay.fingerprint != fingerprint:
-                    raise ServiceError(
-                        409,
-                        "AI_CLIENT_REQUEST_ID_CONFLICT",
-                        "同一 clientRequestId 不能用于不同内容。",
-                    )
-                return replay.decision
+                return replay.decision_for(fingerprint)
 
             session_key = (config.version, conversation_id)
             session = self._conversations.get(session_key)
@@ -582,6 +580,7 @@ class AIService:
                 allow_delete_direct=config.allow_delete_direct,
                 allow_query=allow_query,
                 allow_view=allow_view,
+                result_sources={(r.module_id, r.query_id) for r in query_results or []},
             )
             system_prompt = load_prompt_template("系统记忆.md") + "\n\n" + system_prompt
             if preferences:
@@ -604,15 +603,8 @@ class AIService:
                 update={"conversation_id": conversation_id}
             )
 
-            # 模型调用期间设置可能被更新；此时拒绝提交，防止旧 Key/旧开关
-            # 产生的决策在设置代次变化后仍被复用。
-            if self.settings.snapshot().version != config.version:
-                raise ServiceError(
-                    409,
-                    "AI_SETTINGS_CHANGED",
-                    "AI 设置已变更，本次请求未执行；请重新提交。",
-                )
-
+            # Provider 调用途中的设置变化使旧结果失效，不得提交到历史和重放缓存。
+            self._require_same_settings("global", config)
             updated_history = [
                 *messages,
                 {"role": "assistant", "content": raw},
@@ -675,11 +667,14 @@ class AIService:
                         ),
                     },
                 ]
+                # 原响应格式错误不代表仍有权用旧设置发起补充请求。
+                self._require_same_settings("global", config)
                 repaired = await self.provider.complete(
                     config,
                     system_prompt,
                     repair_messages,
                 )
+                self._require_same_settings("global", config)
                 try:
                     return (
                         validate_decision_tools(
@@ -694,6 +689,7 @@ class AIService:
                         "模型输出连续两次不符合受控决策契约"
                     ) from second_failure
         except ProviderError as exc:
+            self._require_same_settings("global", config)
             raise provider_unavailable(exc) from exc
 
     @staticmethod
@@ -741,9 +737,9 @@ class AIService:
 
     async def _lock_for(
         self,
-        key: tuple[str, int, str, str],
+        key: tuple[int, str, str | None],
     ) -> asyncio.Lock:
-        """为同一重放键复用请求锁，防止并发重试重复调用模型。"""
+        """复用同代次的会话锁；未分配会话 ID 时按请求 ID 去重。"""
         async with self._locks_guard:
             lock = self._locks.get(key)
             if lock is None:
@@ -763,6 +759,12 @@ class AIService:
             for key, value in self._replays.items()
             if value.version == version and now < value.expires_at
         }
+
+
+def _request_fingerprint(request: TurnRequest | QueryResultsRequest) -> bytes:
+    """对规范化的完整请求取摘要，覆盖计划开关、工具卡、产品上下文与查询结果。"""
+    payload = request.model_dump(by_alias=True, exclude_none=True)
+    return sha256(_stable_json(payload).encode("utf-8")).digest()
 
 
 def _stable_json(value: object) -> str:

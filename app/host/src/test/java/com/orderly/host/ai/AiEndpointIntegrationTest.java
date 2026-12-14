@@ -293,7 +293,7 @@ class AiEndpointIntegrationTest {
         when(aiService.createTurn(any(), any())).thenReturn(new AiContracts.ServiceDecision(
                 "PLAN",
                 "integration-plan-conversation",
-                "请审查计划",
+                "目录已创建",
                 List.of(new AiContracts.Action(
                         "module_fs",
                         "fs.mkdir",
@@ -315,6 +315,7 @@ class AiEndpointIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.kind").value("PLAN"))
                 .andExpect(jsonPath("$.plan.status").value("PREVIEW"))
+                .andExpect(jsonPath("$.message").value("尚未执行，请核对并确认以下计划。"))
                 .andExpect(jsonPath("$.plan.steps[0].moduleId").value("module_fs"))
                 .andExpect(jsonPath("$.execution").doesNotExist());
     }

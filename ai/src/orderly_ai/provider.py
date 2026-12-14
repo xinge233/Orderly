@@ -10,6 +10,9 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
+from contextlib import asynccontextmanager, nullcontext
+from dataclasses import dataclass
 from collections.abc import Awaitable, Callable
 from typing import Any, Sequence
 from urllib.parse import urlsplit
@@ -21,6 +24,28 @@ from .model_diagnostics import ModelDiagnostics
 from .model_stream import MAX_COMPLETION_BYTES, ModelStreamMetrics, completion_delta, completion_events
 from .models import AvailableModel, ProviderConfig
 from .prompts import load_prompt_template
+
+
+@dataclass(slots=True)
+class CompletionMetrics:
+    """仅在内存中累计非流式请求的数值，缺少用量的请求不按零 Token 计。"""
+
+    calls: int = 0
+    completed: int = 0
+    seconds: float = 0.0
+    usage_samples: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+    def observe(self, root: dict) -> None:
+        usage = root.get("usage")
+        if not isinstance(usage, dict):
+            return
+        sent, received = usage.get("prompt_tokens"), usage.get("completion_tokens")
+        if all(type(value) is int and 0 <= value <= 999_999_999 for value in (sent, received)):
+            self.usage_samples += 1
+            self.prompt_tokens += sent
+            self.completion_tokens += received
 
 
 class OpenAICompatibleProvider:
@@ -38,6 +63,23 @@ class OpenAICompatibleProvider:
     ) -> None:
         self._transport = transport
         self._timeout_seconds = timeout_seconds
+        self._client: httpx.AsyncClient | None = None
+        self.metrics = CompletionMetrics()
+
+    def _new_client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=self._transport, follow_redirects=False)
+
+    @asynccontextmanager
+    async def connection_pool(self):
+        """在同一服务生命周期内复用连接，独立调用仍自动释放资源。"""
+        if self._client is not None:
+            raise RuntimeError("模型连接池已启动")
+        async with self._new_client() as client:
+            self._client = client
+            try:
+                yield
+            finally:
+                self._client = None
 
     async def list_models(self, config: ProviderConfig) -> list[AvailableModel]:
         """读取官方模型目录，只保留可用于生成请求的字段。"""
@@ -105,31 +147,36 @@ class OpenAICompatibleProvider:
         payload, headers = self._completion_request(config, system_prompt, messages, stream=False)
 
         timeout = timeout_seconds or self._timeout_seconds
+        started = time.monotonic()
+        metrics = self.metrics
+        metrics.calls += 1
         try:
-            # 禁止跟随重定向，防止 Bearer Key 被转发到配置之外的地址。
-            async with httpx.AsyncClient(
-                timeout=timeout,
-                follow_redirects=False,
-                transport=self._transport,
-            ) as client:
-                options = {"extensions": {"trace": diagnostics.trace}} if diagnostics else {}
-                async with asyncio.timeout(timeout if diagnostics else None):
-                    response = await client.post(
-                        chat_completions_endpoint(config.base_url),
-                        headers=headers,
-                        json=payload,
-                        **options,
-                    )
+            pool = nullcontext(self._client) if self._client is not None else self._new_client()
+            async with pool as client, asyncio.timeout(timeout):
+                # 只复用传输连接，任何响应 Cookie 都不得进入下一次模型请求。
+                request = client.build_request(
+                    "POST", chat_completions_endpoint(config.base_url),
+                    headers=headers, json=payload, timeout=timeout,
+                    extensions={"trace": diagnostics.trace} if diagnostics else {},
+                )
+                request.headers.pop("cookie", None)
+                try:
+                    response = await client.send(request)
+                finally:
+                    client.cookies.clear()
         except (httpx.HTTPError, ValueError, TimeoutError) as exc:
             if diagnostics:
                 diagnostics.log("failure", type(exc).__name__)
             raise ProviderError("无法连接模型服务。") from exc
+        finally:
+            metrics.seconds += time.monotonic() - started
 
         if diagnostics:
             diagnostics.upstream_status = response.status_code
             diagnostics.begin("response_validation")
         try:
-            content = self._response_content(response)
+            content = self._response_content(response, metrics=metrics)
+            metrics.completed += 1
         except ProviderError:
             if diagnostics:
                 diagnostics.log("failure", "InvalidModelResponse" if response.is_success else "HTTPStatus")
@@ -184,7 +231,7 @@ class OpenAICompatibleProvider:
                                 if len(parts) > MAX_COMPLETION_BYTES:
                                     raise ProviderError("模型输出超过大小限制。")
                             finished = self._response_content(
-                                httpx.Response(200, content=bytes(parts)), diagnostics, metrics, reject_truncation=True,
+                                httpx.Response(200, content=bytes(parts)), diagnostics, metrics,
                             )
                             on_output()
                             if on_content_delta is not None:
@@ -249,7 +296,7 @@ class OpenAICompatibleProvider:
     @staticmethod
     def _response_content(
         response: httpx.Response, diagnostics: ModelDiagnostics | None = None,
-        metrics: ModelStreamMetrics | None = None, *, reject_truncation: bool = False,
+        metrics: ModelStreamMetrics | CompletionMetrics | None = None,
     ) -> str:
         if not 200 <= response.status_code < 300:
             # 只保留状态码；上游正文可能回显请求内容或秘密。
@@ -261,9 +308,17 @@ class OpenAICompatibleProvider:
                 diagnostics.observe_completion(root)
             if metrics is not None and isinstance(root, dict):
                 metrics.observe(root)
+            if not isinstance(root, dict) or root.get("error") is not None:
+                raise ProviderError("模型服务返回错误或无效结果。")
             choice = root["choices"][0]
-            if reject_truncation and isinstance(choice, dict) and choice.get("finish_reason") == "length":
+            if not isinstance(choice, dict):
+                raise ProviderError("模型服务返回无法解析的响应。")
+            # 兼容未提供结束标记的旧端点。显式失败或截断不能因残留正文仍能解析而被采纳。
+            reason = choice.get("finish_reason", "stop")
+            if reason == "length":
                 raise ModelOutputTruncated("模型达到输出长度或上下文限制。")
+            if reason != "stop":
+                raise ProviderError("模型未能完整生成结果。")
             content = choice["message"]["content"]
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise ProviderError("模型服务返回无法解析的响应。") from exc

@@ -5860,18 +5860,18 @@ function renderAiSettings(panel) {
     const deleteRow = element("div", "setting-field setting-field--row ai-danger-setting");
     const deleteCopy = element("div");
     deleteCopy.append(
-        element("label", "", "允许明确意图直执删除"),
+        element("label", "", "允许关闭 AI 计划时预览删除"),
         element(
             "p",
             "",
-            "默认关闭。开启后删除仍只进入项目回收站，并保留快照、审计和回滚。"
+            "默认关闭。开启后仍需逐次确认，删除只进入项目回收站，并保留快照、审计和回滚。"
         )
     );
     const deleteInput = document.createElement("input");
     deleteInput.type = "checkbox";
     deleteInput.checked = settings.allowDeleteDirect === true;
     deleteInput.dataset.settingKey = "allowDeleteDirect";
-    deleteInput.setAttribute("aria-label", "允许明确意图直执删除");
+    deleteInput.setAttribute("aria-label", "允许关闭 AI 计划时预览删除");
     deleteRow.append(deleteCopy, deleteInput);
 
     const planRow = settingRow(
@@ -5930,11 +5930,11 @@ function renderAiSettings(panel) {
         modelInput.disabled = !custom;
     };
     modeSelect.addEventListener("change", updateModeFields);
-    // 删除直执是高风险能力开关：用户取消原生确认时恢复关闭，保存成功后仍由宿主执行
+    // 无计划删除预览是高风险能力开关：用户取消原生确认时恢复关闭，保存成功后仍由宿主执行
     // 回收站、快照、审计和回滚约束。
     deleteInput.addEventListener("change", () => {
         if (deleteInput.checked && !window.confirm(
-            "开启后，明确意图的删除可能直接进入回收站。仍会保留快照、审计和回滚。确认开启？"
+            "开启后，关闭 AI 计划时也可以预览删除动作。每次仍需确认，文件只进入项目回收站。确认开启？"
         )) {
             deleteInput.checked = false;
         }
