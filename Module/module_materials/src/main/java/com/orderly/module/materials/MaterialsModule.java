@@ -94,6 +94,7 @@ public final class MaterialsModule implements OrderlyModule {
         List<Map<String, Object>> items = runtime.readItems(ITEMS);
         return switch (queryId) {
             case "materials.list" -> result("ACTIVE", items);
+            case "materials.search" -> MaterialSearch.search(items, parameters);
             case "materials.relations" -> relationResult(runtime.readItems(RELATIONS));
             case "materials.categories" -> {
                 var categories = items.stream()

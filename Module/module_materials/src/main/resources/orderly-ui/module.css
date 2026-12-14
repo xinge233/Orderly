@@ -971,6 +971,55 @@
     box-shadow: var(--shadow-card);
 }
 
+.materials-ui-search-dialog {
+    width: min(690px, calc(100vw - 32px));
+    overflow: auto;
+}
+
+.materials-ui-search-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
+    gap: var(--space-3);
+}
+
+.materials-ui-search-dialog .materials-ui-dialog-footer {
+    flex-wrap: wrap;
+}
+
+.materials-ui-search-dialog .materials-ui-muted {
+    margin: 0;
+    font-size: var(--font-size-small);
+}
+
+.materials-ui-search-results {
+    display: grid;
+    max-height: 36vh;
+    overflow: auto;
+}
+
+.materials-ui-search-result {
+    display: grid;
+    gap: var(--space-1);
+    padding: var(--space-3);
+    border: 0;
+    border-top: 1px solid var(--color-line);
+    background: transparent;
+    color: var(--color-text);
+    font: inherit;
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+
+.materials-ui-search-result:hover,
+.materials-ui-search-result:focus-visible {
+    background: var(--color-surface-muted);
+}
+
+.materials-ui-search-result small {
+    color: var(--color-text-soft);
+}
+
 .materials-ui-dialog::backdrop {
     background: color-mix(in srgb, var(--color-overlay) 42%, transparent);
 }

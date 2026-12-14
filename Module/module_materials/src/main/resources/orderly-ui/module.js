@@ -395,6 +395,51 @@ export function materialMatches(item, filters = {}) {
     return haystack.includes(keyword);
 }
 
+/** 只在查询成功后提交翻页位置。切换条件或关闭弹窗后，迟到响应不覆盖新页面。 */
+export function createMaterialSearchPager(query) {
+    let generation = 0;
+    let criteria = {};
+    let cursors = [""];
+    let next = "";
+    function reset() {
+        generation += 1;
+        cursors = [""];
+        next = "";
+    }
+    async function load(direction, filters = {}) {
+        if (direction === "first") {
+            reset();
+            criteria = Object.fromEntries(Object.entries(filters)
+                .map(([key, value]) => [key, String(value ?? "").trim()])
+                .filter(([, value]) => value));
+        } else if (direction === "next" ? !next : direction !== "prev" || cursors.length < 2) {
+            return null;
+        }
+        const token = ++generation;
+        const draft = direction === "next" ? [...cursors, next]
+            : direction === "prev" ? cursors.slice(0, -1) : cursors;
+        const cursor = draft.at(-1);
+        try {
+            const page = await query("materials.search", cursor ? { ...criteria, cursor } : { ...criteria });
+            if (token !== generation) return null;
+            if (!Array.isArray(page?.items) || page.count !== page.items.length
+                || !Number.isInteger(page.total) || !Number.isInteger(page.offset)
+                || page.offset < 0 || page.total < page.offset + page.count
+                || page.hasMore !== (page.offset + page.count < page.total)
+                || (page.hasMore && (!page.count || !page.nextCursor))) {
+                throw new Error("资料查询结果不完整，请重新查询。");
+            }
+            cursors = draft;
+            next = page.hasMore ? page.nextCursor : "";
+            return { ...page, canPrevious: cursors.length > 1 };
+        } catch (error) {
+            if (token !== generation) return null;
+            throw error;
+        }
+    }
+    return { reset, load };
+}
+
 /**
  * 挂载资料管理视图。
  *
@@ -457,7 +502,8 @@ export default async function mount(root, context) {
     const headerActions = make("div", "materials-ui-header-actions");
     const importButton = iconTextButton(context, "file", "导入资料", "materials-ui-primary");
     const refreshButton = iconButton(context, "refresh", "刷新资料");
-    headerActions.append(importButton, refreshButton);
+    const findButton = iconTextButton(context, "search", "精准查找", "materials-ui-secondary");
+    headerActions.append(findButton, importButton, refreshButton);
     header.append(heading, headerActions);
 
     const controls = make("div", "materials-ui-controls");
@@ -647,6 +693,9 @@ export default async function mount(root, context) {
     const uploadAlert = createUploadAlert();
     document.body.append(uploadAlert.alert);
 
+    const searchDialog = createSearchDialog();
+    workspace.append(searchDialog.dialog);
+    findButton.addEventListener("click", searchDialog.open);
     const importDialog = createImportDialog();
     const editDialog = createEditDialog();
     const confirmDialog = createConfirmDialog();
@@ -888,7 +937,7 @@ export default async function mount(root, context) {
         trashTab.setAttribute("aria-pressed", String(state.view === "trash"));
         relationTab.setAttribute("aria-pressed", String(state.view === "relations"));
         positionViewIndicator(animateSwitch === true);
-        importButton.hidden = state.view !== "active";
+        findButton.hidden = importButton.hidden = state.view !== "active";
         renderFormatOptions();
         renderCategories();
 
@@ -3024,6 +3073,110 @@ export default async function mount(root, context) {
             uploadAlertTimer = null;
             uploadAlert.alert.hidden = true;
         }, state === "success" ? 2200 : 4200);
+    }
+
+    function createSearchDialog() {
+        const pager = createMaterialSearchPager((id, args) => context.query(id, args));
+        const dialog = make("dialog", "materials-ui-dialog materials-ui-search-dialog");
+        dialog.setAttribute("aria-label", "精准查找资料");
+        const form = make("form", "materials-ui-dialog-form");
+        const fields = make("div", "materials-ui-search-fields");
+        const inputs = {};
+        for (const [name, label, max] of [
+            ["keyword", "关键词", 255], ["title", "完整标题", 200], ["category", "分类", 80],
+            ["tag", "单个标签", 40], ["format", "格式（如 PDF）", 16], ["sort", "排序", 0]
+        ]) {
+            const input = field(label, max ? "input" : "select");
+            if (max) input.control.maxLength = max;
+            else for (const option of sortSelect.options) input.control.append(option.cloneNode(true));
+            fields.append(input.field);
+            inputs[name] = input.control;
+        }
+        const controls = make("div", "materials-ui-dialog-footer");
+        const button = (label, type = "button") => {
+            const node = make("button", type === "submit" ? "materials-ui-primary" : "materials-ui-secondary", label);
+            node.type = type;
+            controls.append(node);
+            return node;
+        };
+        const close = button("关闭");
+        const previous = button("上一页");
+        const next = button("下一页");
+        const search = button("查询", "submit");
+        const message = make("p", "materials-ui-muted");
+        message.setAttribute("role", "status");
+        const listbox = make("div", "materials-ui-search-results");
+        form.append(make("h2", "materials-ui-dialog-title", "精准查找资料"), fields, controls, message, listbox);
+        dialog.append(form);
+        function clear() {
+            pager.reset();
+            listbox.replaceChildren();
+            message.textContent = "条件已更新，请查询。";
+            previous.disabled = next.disabled = true;
+            search.disabled = false;
+        }
+        async function load(direction) {
+            previous.disabled = next.disabled = search.disabled = true;
+            message.textContent = "正在查询资料…";
+            listbox.replaceChildren();
+            try {
+                const filters = Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value]));
+                const result = await pager.load(direction, filters);
+                if (!result || !workspace.isConnected) return;
+                message.textContent = result.total
+                    ? "第 " + (result.offset + 1) + "–" + (result.offset + result.count) + " 项，共 " + result.total
+                        + " 项" + (result.byteLimited ? " · 本页已按大小缩减" : "")
+                        + (result.hasMore ? " · 还有下一页" : "") + "。选择一项查看详情。"
+                    : "没有符合条件的有效资料。";
+                for (const item of result.items) {
+                    const row = make("button", "materials-ui-search-result");
+                    row.type = "button";
+                    row.append(make("strong", "", item.title),
+                        make("small", "", [item.category || "未分类", item.fileName, item.format,
+                            context.formatDate?.(item.updatedAt), "#" + item.id.slice(-8)].filter(Boolean).join(" · ")));
+                    row.addEventListener("click", () => {
+                        if (!state.activeItems.some((entry) => entry.id === item.id)) {
+                            message.textContent = "资料列表已变化，请刷新后重试。";
+                            return;
+                        }
+                        closeDialog();
+                        resetBatchSelection();
+                        state.category = state.format = "ALL";
+                        state.keyword = searchInput.value = "";
+                        state.selectedId = item.id;
+                        renderView();
+                        list.querySelector('.materials-ui-row[data-selected="true"]')
+                            ?.scrollIntoView({ block: "nearest" });
+                    });
+                    listbox.append(row);
+                }
+                listbox.scrollTop = 0;
+                previous.disabled = !result.canPrevious;
+                next.disabled = !result.hasMore;
+                search.disabled = false;
+            } catch (error) {
+                clear();
+                message.textContent = error?.message || "资料查询失败，请重新查询。";
+            }
+        }
+        dialog.addEventListener("close", clear);
+        fields.addEventListener("input", clear);
+        close.addEventListener("click", closeDialog);
+        previous.addEventListener("click", () => void load("prev"));
+        next.addEventListener("click", () => void load("next"));
+        form.addEventListener("submit", (event) => {
+            event.preventDefault();
+            void load("first");
+        });
+        return { dialog, open() {
+            form.reset();
+            inputs.keyword.value = state.keyword;
+            inputs.category.value = state.category === "ALL" ? "" : state.category;
+            inputs.format.value = state.format === "ALL" ? "" : state.format;
+            inputs.sort.value = state.sort;
+            showDialog(dialog);
+            void load("first");
+        } };
     }
 
     function createImportDialog() {

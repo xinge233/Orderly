@@ -342,9 +342,65 @@
       }
     },
     {
+      "id": "materials.search",
+      "title": "精准查询资料",
+      "description": "查找有效资料优先使用此分页查询。按标题、关键词、分类、标签或格式组合检索元数据，无正文。total 为匹配总数，hasMore 时不是完整清单；同名目标先核实，不可擅自选取。",
+      "parameters": [
+        { "name": "keyword", "type": "string", "required": false, "description": "标题、分类、文件名、标签、格式或说明包含的文字" },
+        { "name": "title", "type": "string", "required": false, "description": "精确标题" },
+        { "name": "category", "type": "string", "required": false, "description": "精确分类" },
+        { "name": "tag", "type": "string", "required": false, "description": "完整的单个标签" },
+        { "name": "format", "type": "string", "required": false, "description": "文件格式，如 PDF 或 md" },
+        { "name": "sort", "type": "string", "required": false, "description": "updated-desc（默认）、title-asc 或 size-desc" },
+        { "name": "pageSize", "type": "string", "required": false, "description": "每页条数 1 至 30，默认 12；长记录时自动缩页" },
+        { "name": "cursor", "type": "string", "required": false, "description": "下一页沿用全部条件并传前页 nextCursor，首次不填" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "required": ["items", "count", "offset", "total", "hasMore", "nextCursor", "byteLimited"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "title", "fileName", "category", "format", "tags", "sizeBytes", "updatedAt"],
+              "properties": {
+                "id": { "type": "string" },
+                "title": { "type": "string" },
+                "fileName": { "type": "string" },
+                "category": { "type": "string" },
+                "format": { "type": "string" },
+                "tags": { "type": "array", "items": { "type": "string" } },
+                "sizeBytes": { "type": "integer" },
+                "updatedAt": { "type": "string" }
+              }
+            }
+          },
+          "count": { "type": "integer" },
+          "offset": { "type": "integer" },
+          "total": { "type": "integer" },
+          "hasMore": { "type": "boolean" },
+          "nextCursor": { "type": "string" },
+          "byteLimited": { "type": "boolean" }
+        }
+      },
+      "display": {
+        "prompt": "展示标题、分类、文件名与更新时间，说明匹配总数及是否还有下一页。多条同名资料需进一步区分。",
+        "fallbackLayout": "table",
+        "rowPath": "items",
+        "fields": [
+          { "key": "title", "label": "资料", "format": "text" },
+          { "key": "fileName", "label": "文件名", "format": "text" },
+          { "key": "category", "label": "分类", "format": "text" },
+          { "key": "updatedAt", "label": "更新时间", "format": "datetime" }
+        ],
+        "emptyText": "没有符合条件的资料"
+      }
+    },
+    {
       "id": "materials.list",
       "title": "资料列表",
-      "description": "只读读取资料库中的有效资料元数据。",
+      "description": "读取有效资料的完整元数据清单。仅需找特定资料时优先选用条件分页查询，避免清单过大。",
       "parameters": [],
       "outputSchema": {
         "type": "object",

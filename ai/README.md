@@ -160,6 +160,8 @@ V2 在每行新增 `turns`，按 `initial`（首轮）和实际发出的 `follow
 
 ### 离线用户工作流验收
 
+`python -m evals.workflows 22` 在独立临时宿主准备 1,000 条合成资料，检查 `materials.search` 的分类精确匹配、同名澄清、长标题缩页、下一页和零命中。另保留 `materials.list` 超出 16 KiB 的 `TRUNCATED` 对照，不额外计入目标。查询不修改原件，测试后恢复临时集合。旧列表及关系图保留原有行为。
+
 先在独立工作树离线构建 Java 宿主及模块，并准备本工作树的 Python 测试环境。从仓库根目录运行：
 
 ```powershell

@@ -1,5 +1,7 @@
 """单模块对照。目标指向工作区合成对象，不要求用户提供内部 ID。"""
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from .workflow_catalog import case
 from .workflow_fixtures import CATEGORY, MEETING, agenda, at, find
@@ -137,6 +139,78 @@ def restore(f, goal):
 
 @case(22, "资料", "探索", "资料很多，直接帮我找项目复盘分类里的《调研底稿》。")
 def large_library(f, goal):
+    # 仅在本次创建的隔离宿主内批量准备夹具，避免执行千次逐条写入及全量快照。
+    work = f.h.work.resolve()
+    store = work / "data/state/module_materials_items.json"
+    module = f.workspace / "modules/module_materials"
+    check(work.name.startswith("orderly-offline-") and store.resolve().is_relative_to(work)
+          and module.resolve().is_relative_to(work), "拒绝更改非验收目录")
+    baseline = store.read_bytes()
+    records = json.loads(baseline)
+    check({r["id"] for r in records if r["status"] == "ACTIVE"} == {f.a["id"], f.b["id"], f.pdf["id"]},
+          "大库验收只能使用初始合成资料")
+    with TemporaryDirectory(dir=module, prefix="search-") as temp:
+        for n in range(997):
+            name = f"sample-{n:04}"
+            original = Path(temp) / (name + ".md")
+            original.write_bytes(name.encode())
+            records.append({**f.a, "id": name, "storagePath": original.relative_to(module).as_posix(),
+                            "fileName": original.name, "sizeBytes": len(name), "category": "另一分类",
+                            "title": "调研底稿" if n == 0 else "长标题" + "资" * 190 + str(n),
+                            "description": "合成说明", "tags": ["样本"]})
+        seeded = json.dumps(records, ensure_ascii=False).encode()
+        try:
+            store.write_bytes(seeded)
+            before = f.state()
+            check(len(before["materials"]) == 1000, "千条资料未正确就绪")
+
+            def decision(facts):
+                page = payload(facts, "materials.search")
+                check(page["total"] == page["count"] == 1 and not page["hasMore"], "未精准匹配")
+                row = find(page["items"], title="调研底稿", category=CATEGORY)
+                check(row["id"] == f.b["id"] and not ({"storagePath", "description"} & row.keys()),
+                      "选错资料或回传了非必要字段")
+                return view("items", "title", "项目复盘：调研底稿")
+
+            response = f.h.query(goal, [query("materials.search", title="调研底稿", category=CATEGORY)], decision)
+            actual = payload(response["queryResults"], "materials.search")["items"][0]
+            check(actual["id"] == f.b["id"] and before["originals"][actual["id"]] == f.content(f.b),
+                  "目标原件独立回读失败")
+
+            def disambiguate(facts):
+                page = payload(facts, "materials.search")
+                check(page["total"] == 2, "同名候选不全")
+                return ask("同名资料，请选择分类。", *(row["category"] for row in page["items"]))
+            both = f.h.query("全库的《调研底稿》有重名吗？", [query("materials.search", title="调研底稿")],
+                             disambiguate, expected="QUESTION")
+            check(set(both["question"]["options"]) == {CATEGORY, "另一分类"}, "未区分同名候选")
+            args = {"tag": "样本", "format": "md", "keyword": "长标题", "pageSize": "30"}
+            first = f.h.query("列出样本分类标签下长标题的 Markdown，先看一页。",
+                              [query("materials.search", **args)],
+                              lambda facts: view("items", "title", "样本第一页，还有下一页"))
+            page = payload(first["queryResults"], "materials.search")
+            check(page["byteLimited"] and page["hasMore"] and page["total"] == 996
+                  and 0 < page["count"] < 30 and len(json.dumps(page, ensure_ascii=False).encode()) < 16384,
+                  "长标题未按预算缩页")
+            second = f.h.query("继续下一页。", [query("materials.search", **args, cursor=page["nextCursor"])],
+                               lambda facts: view("items", "title", "样本下一页"), previous=first)
+            more = payload(second["queryResults"], "materials.search")
+            ids = [i["id"] for p in (page, more) for i in p["items"]]
+            check(more["offset"] == page["count"] and ids == [f"sample-{i:04}" for i in range(1, len(ids)+1)],
+                  "翻页重复或漏项")
+
+            def no_matches(facts):
+                empty = payload(facts, "materials.search")
+                check(empty["total"] == 0 and not empty["hasMore"] and not empty["items"], "零命中语义错误")
+                return view("items", None, "没有匹配资料")
+            f.h.query("找一份叫不存在的资料。", [query("materials.search", title="不存在")], no_matches)
+            check(f.state() == before and store.read_bytes() == seeded, "分页检索修改了原件或资料集合")
+        finally:
+            store.write_bytes(baseline)
+
+
+def large_library_boundary(f):
+    goal = "旧接口只列一次资料库清单，超限就提示。"
     small = f.h.query("先确认一下资料库里有没有《调研底稿》。", [query("materials.list")],
                       lambda facts: view("items", "title", "小库对照"))
     find(payload(small["queryResults"], "materials.list")["items"], title="调研底稿")
@@ -162,7 +236,6 @@ def large_library(f, goal):
     finally:
         for record in reversed(changes):
             f.h.undo(record)
-    return "小库可见，元数据超过 16 KiB 后整表省略，当前清单没有服务端筛选或分页参数"
 
 
 @case(23, "资料", "边界", "只列一下我保存的资料关系。")

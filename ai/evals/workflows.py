@@ -301,7 +301,8 @@ def run(selected):
             }
             results.append(result)
             print(json.dumps(result, ensure_ascii=False), flush=True)
-            extra = {7: cross_offset_export, 10: second_step_failure, 12: revoke_after_preview}.get(number)
+            extra = {7: cross_offset_export, 10: second_step_failure, 12: revoke_after_preview,
+                     22: workflow_single.large_library_boundary}.get(number)
             if extra:
                 fixture.begin()
                 extra(fixture)

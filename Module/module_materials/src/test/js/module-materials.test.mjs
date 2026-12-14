@@ -7,6 +7,34 @@ const moduleUrl = new URL(
     import.meta.url
 );
 
+test("精准查询跨页沿用条件、过滤空白、拒绝过期响应和不完整结果", async () => {
+    const { createMaterialSearchPager } = await import(moduleUrl);
+    const calls = [];
+    let stale;
+    const pager = createMaterialSearchPager(async (name, args) => {
+        calls.push([name, args]);
+        if (args.title === "旧请求") return new Promise((resolve) => { stale = resolve; });
+        if (args.title === "截断") return { status: "TRUNCATED" };
+        if (args.title === "失效") throw new Error("从第一页重新查询");
+        return { items: [{ id: args.cursor ? "b" : "a" }], total: 2, count: 1,
+            offset: args.cursor ? 1 : 0, hasMore: !args.cursor, nextCursor: args.cursor ? "" : "c1" };
+    });
+    const oldPage = pager.load("first", { title: "旧请求" });
+    const first = await pager.load("first", { title: "  评审 ", keyword: " ", tag: "复盘" });
+    stale({});
+    assert.equal(await oldPage, null);
+    assert.equal(first.canPrevious, false);
+    assert.equal((await pager.load("next")).items[0].id, "b");
+    assert.deepEqual(calls.at(-1), ["materials.search", { title: "评审", tag: "复盘", cursor: "c1" }]);
+    assert.equal(await pager.load("next"), null);
+    assert.equal((await pager.load("prev")).items[0].id, "a");
+    assert.deepEqual(calls.at(-1), ["materials.search", { title: "评审", tag: "复盘" }]);
+    await assert.rejects(pager.load("first", { title: "截断" }), /结果不完整/);
+    await assert.rejects(pager.load("first", { title: "失效" }), /第一页/);
+    pager.reset();
+    assert.equal(await pager.load("next"), null);
+});
+
 test("module_materials filters metadata locally and formats file sizes", async () => {
     const {
         formatBytes,

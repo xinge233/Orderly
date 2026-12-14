@@ -29,7 +29,11 @@ def test_corpus_tracks_module_contracts_and_fixed_clock():
     }
     actions = {a.action_id: a for m in modules for a in m.actions}
     queries = {q.query_id: q for m in modules for q in m.queries}
-    assert len(actions) == 31 and len(queries) == 18
+    assert len(actions) == 31 and len(queries) == 19
+    assert {p.name for p in queries["materials.search"].parameters} == {
+        "keyword", "title", "category", "tag", "format", "sort", "pageSize", "cursor",
+    }
+    assert not queries["materials.list"].parameters
     for case in CASES:
         assert bool(case.previous) == (case.category == "followup")
         if case.disabled:
