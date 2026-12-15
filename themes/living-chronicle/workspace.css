@@ -431,7 +431,8 @@
         visibility: var(--chronicle-entry-visibility, visible);
         cursor: pointer;
     }
-    html[data-theme="living-chronicle"] .ai-dock[data-workspace] .chronicle-composer-meta {
+    /* 收起时模式行与铭牌同时隐藏，但保留高度，不挪动「从这里开始」入口。 */
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] :is(.ai-composer__toolbar, .chronicle-composer-meta) {
         visibility: var(--chronicle-meta-visibility, hidden);
     }
     html[data-theme="living-chronicle"] .chronicle-composer-slot:is([data-composer-near], :focus-within),

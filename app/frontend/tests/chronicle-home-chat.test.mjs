@@ -186,3 +186,12 @@ test("背景图、透明备用盘面和进度层都不会制造假的页面高�
     assert.match(css, /@supports \(bottom: anchor\(top\)\)[\s\S]+?bottom: calc\(anchor\(top\) \+ var\(--space-1\)\);/);
     assert.match(css, /\.ai-dock\[data-workspace\] \.ai-progress-popover \{\s*position: absolute;/);
 });
+
+test("众生行记收起态隐藏整行模式按钮，但保留展开所需的占位", () => {
+    const rule = css.match(/html\[data-theme="living-chronicle"\] \.ai-dock\[data-workspace\] :is\(\.ai-composer__toolbar, \.chronicle-composer-meta\) \{([^}]+)\}/);
+    assert.ok(rule);
+    assert.match(rule[1], /visibility: var\(--chronicle-meta-visibility, hidden\);/);
+    assert.doesNotMatch(rule[1], /display:|height:|position:/);
+    assert.match(css, /--chronicle-meta-visibility:\s*visible;/);
+    assert.match(css, /\[data-panel="open"\][^{}]+\.ai-composer__toolbar[^{}]+\{\s*visibility: hidden;/);
+});
