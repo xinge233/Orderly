@@ -613,6 +613,11 @@ export function mountAiDialog({
     nodes.composer.style.transitionProperty = "none";
     const morphHit = dock.querySelector("#ai-morph-hit");
     const workspaceResult = dock.querySelector("#ai-workspace-result");
+    const workspaceCoveredControls = [
+        nodes.composerToolbar,
+        dock.querySelector("#ai-chat-attachments"),
+        dock.querySelector("#ai-memory-greeting")
+    ].filter(Boolean);
     const dockParent = dock.parentNode;
     const dockNext = dock.nextSibling;
     const workspaceComposerMeta = dock.querySelector("#chronicle-composer-meta");
@@ -874,13 +879,15 @@ export function mountAiDialog({
         else slot.style.removeProperty(key);
     }
 
-    // 对话记录在编辑区上方独立滚动；用工作区上边缘限高，避免打开面板时挤动编辑区或裁掉标题。
-    function fitWorkspaceChatPanel() {
-        const top = workspace.slot.parentElement.getBoundingClientRect().top;
-        const composerTop = dock.getBoundingClientRect().top;
-        const gap = cssPixels(getComputedStyle(dock).getPropertyValue("--space-3"), 12);
-        const room = Math.max(0, Math.floor(composerTop - top - gap - 8));
-        nodes.plan.style.setProperty("--chronicle-chat-room", room + "px");
+    // 计划与回复都贴在表单正上方。保留工具栏高度，仅盖住它，避免展开时移动输入框。
+    function fitWorkspaceResultPanel() {
+        const workspaceTop = workspace.slot.parentElement.getBoundingClientRect().top;
+        const formTop = nodes.composerForm.getBoundingClientRect().top;
+        const dockBottom = dock.getBoundingClientRect().bottom;
+        const gap = cssPixels(getComputedStyle(dock).getPropertyValue("--space-1"), 4);
+        const room = Math.max(0, Math.floor(formTop - workspaceTop - gap - 8));
+        nodes.plan.style.setProperty("--chronicle-result-tail", Math.max(0, dockBottom - formTop) + "px");
+        nodes.plan.style.setProperty("--chronicle-result-room", room + "px");
     }
 
     // 根据 Dock 真实位置和 CSS 语义尺寸计算四个方向的可用空间。结果通过 dataset 与
@@ -892,7 +899,7 @@ export function mountAiDialog({
         }
         if (workspace) {
             fitWorkspaceComposer();
-            if (dialog.mode === "chatting") fitWorkspaceChatPanel();
+            fitWorkspaceResultPanel();
             const availableWidth = rect.width;
             const planWidth = Math.min(availableWidth, dialog.panelWidth);
             nodes.plan.style.width = planWidth + "px";
@@ -1126,6 +1133,8 @@ export function mountAiDialog({
     function updateSurfaces() {
         const composerOpen = dialog.composerOpen;
         const planOpen = dialog.panelOpen
+            // 首页的显式记忆确认不能被上一张结果遮住。
+            && !(workspace && memoryPending)
             && [
                 "planning",
                 "running",
@@ -1161,6 +1170,7 @@ export function mountAiDialog({
         dock.dataset.chatEnabled = String(dialog.chatEnabled);
         // The mode row is optional; closing the composer never requires a second row.
         nodes.composerToolbar.hidden = !dialog.chatEnabled;
+        for (const control of workspaceCoveredControls) control.inert = Boolean(workspace && planOpen);
         const chatting = dialog.conversationMode === "chat";
         if (nodes.modeToolbar) {
             nodes.modeToolbar.hidden = !dialog.chatEnabled;
@@ -1202,7 +1212,7 @@ export function mountAiDialog({
         if (workspaceComposerMark) workspaceComposerMark.toggleAttribute("hidden", !workspace);
         if (workspaceComposerEntry) workspaceComposerEntry.hidden = !workspace;
         if (workspaceResult) {
-            workspaceResult.hidden = !workspace || planOpen || !(
+            workspaceResult.hidden = !workspace || planOpen || memoryPending || !(
                 dialog.plan || dialog.question || dialog.query || dialog.execution || dialog.error
                 || dialog.chatTurns.length || running
             );
@@ -2405,8 +2415,10 @@ export function mountAiDialog({
         workspaceComposerResize?.disconnect();
         workspace?.slot.style.removeProperty("--chronicle-composer-lift");
         workspace = next;
-        nodes.plan.style.removeProperty("--chronicle-chat-room");
+        nodes.plan.style.removeProperty("--chronicle-result-tail");
+        nodes.plan.style.removeProperty("--chronicle-result-room");
         if (workspace) {
+            nodes.composer.tabIndex = -1;
             // 首页舞台持续运行；输入、输入法及请求状态不得重新挂载盘面动画。
             // 主题的三档动效仍由 CSS 决定。离开首页时清除舞台状态。
             workspace.stage.setAttribute("data-idle", "");
@@ -2422,6 +2434,7 @@ export function mountAiDialog({
             delete dock.dataset.composerRow;
             nodes.plan.style.removeProperty("max-height");
         } else {
+            nodes.composer.removeAttribute("tabindex");
             delete dock.dataset.workspace;
             dockParent.insertBefore(dock, dockNext);
             if (animate && dialog.position) {
@@ -2513,8 +2526,13 @@ export function mountAiDialog({
             panelOpen: false
         });
         if (focusLauncher) {
-            window.requestAnimationFrame(() => (workspace ? nodes.composerInput : nodes.launcher)
-                .focus({ preventScroll: true }));
+            window.requestAnimationFrame(() => {
+                // 回复未到时输入区仍禁用，把焦点放回可用的结果入口或输入区容器。
+                const target = !workspace ? nodes.launcher
+                    : !nodes.composerInput.disabled ? nodes.composerInput
+                    : workspaceResult && !workspaceResult.hidden ? workspaceResult : nodes.composer;
+                target.focus({ preventScroll: true });
+            });
         }
     }
 
@@ -2764,7 +2782,8 @@ export function mountAiDialog({
         setState({
             mode: chatting ? "chatting" : configured ? "composing" : "unconfigured",
             composerOpen: true,
-            panelOpen: chatting,
+            // 首页空对话不盖住模式和附件入口，首个实际请求会打开回复区。
+            panelOpen: chatting && (!workspace || dialog.chatTurns.length > 0 || Boolean(dialog.chatError)),
             focus: focusInput ? (configured ? nodes.composerInput : nodes.inlineKey) : null
         });
     }

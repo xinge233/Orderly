@@ -467,20 +467,56 @@
         color: var(--color-accent-strong);
     }
 
-    html[data-theme="living-chronicle"] .ai-dock[data-workspace] :is(.ai-plan-panel, .ai-progress-popover) {
+    /* 与输入框选中样式相呼应；经过按钮不会更改会话模式或焦点。 */
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] :is(
+        #ai-mode-task, #ai-mode-chat, #ai-workspace-result
+    ):is(:hover, :focus-visible):not(:disabled) {
+        border-color: var(--chronicle-entry-accent, #3a5bc2);
+        background-color: var(--chronicle-entry-paper, rgba(247, 249, 251, .96));
+    }
+
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-progress-popover {
         position: relative;
         max-width: 100%;
         margin: var(--space-3) auto 0;
     }
 
-    /* 只有首页聊天记录抬到输入区上方。任务确认、进度及独立 AI 球沿用原位置。 */
-    html[data-theme="living-chronicle"] .ai-dock[data-workspace][data-mode="chatting"] .ai-plan-panel {
+    /* 仅隐藏被盖住的一行与其附属内容，保留原高度和按钮；收起时原位恢复。 */
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace][data-panel="open"] :is(
+        .ai-composer__toolbar, .chronicle-composer-meta, .ai-chat-attachments, #ai-memory-greeting
+    ) {
+        visibility: hidden;
+    }
+
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-plan-panel {
         position: absolute;
-        inset: auto 0 calc(100% + var(--space-3));
+        z-index: 1;
+        inset: auto 0 calc(var(--chronicle-result-tail, 100%) + var(--space-1));
         margin: 0 auto;
-        max-height: min(64svh, var(--chronicle-chat-room, 64svh));
-        overflow: hidden;
+        max-width: 100%;
+        max-height: min(64svh, var(--chronicle-result-room, 64svh));
+        overscroll-behavior: contain;
         transform-origin: center bottom;
+    }
+
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace][data-mode="chatting"] .ai-plan-panel {
+        overflow: hidden;
+    }
+
+    /* 长计划滚至确认区时，仍能直接收起结果并回到模式切换行。 */
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace]:not([data-mode="chatting"]) .ai-plan-panel__head {
+        position: sticky;
+        z-index: 1;
+        top: 0;
+        flex: none;
+        padding-block: var(--space-1);
+        background: var(--color-surface-raised);
+    }
+
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace]:not([data-mode="chatting"]) .ai-plan-panel__head > div {
+        min-width: 0;
+        max-block-size: min(18svh, 6rem);
+        overflow-y: auto;
     }
 
     html[data-theme="living-chronicle"] .ai-dock[data-workspace][data-mode="chatting"] .ai-plan-panel__head {
