@@ -104,6 +104,9 @@ const api = new OrderlyApi();
 const settingsStore = new SettingsStore();
 const themeManager = new ThemeManager();
 const navigationSequencer = createNavigationSequencer();
+const themeSelectionSequencer = createNavigationSequencer();
+let finishInitialTheme;
+const initialThemeReady = new Promise((resolve) => { finishInitialTheme = resolve; });
 const NAV_DRAG_HOLD_MS = 320;
 const NAV_DRAG_MOVE_TOLERANCE = 7;
 const MOBILE_NAV_QUERY = "(max-width: 820px)";
@@ -1995,7 +1998,13 @@ function applySettings(settings) {
     aiDialog?.setPanelWidth(settings.aiPanelWidth);
     syncSettingControls(settings);
     syncAiIconPreviews();
-    void applyThemeSelection(settings.theme);
+    // 首屏可能遇到主题改选或失败回退。只由最后一次选择结束等待，旧请求不能抢先放行。
+    const isCurrentTheme = themeSelectionSequencer.begin();
+    void applyThemeSelection(settings.theme, isCurrentTheme).catch((error) => {
+        if (isCurrentTheme()) updateSettingsStatus(`主题应用失败：${errorMessage(error)}`);
+    }).finally(() => {
+        if (isCurrentTheme()) finishInitialTheme();
+    });
     renderNavigation(document.querySelector("#nav-search")?.value ?? "");
     if (state.activeView === "overview" && document.querySelector("#module-card-grid")) {
         renderModuleCards();
@@ -2010,12 +2019,13 @@ function applySettings(settings) {
  * 更新设置状态文本，必要时生成局部切换告警。
  *
  * @param {string} themeId 目标主题
+ * @param {() => boolean} isCurrentTheme 判断本次应用是否仍是最新选择
  */
-async function applyThemeSelection(themeId) {
+async function applyThemeSelection(themeId, isCurrentTheme) {
     const requested = String(themeId ?? "");
     updateSettingsStatus(requested ? "正在应用主题样式…" : "当前使用内置安全外观。");
     const theme = await themeManager.apply(requested);
-    if (settingsStore.getSnapshot().theme !== requested) {
+    if (!isCurrentTheme() || settingsStore.getSnapshot().theme !== requested) {
         return;
     }
     applyThemeAiIcons(theme);
@@ -2867,6 +2877,11 @@ async function navigate(view, { focusView = false, recycleEntryId = "", referenc
         mobileTitle.textContent = viewTitle;
     }
 
+    // 只让首次总览保留原加载页。侧栏仍可导航，迟到的主题不得把用户带回首页。
+    if (view === "overview" && overviewOpeningEntrancePending) {
+        await initialThemeReady;
+        if (!isCurrent()) return;
+    }
     const main = document.querySelector("#main-content");
     if (!main) {
         return;
