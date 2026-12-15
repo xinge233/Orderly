@@ -100,7 +100,11 @@
     html[data-theme="living-chronicle"] .chronicle-dial:has(> .chronicle-dial-art > .chronicle-dial__original) :is(.chronicle-dial__half, .chronicle-dial__ring, .chronicle-dial__scan) { display: none; }
     html[data-theme="living-chronicle"] .chronicle-dial:has(.chronicle-dial__original)::before,
     html[data-theme="living-chronicle"] .chronicle-dial:has(.chronicle-dial__original)::after {
+        /* SVG 已绘出盘面。透明备用图层仍发出原入场动画事件，但不能撑大页面滚动范围。 */
         background-image: none;
+        inset: 50% auto auto 50%;
+        width: 0;
+        height: 0;
     }
 
     html[data-theme="living-chronicle"] .chronicle-dial__original :is(.chronicle-friks-split-a, .chronicle-friks-split-b, .chronicle-friks-split-c, .chronicle-friks-scan, .chronicle-friks-cuts, .chronicle-friks-reticle) { display: none; }

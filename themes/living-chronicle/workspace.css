@@ -38,7 +38,7 @@
             radial-gradient(circle, color-mix(in srgb, var(--color-accent) 14%, transparent) 0.65px, transparent 1px)
                 0 0 / 20px 20px,
             linear-gradient(var(--chronicle-backdrop-wash), var(--chronicle-backdrop-wash)),
-            url("assets/chronicle/sanctum-backdrop.webp") center top / cover no-repeat,
+            url("assets/chronicle/sanctum-backdrop.webp") center top / var(--chronicle-backdrop-size, cover) no-repeat,
             var(--color-canvas);
         color: var(--color-text);
     }
@@ -476,9 +476,13 @@
     }
 
     html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-progress-popover {
-        position: relative;
+        position: absolute;
+        inset: auto 0 calc(100% + var(--space-1)) auto;
         max-width: 100%;
-        margin: var(--space-3) auto 0;
+        max-height: min(48svh, var(--chronicle-progress-room, 48svh));
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        margin: 0;
     }
 
     /* 仅隐藏被盖住的一行与其附属内容，保留原高度和按钮；收起时原位恢复。 */
@@ -497,6 +501,18 @@
         max-height: min(64svh, var(--chronicle-result-room, 64svh));
         overscroll-behavior: contain;
         transform-origin: center bottom;
+    }
+
+    /* 表单换行时在同一布局帧更新结果锚点。旧运行时沿用上面的测量值。 */
+    @supports (bottom: anchor(top)) {
+        html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-composer__form {
+            anchor-name: --chronicle-form-edge;
+        }
+
+        html[data-theme="living-chronicle"] .ai-dock[data-workspace] .ai-plan-panel {
+            position-anchor: --chronicle-form-edge;
+            bottom: calc(anchor(top) + var(--space-1));
+        }
     }
 
     html[data-theme="living-chronicle"] .ai-dock[data-workspace][data-mode="chatting"] .ai-plan-panel {

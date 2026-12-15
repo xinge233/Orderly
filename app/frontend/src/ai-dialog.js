@@ -625,6 +625,7 @@ export function mountAiDialog({
     const workspaceComposerMark = dock.querySelector(".chronicle-composer-mark");
     const workspaceComposerEntry = dock.querySelector("#chronicle-composer-entry");
     let workspace = null;
+    let workspaceBackdropViewport = "";
     const workspaceComposerResize = typeof ResizeObserver === "function"
         ? new ResizeObserver(updateExpandedGeometry) : null;
     let workspaceFlight = null;
@@ -879,6 +880,34 @@ export function mountAiDialog({
         else slot.style.removeProperty(key);
     }
 
+    // 首幅背景沿用首页原有的 cover 取景。只有视口变化才重新取景；
+    // 草稿换行、结果展开和进度详情不再改变底图比例。
+    function fitWorkspaceBackdrop() {
+        const { slot, stage } = workspace;
+        const surface = slot.parentElement;
+        const viewportHeight = document.documentElement.clientHeight;
+        const viewport = surface.clientWidth + "x" + viewportHeight;
+        if (workspaceBackdropViewport === viewport) return;
+
+        const frame = surface.getBoundingClientRect();
+        let height = frame.height;
+        if (workspaceBackdropViewport) {
+            const form = nodes.composerForm;
+            const formTop = form.getBoundingClientRect().top;
+            const lift = Number.parseFloat(slot.style.getPropertyValue("--chronicle-composer-lift")) || 0;
+            const ordinaryBottom = formTop + lift + cssPixels(getComputedStyle(form).minHeight, 48);
+            const dial = stage.getBoundingClientRect();
+            const ceiling = Math.max(0, Math.floor(slot.getBoundingClientRect().top + lift - (dial.top + dial.height * 0.56)));
+            const ordinaryLift = Math.min(ceiling, Math.max(0, Math.ceil(ordinaryBottom + window.scrollY + 8 - viewportHeight)));
+            const style = getComputedStyle(surface);
+            height = Math.max(cssPixels(style.minHeight, 0),
+                ordinaryBottom - ordinaryLift - frame.top + cssPixels(style.paddingBottom, 0));
+        }
+        workspaceBackdropViewport = viewport;
+        // 底图原尺寸 1600 × 900；保留水平居中与 cover 的首幅比例。
+        surface.style.setProperty("--chronicle-backdrop-size", "max(100%, " + height * 16 / 9 + "px) auto");
+    }
+
     // 计划与回复都贴在表单正上方。保留工具栏高度，仅盖住它，避免展开时移动输入框。
     function fitWorkspaceResultPanel() {
         const workspaceTop = workspace.slot.parentElement.getBoundingClientRect().top;
@@ -888,6 +917,8 @@ export function mountAiDialog({
         const room = Math.max(0, Math.floor(formTop - workspaceTop - gap - 8));
         nodes.plan.style.setProperty("--chronicle-result-tail", Math.max(0, dockBottom - formTop) + "px");
         nodes.plan.style.setProperty("--chronicle-result-room", room + "px");
+        const progressRoom = Math.max(0, Math.floor(dock.getBoundingClientRect().top - workspaceTop - gap - 8));
+        nodes.progress.style.setProperty("--chronicle-progress-room", progressRoom + "px");
     }
 
     // 根据 Dock 真实位置和 CSS 语义尺寸计算四个方向的可用空间。结果通过 dataset 与
@@ -899,6 +930,7 @@ export function mountAiDialog({
         }
         if (workspace) {
             fitWorkspaceComposer();
+            fitWorkspaceBackdrop();
             fitWorkspaceResultPanel();
             const availableWidth = rect.width;
             const planWidth = Math.min(availableWidth, dialog.panelWidth);
@@ -2324,9 +2356,21 @@ export function mountAiDialog({
         if (focus) {
             window.requestAnimationFrame(() => {
                 if (dialog.composerOpen === composerOpen && !focus.closest("[inert]")) {
-                    focus.focus({ preventScroll: !(workspace && nodes.plan.contains(focus)) });
+                    focus.focus({ preventScroll: true });
+                    if (workspace && nodes.plan.contains(focus)) revealWorkspacePlanControl(focus);
                 }
             });
+        }
+    }
+
+    // 聚焦确认键只滚动结果卡，不让浏览器连同背景和星盘一起滚动。
+    function revealWorkspacePlanControl(control) {
+        const pane = nodes.plan.getBoundingClientRect();
+        const target = control.getBoundingClientRect();
+        if (target.bottom > pane.bottom - 4) {
+            nodes.plan.scrollTop += target.bottom - pane.bottom + 4;
+        } else if (target.top < pane.top + 4) {
+            nodes.plan.scrollTop += target.top - pane.top - 4;
         }
     }
 
@@ -2414,9 +2458,12 @@ export function mountAiDialog({
         workspace?.stage.removeAttribute("data-assemble");
         workspaceComposerResize?.disconnect();
         workspace?.slot.style.removeProperty("--chronicle-composer-lift");
+        workspace?.slot.parentElement?.style.removeProperty("--chronicle-backdrop-size");
+        workspaceBackdropViewport = "";
         workspace = next;
         nodes.plan.style.removeProperty("--chronicle-result-tail");
         nodes.plan.style.removeProperty("--chronicle-result-room");
+        nodes.progress.style.removeProperty("--chronicle-progress-room");
         if (workspace) {
             nodes.composer.tabIndex = -1;
             // 首页舞台持续运行；输入、输入法及请求状态不得重新挂载盘面动画。
@@ -2923,6 +2970,7 @@ export function mountAiDialog({
         clearLater(dialog.popoverTimer);
         dialog.popoverTimer = later(() => {
             dialog.popoverTimer = null;
+            if (!["running", "completed"].includes(dialog.mode) || dialog.panelOpen) return;
             dialog.popoverOpen = true;
             renderProgress();
             updateSurfaces();
@@ -3972,6 +4020,7 @@ export function mountAiDialog({
             attachments.destroy();
             workspaceComposerResize?.disconnect();
             workspace?.slot.style.removeProperty("--chronicle-composer-lift");
+            workspace?.slot.parentElement?.style.removeProperty("--chronicle-backdrop-size");
             document.removeEventListener("keydown", onMorphKeyDown);
             window.removeEventListener("pagehide", stop);
             window.removeEventListener("resize", onWindowResize);
