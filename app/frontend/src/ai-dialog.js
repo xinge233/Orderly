@@ -621,8 +621,7 @@ export function mountAiDialog({
     const workspaceComposerEntry = dock.querySelector("#chronicle-composer-entry");
     let workspace = null;
     const workspaceComposerResize = typeof ResizeObserver === "function"
-        ? new ResizeObserver(fitWorkspaceComposer) : null;
-    let workspaceComposing = false;
+        ? new ResizeObserver(updateExpandedGeometry) : null;
     let workspaceFlight = null;
     let workspaceAnchorChanged = false;
     const timers = new Set();
@@ -875,6 +874,15 @@ export function mountAiDialog({
         else slot.style.removeProperty(key);
     }
 
+    // 对话记录在编辑区上方独立滚动；用工作区上边缘限高，避免打开面板时挤动编辑区或裁掉标题。
+    function fitWorkspaceChatPanel() {
+        const top = workspace.slot.parentElement.getBoundingClientRect().top;
+        const composerTop = dock.getBoundingClientRect().top;
+        const gap = cssPixels(getComputedStyle(dock).getPropertyValue("--space-3"), 12);
+        const room = Math.max(0, Math.floor(composerTop - top - gap - 8));
+        nodes.plan.style.setProperty("--chronicle-chat-room", room + "px");
+    }
+
     // 根据 Dock 真实位置和 CSS 语义尺寸计算四个方向的可用空间。结果通过 dataset 与
     // CSS 变量交给主题样式消费，确保展开面不越出视口、不覆盖 Dock 主体。
     function updateExpandedGeometry() {
@@ -884,6 +892,7 @@ export function mountAiDialog({
         }
         if (workspace) {
             fitWorkspaceComposer();
+            if (dialog.mode === "chatting") fitWorkspaceChatPanel();
             const availableWidth = rect.width;
             const planWidth = Math.min(availableWidth, dialog.panelWidth);
             nodes.plan.style.width = planWidth + "px";
@@ -1198,7 +1207,14 @@ export function mountAiDialog({
                 || dialog.chatTurns.length || running
             );
         }
-        syncWorkspaceDial();
+        if (workspace && dialog.mode === "chatting" && nodes.planList.childElementCount) {
+            // 读屏可辨认记录区；键盘用户也能单独滚动长回复。
+            nodes.planList.setAttribute("tabindex", "0");
+            nodes.planList.setAttribute("aria-label", "聊天记录");
+        } else {
+            nodes.planList.removeAttribute("tabindex");
+            nodes.planList.removeAttribute("aria-label");
+        }
         if (nodes.demoBadgeFull) {
             nodes.demoBadgeFull.textContent = configured
                 ? "API 已确认"
@@ -1953,8 +1969,8 @@ export function mountAiDialog({
         }
         if (dialog.chatError) rows.push(elementText("li", "ai-chat-message", dialog.chatError));
         nodes.planList.replaceChildren(...rows);
-        nodes.planList.scrollTop = nodes.planList.scrollHeight;
         updateSurfaces();
+        nodes.planList.scrollTop = nodes.planList.scrollHeight;
     }
 
     function renderPlan() {
@@ -2304,13 +2320,6 @@ export function mountAiDialog({
         }
     }
 
-    function syncWorkspaceDial() {
-        if (!workspace) return;
-        const idle = !workspaceComposing && !dialog.busy && !nodes.composerInput.value.length;
-        workspace.stage.toggleAttribute("data-idle", idle);
-        if (!idle) workspace.stage.removeAttribute("data-assemble");
-    }
-
     function cancelWorkspaceFlight() {
         if (!workspaceFlight) return;
         const flight = workspaceFlight;
@@ -2396,8 +2405,11 @@ export function mountAiDialog({
         workspaceComposerResize?.disconnect();
         workspace?.slot.style.removeProperty("--chronicle-composer-lift");
         workspace = next;
-        workspaceComposing = false;
+        nodes.plan.style.removeProperty("--chronicle-chat-room");
         if (workspace) {
+            // 首页舞台持续运行；输入、输入法及请求状态不得重新挂载盘面动画。
+            // 主题的三档动效仍由 CSS 决定。离开首页时清除舞台状态。
+            workspace.stage.setAttribute("data-idle", "");
             dock.dataset.workspace = "true";
             workspace.slot.append(dock);
             workspaceComposerResize?.observe(nodes.composer);
@@ -3784,15 +3796,6 @@ export function mountAiDialog({
     });
     nodes.composerForm.addEventListener("submit", onComposerSubmit);
     nodes.composerInput.addEventListener("keydown", onComposerKeyDown);
-    nodes.composerInput.addEventListener("input", syncWorkspaceDial);
-    nodes.composerInput.addEventListener("compositionstart", () => {
-        workspaceComposing = Boolean(workspace);
-        syncWorkspaceDial();
-    });
-    nodes.composerInput.addEventListener("compositionend", () => {
-        workspaceComposing = false;
-        syncWorkspaceDial();
-    });
     workspaceResult?.addEventListener("click", () => {
         setState({ panelOpen: true, focus: nodes.planClose });
     });
@@ -3938,7 +3941,6 @@ export function mountAiDialog({
             dialog.chatTaskAwaitingReply = false;
             openComposer();
             nodes.composerInput.value = String(text ?? "");
-            syncWorkspaceDial();
             nodes.composerInput.setSelectionRange(
                 nodes.composerInput.value.length,
                 nodes.composerInput.value.length

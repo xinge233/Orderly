@@ -473,6 +473,30 @@
         margin: var(--space-3) auto 0;
     }
 
+    /* 只有首页聊天记录抬到输入区上方。任务确认、进度及独立 AI 球沿用原位置。 */
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace][data-mode="chatting"] .ai-plan-panel {
+        position: absolute;
+        inset: auto 0 calc(100% + var(--space-3));
+        margin: 0 auto;
+        max-height: min(64svh, var(--chronicle-chat-room, 64svh));
+        overflow: hidden;
+        transform-origin: center bottom;
+    }
+
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace][data-mode="chatting"] .ai-plan-panel__head {
+        flex: none;
+    }
+
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace][data-mode="chatting"] .ai-plan-list {
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+    }
+
+    html[data-theme="living-chronicle"] .ai-dock[data-workspace][data-mode="chatting"] .ai-plan-list:focus-visible {
+        outline-offset: -2px;
+    }
+
     html[data-theme="living-chronicle"] .ai-dock[data-workspace] :is(.ai-plan-panel, .ai-progress-popover)[aria-hidden="true"] {
         display: none;
     }

@@ -108,10 +108,10 @@ test("artwork and motion stay active across viewport sizes", () => {
     assert.match(events, /matchMedia\("\(hover: hover\) and \(pointer: fine\)"\)/);
     assert.doesNotMatch(events, /min-(?:width|height)|hasFocus|visibilitychange|addEventListener\("(?:blur|focus|resize)"/);
     const dialog = readFileSync(new URL("../src/ai-dialog.js", import.meta.url), "utf8");
-    const syncDial = dialog.slice(dialog.indexOf("function syncWorkspaceDial()"), dialog.indexOf("function cancelWorkspaceFlight()"));
-    assert.match(syncDial, /const idle = !workspaceComposing && !dialog.busy && !nodes.composerInput.value.length/);
-    assert.doesNotMatch(syncDial, /document.hidden|hasFocus/);
-    assert.doesNotMatch(dialog, /"visibilitychange", syncWorkspaceDial/);
+    const mount = dialog.slice(dialog.indexOf("function setWorkspace("), dialog.indexOf("function leaveWorkspaceTheme("));
+    assert.match(mount, /workspace\.stage\.setAttribute\("data-idle", ""\)/);
+    assert.match(mount, /workspace\?\.stage\.removeAttribute\("data-idle"\)/);
+    assert.doesNotMatch(mount, /document.hidden|hasFocus|dialog.busy|composerInput.value/);
 });
 
 test("the chronicle composer distinguishes credential entry from task entry and keeps its row fixed", () => {
