@@ -112,7 +112,8 @@ test("覆盖和按钮反馈限在主题首页，聊天记录在布局更新后�
     assert.ok(css.includes(prefix + '[data-panel="open"] :is(\n        .ai-composer__toolbar,'));
     assert.match(dialog, /control\.inert = Boolean\(workspace && planOpen\)/);
     assert.match(dialog, /&& !\(workspace && memoryPending\)/);
-    assert.ok(dialog.includes("workspaceResult.hidden = !workspace || planOpen || memoryPending || !("));
+    assert.match(dialog, /workspaceResult\.hidden = planOpen \|\| memoryPending[\s\S]*?workspaceResultAvailable/);
+    assert.match(dialog, /const workspaceResultAvailable = workspace &&/);
     assert.match(dialog, /if \(workspace && dialog\.mode === "chatting" && nodes\.planList\.childElementCount\)/);
     assert.ok(css.includes("html[data-theme=\"living-chronicle\"] .ai-dock[data-workspace]:not([data-mode=\"chatting\"]) .ai-plan-panel__head {\n        position: sticky;"));
     const render = part("    function renderChat(", "    function renderPlan(");

@@ -183,6 +183,10 @@
                     <span>确认</span>
                 </button>
             </form>
+            <div class="ai-composer__followup">
+                <p class="ai-execution-receipt" id="ai-execution-receipt" role="status" aria-atomic="true"></p>
+                <button class="text-button" id="ai-chat-task-submit" type="button" hidden>按任务发送</button>
+            </div>
             <button class="chronicle-result" id="ai-workspace-result" type="button"
                     aria-controls="ai-plan-panel" hidden>查看 AI 结果</button>
         </section>
@@ -216,6 +220,7 @@
                     <span data-icon="shield" aria-hidden="true"></span>
                     <span>风险等级：只读</span>
                 </span>
+                <button class="text-button ai-task-cancel" id="ai-cancel-task" type="button" hidden>取消任务</button>
                 <button class="ai-run-button" id="ai-run-button" type="button">
                     <span data-icon="check-plain" aria-hidden="true"></span>
                     <span>执行</span>

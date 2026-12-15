@@ -697,6 +697,10 @@ async function bootstrap() {
             state.aiSettingsError = "";
         },
         onExecutionFinished: refreshAfterAiExecution,
+        onClearTaskNotice: () => {
+            const node = document.querySelector("#toast");
+            if (node?.dataset.feedbackSource === "ai-task-preview") hideToast(node);
+        },
         onNotice: (message, options) => toast(message, options)
     });
     bindSettingsDialog();
@@ -2634,7 +2638,7 @@ function applyAiModuleActivity(input) {
     }
 
     const moduleId = String(input?.moduleId ?? "").trim();
-    if (!moduleId || !["running", "success", "failure"].includes(phase)) {
+    if (!moduleId || !["running", "success", "failure", "settled"].includes(phase)) {
         return;
     }
     const activity = aiModuleActivities.get(moduleId) ?? {
@@ -2670,6 +2674,11 @@ function applyAiModuleActivity(input) {
     }
 
     clearAiModuleActivityTimers(activity);
+    if (phase === "settled") {
+        aiModuleActivities.delete(moduleId);
+        refreshAiModuleActivity(moduleId);
+        return;
+    }
     activity.phase = phase;
     aiModuleActivities.set(moduleId, activity);
     refreshAiModuleActivity(moduleId);

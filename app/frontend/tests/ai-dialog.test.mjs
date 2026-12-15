@@ -199,9 +199,11 @@ test("AI actions surface host failures and notify the framework after execution"
     const refreshEnd = app.indexOf("\n}", refreshStart);
     const refresh = app.slice(refreshStart, refreshEnd + 2);
 
-    assert.match(component, /mode: succeeded \? "completed" : "failed"/);
-    assert.match(component, /executionFailureMessage\(execution\)/);
-    assert.match(component, /notifyExecutionFinished\(execution\)/);
+    const receipt = between(component, "function finishExecution", "function cancelTask");
+    assert.match(receipt, /executionFailureMessage\(record\)/);
+    assert.match(receipt, /panelOpen: false/);
+    assert.doesNotMatch(receipt, /onNotice|popoverOpen: true/);
+    assert.match(receipt, /notifyExecutionFinished\(record\)/);
     assert.match(component, /onExecutionFinished = \(\) => \{\}/);
     assert.match(component, /rollback_failed: "回滚失败"/);
     assert.match(component, /failed_partially_rolled_back: "执行失败，部分动作未能回滚"/);
@@ -396,7 +398,7 @@ test("framework events are routed to the active AI invocation tracker", async ()
     assert.match(component, /handleInvocationEvent/);
     assert.match(component, /dialog\.invocationChain\.then/);
     assert.match(component, /dialog\.invocationSeen\.has\(key\)/);
-    assert.match(component, /onModuleActivity\(activity\)/);
+    assert.match(component, /onModuleActivity\(isExecutionStep[\s\S]*?phase: "settled" \} : activity\)/);
     assert.match(component, /onModuleActivity\(\{ phase: "reset" \}\)/);
     assert.match(app, /aiDialog\?\.handleInvocationEvent\?\.\(event\)/);
 });
@@ -755,7 +757,8 @@ test("AI outside clicks close the composer and panel without resetting the draft
     assert.doesNotMatch(outside, /collapseAndReset|clearPlan|preventDefault|focus:/);
     assert.match(outside, /dock\.contains\(event\.target\)/);
     assert.match(outside, /if \(workspace\) return;[\s\S]*?setState\(\{ composerOpen: false, panelOpen: false \}\)/);
-    assert.match(component, /if \(dialog\.mode === "completed"\) \{[\s\S]*?collapseAndReset\(\{ focusLauncher: false \}\);[\s\S]*?openComposer\(\{ pointerOffsetX \}\);/);
+    const launcher = between(component, "function onLauncherClick", "function onPlanCloseClick");
+    assert.match(launcher, /if \(dialog\.executionReceipt\) \{[\s\S]*?setState\(\{ composerOpen: true, panelOpen: false,/);
 });
 
 test("AI dialog motion follows every directory theme without system motion queries", async () => {
