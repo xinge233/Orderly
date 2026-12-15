@@ -49,7 +49,9 @@ test("module_fs uses host file-root authorization and tokenized reads", async ()
     assert.match(moduleSource, /make\("button", "fs-ui-ai-risk"\)/);
     assert.match(moduleSource, /function cycleAiRiskLevel\(\)/);
     assert.match(moduleSource, /aiRiskControl\.addEventListener\("click", cycleAiRiskLevel\)/);
-    assert.doesNotMatch(moduleSource, /fs-ui-ai-risk__select|make\("select"/);
+    assert.doesNotMatch(moduleSource, /fs-ui-ai-risk__select/);
+    // 搜索范围可使用原生选择器，风险档位仍必须走按钮及其确认流程。
+    assert.doesNotMatch(moduleSource.replace('const scope = make("select");', ""), /make\("select"/);
     assert.match(moduleSource, /label: "删除"/);
     assert.match(moduleSource, /requestAiRiskConfirmation/);
     assert.match(moduleSource, /以后切换 AI 风险上限时不再提醒/);
@@ -129,4 +131,26 @@ test("recursive search never represents incomplete or invalid results as definit
     for (const path of ["../secret", "/outside", "C:/outside", "D:\\other"]) {
         assert.throws(() => fileSearchSummary({ ...empty, entries: [{ path }], count: 1 }), /无效/);
     }
+});
+
+test("file browser has one search entry and keeps largest files as an authorized query only", async () => {
+    const manifest = JSON.parse(await readFile(
+        new URL("../../main/resources/orderly-modules/module_fs.json", import.meta.url), "utf8"
+    ));
+    const largest = manifest.queries.find((query) => query.id === "fs.largestFiles");
+    assert.deepEqual(largest.parameters.filter((item) => item.required).map((item) => item.name), ["rootId"]);
+    assert.deepEqual(largest.modelResultFields, ["sizes", "scanned", "skipped", "complete", "stopReason"]);
+    assert.doesNotMatch(source, /查找最大文件|fs\.largestFiles|搜索子目录|openFileSearch/);
+
+    const search = source.slice(source.indexOf("function createFileSearch("), source.indexOf("let shortcutSave"));
+    assert.equal(search.match(/type: "search"/g)?.length, 1);
+    assert.match(search, /scope\.setAttribute\("aria-label", "搜索范围"\)/);
+    assert.match(search, /scope\.append\(current, tree\)/);
+    assert.match(search, /if \(!recursive\(\)\) \{\s*state\.search = search\.value;\s*renderFileTable\(tableHost, summaryLine\);/);
+    assert.match(source, /当前目录 · 匹配 \$\{entries\.length\} \/ \$\{state\.entries\.length\} 项/);
+    const beforeSubmit = search.slice(0, search.indexOf('form.addEventListener("submit"'));
+    assert.doesNotMatch(beforeSubmit, /context\.query|requestSubmit|\.submit\(/);
+    assert.match(search, /form\.isConnected && recursive\(\) && selected && selected\.id === state\.activeRootId/);
+    assert.match(search, /await context\.query\("fs\.search", args\);\s*if \(scanId !== id \|\| !isCurrent\(\)\) return;/);
+    assert.match(search, /function updateScope\(\) \{\s*abandonScan\(\);/);
 });
