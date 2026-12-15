@@ -4236,16 +4236,15 @@ body.motion-preview-mode .main-content {
 }
 
 .history-recycle__disks {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    display: flex;
+    flex-wrap: wrap;
     gap: var(--space-4);
 }
 
-@media (max-width: 900px) {
-    .history-recycle__disks { grid-template-columns: minmax(0, 1fr); }
-}
-
 .history-recycle__disk {
+    /* 每行最多三盘；不足一行时均分空位，按实际可用宽度换行。 */
+    flex: 1 1 max(min(100%, 17rem), calc((100% - 2 * var(--space-4)) / 3));
+    box-sizing: border-box;
     min-width: 0;
     padding: var(--space-2) var(--space-3) var(--space-4);
     border-bottom: 1px solid var(--color-line);
@@ -4253,7 +4252,8 @@ body.motion-preview-mode .main-content {
 
 .history-recycle__chart {
     display: grid;
-    grid-template-columns: 1fr minmax(6rem, 8rem) 1fr;
+    grid-template-columns: minmax(0, 1fr) clamp(min(48%, 8rem), 36%, 11rem) minmax(0, 1fr);
+    overflow-wrap: anywhere;
     align-items: center;
     gap: var(--space-2);
     margin-block-start: var(--space-3);

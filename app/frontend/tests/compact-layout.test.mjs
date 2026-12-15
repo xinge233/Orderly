@@ -335,3 +335,16 @@ test("module mounting keeps the loading view until its resources are ready", asy
     assert.match(mount, /await loadModuleStyle\(module, styleUrl\);\s*if \(!isCurrent\(\)\) return;/);
     assert.match(mount, /const moduleScript = await import\(scriptUrl\);\s*if \(!isCurrent\(\)\) return;/);
 });
+
+test("回收站按盘卡片均分剩余宽度，按容器换行而非留空列", async () => {
+    const css = await read("../styles/app.css");
+    const list = css.match(/\.history-recycle__disks\s*\{([^}]+)\}/)?.[1] || "";
+    const disk = css.match(/\.history-recycle__disk\s*\{([^}]+)\}/)?.[1] || "";
+    const chart = css.match(/\.history-recycle__chart\s*\{([^}]+)\}/)?.[1] || "";
+    assert.match(list, /display:\s*flex;/);
+    assert.match(list, /flex-wrap:\s*wrap;/);
+    assert.match(disk, /flex:\s*1 1 max\(min\(100%, 17rem\), calc\(\(100% - 2 \* var\(--space-4\)\) \/ 3\)\)/);
+    assert.match(disk, /min-width:\s*0;/);
+    assert.match(chart, /clamp\(min\(48%, 8rem\), 36%, 11rem\)/);
+    assert.match(chart, /overflow-wrap:\s*anywhere;/);
+});
