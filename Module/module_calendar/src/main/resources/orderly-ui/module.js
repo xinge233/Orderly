@@ -200,10 +200,7 @@ export default async function mount(root, context) {
     const agendaHead = make("header", "calendar-concept-agenda-head");
     const agendaTitle = make("h2", "", "日程表");
     const agendaStatus = make("small");
-    const rulesButton = make("button", "calendar-secondary-button", "联动规则");
-    rulesButton.type = "button";
-    rulesButton.addEventListener("click", () => void openLocalRules().catch(showError));
-    agendaHead.append(agendaTitle, agendaStatus, rulesButton);
+    agendaHead.append(agendaTitle, agendaStatus);
     schedulePanel.append(scheduleHead, dateStrip, agendaHead, agenda);
 
     const todoDialog = createTodoDialog();
@@ -248,20 +245,8 @@ export default async function mount(root, context) {
     }
 
     await refreshData();
-    void refreshRuleNotice();
 
-    async function refreshRuleNotice() {
-        try {
-            const payload = await context.localRules();
-            if (!workspace.isConnected) return;
-            const pending = payload.items.filter((row) => row.plan).length;
-            const blocked = payload.items.filter((row) => row.status === "BLOCKED").length;
-            rulesButton.textContent = pending ? "待确认 " + pending : blocked ? "联动需检查 " + blocked : "联动规则";
-        } catch {
-            rulesButton.textContent = "检查联动规则";
-        }
-    }
-
+    // 保留逐次人工确认流程；打开日历时不读取规则角标，也不自动弹出面板。
     async function openLocalRules() {
         const dialog = make("dialog", "calendar-dialog calendar-local-rules");
         const body = make("section", "calendar-dialog-form");
@@ -302,7 +287,6 @@ export default async function mount(root, context) {
                 } finally {
                     busy = false;
                     await reload(note);
-                    void refreshRuleNotice();
                 }
             });
             footer.append(button);
@@ -351,7 +335,6 @@ export default async function mount(root, context) {
     }
 
     function handleFrameworkEvent(event) {
-        if (event?.type === "LOCAL_RULE" && event.moduleId === context.module.moduleId) void refreshRuleNotice();
         if (!workspace.isConnected) {
             cleanupDataRefresh();
             return;

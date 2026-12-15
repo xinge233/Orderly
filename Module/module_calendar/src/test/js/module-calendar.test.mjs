@@ -146,7 +146,7 @@ test("module_calendar publishes the reviewed single-rail agenda layout", async (
     assert.match(calendar, /now\.append\(clock, weatherLine\)/);
     assert.match(calendar, /scheduleHead\.append\(scheduleTitle, addEventButton, now\)/);
     assert.match(calendar, /const agendaHead = make\("header", "calendar-concept-agenda-head"\)/);
-    assert.match(calendar, /agendaHead\.append\(agendaTitle, agendaStatus, rulesButton\)/);
+    assert.match(calendar, /agendaHead\.append\(agendaTitle, agendaStatus\)/);
     assert.match(calendar, /scheduleTitle\.textContent = fullDate\(state\.selectedDate\)/);
     assert.match(calendar, /scheduleTitle\.append\(` · 星期\$\{selectedWeekday\}`\)/);
     assert.match(calendar, /appendAgendaSlots\(byHour\)/);
@@ -177,4 +177,13 @@ test("module_calendar fills spare desktop workspace height without changing hour
     assert.match(style, /\.calendar-concept \.calendar-agenda\s*\{[^}]*flex:\s*1 0 auto;[^}]*align-content:\s*stretch/);
     assert.match(style, /\.calendar-concept-slot\s*\{[^}]*min-height:\s*44px/);
     assert.match(frame, /\.main-content:has\([^{}\n]*\[data-module-layout="viewport"\][^{}\n]*\)\s*\{[^}]*padding-bottom:\s*var\(--space-10\)/);
+});
+
+test("日程表只保留标题和当日状态，不创建联动规则按钮或刷新角标", async () => {
+    const source = await readFile(new URL("../../main/resources/orderly-ui/module.js", import.meta.url), "utf8");
+    assert.match(source, /const agendaTitle = make\("h2", "", "日程表"\);/);
+    assert.doesNotMatch(source, /rulesButton|refreshRuleNotice|make\("button", [^\n]*"联动规则"/);
+    assert.match(source, /agendaStatus\.textContent = "这一天没有日程或待办。"/);
+    assert.match(source, /addEventButton\.addEventListener\("click", \(\) => openEventDialog\(\)\)/);
+    assert.match(source, /addTodoButton\.addEventListener\("click", \(\) => openTodoDialog\(\)\)/);
 });
