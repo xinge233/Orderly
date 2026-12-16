@@ -690,6 +690,10 @@ def test_file_module_context_accepts_500k_only_on_generator_stream():
 
     prompt = "\u8c03\u6574\u6587\u4ef6\u7ba1\u7406\u5668"
     payload = fit(prompt)
+    # Keep the regression above the old cap on both LF and CRLF checkouts.
+    if len(payload) <= 200_000:
+        prompt += "x" * (200_001 - len(payload))
+        payload = fit(prompt)
     assert 200_000 < len(payload) < 500_000
     assert json.loads(payload)["existingFiles"] == files
     for ch in ("x", "\u6d4b"):
