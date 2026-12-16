@@ -2548,10 +2548,15 @@ public class WorkspaceRuntime implements ModuleRuntime {
      * 非法名称在任何文件操作前失败；方法不创建目录或文件。</p>
      */
     private Path stateFile(String collection) {
-        if (collection == null || !collection.matches("[a-z][a-z0-9_-]{0,40}")) {
+        if (!validCollectionName(collection)) {
             throw new IllegalArgumentException("集合名称非法");
         }
         return stateRoot.resolve(collection + ".json");
+    }
+
+    /** Shared by runtime access and the candidate builder; this does not authorize any I/O. */
+    public static boolean validCollectionName(String collection) {
+        return collection != null && collection.matches("[a-z][a-z0-9_-]{0,40}");
     }
 
     /**

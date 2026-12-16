@@ -1870,10 +1870,13 @@ public class CodegenService {
                         .resolve(session.moduleId())
                         .normalize();
                 copyDirectory(workspace, buildRoot, true);
-                patchParentRelativePath(buildRoot.resolve("pom.xml"));
+                Path kernel = CandidateKernel.snapshot(buildRoot);
+                prepareBuildPom(buildRoot.resolve("pom.xml"), kernel);
                 try {
                     control.check();
                     jar = runMavenPackage(buildRoot, session.moduleId(), control);
+                    control.check();
+                    CandidateStateCheck.validate(buildRoot, kernel);
                     break;
                 } catch (CandidateCompileFailure error) {
                     control.check();
@@ -2557,7 +2560,8 @@ public class CodegenService {
         final String compilerKind;
 
         CandidateCompileFailure(CandidateDiagnostic diagnostic, String compilerKind) {
-            super("Java 编译失败：" + diagnostic.label() + " · " + compilerKind);
+            super(("COLLECTION_NAME".equals(diagnostic.rule()) ? "候选集合校验失败：" : "Java 编译失败：")
+                    + diagnostic.label() + " · " + compilerKind);
             this.diagnostic = diagnostic;
             this.compilerKind = compilerKind;
         }
@@ -3114,12 +3118,12 @@ public class CodegenService {
                 || name.equals("pom.xml");
     }
 
-    private void patchParentRelativePath(Path pom) {
+    private void prepareBuildPom(Path pom, Path kernel) {
         try {
             String text = Files.readString(pom, StandardCharsets.UTF_8);
             Files.writeString(
                     pom,
-                    normalizeGeneratedPom(text),
+                    kernelDependency(normalizeGeneratedPom(text), kernel),
                     StandardCharsets.UTF_8
             );
         } catch (IOException exception) {
@@ -3416,6 +3420,10 @@ public class CodegenService {
     }
 
     static String ensureKernelDependencyVersion(String pom) {
+        return kernelDependency(pom, null);
+    }
+
+    static String kernelDependency(String pom, Path hostKernel) {
         Matcher dependency = Pattern.compile(
                 "(?s)<dependency\\b[^>]*>.*?</dependency>"
         ).matcher(pom);
@@ -3424,6 +3432,12 @@ public class CodegenService {
             if (!elementValue(body, "groupId").equals("com.orderly")
                     || !elementValue(body, "artifactId").equals("orderly-kernel")) {
                 continue;
+            }
+            if (hostKernel != null) {
+                String pinned = "<dependency><groupId>com.orderly</groupId><artifactId>orderly-kernel</artifactId>"
+                        + "<version>${project.version}</version><scope>system</scope><systemPath>"
+                        + xmlEscape(hostKernel.toString()) + "</systemPath></dependency>";
+                return pom.substring(0, dependency.start()) + pinned + pom.substring(dependency.end());
             }
             Matcher version = Pattern.compile(
                     "(?s)<version\\b[^>]*>.*?</version>"
