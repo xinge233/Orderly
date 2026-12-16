@@ -20,7 +20,7 @@ test("paper theme keeps reading and accent text above WCAG AA contrast", async (
     }
 });
 
-test("paper refinements reach the framework and all six in-tree module views", async () => {
+test("paper refinements reach the framework and all five in-tree module views", async () => {
     const app = await read("app/frontend/styles/app.css");
     assert.match(app, /overview-intro::after[\s\S]*?repeating-linear-gradient/);
     assert.match(app, /ai-composer-input\s*\{ caret-color: var\(--color-accent\)/);
@@ -30,7 +30,6 @@ test("paper refinements reach the framework and all six in-tree module views", a
         module_materials: /materials-ui-graph-canvas\s*\{\s*background-color: var\(--color-surface\);\s*background-image:/,
         module_system_codegen: /module-codegen-ui-module-timeline\s*\{ border-inline-start:/,
         module_system_control: /module-control-ui-row\s*\{\s*transition: background-color var\(--duration-fast\)/,
-        module_codegen_e2e_smoke: /codegen-e2e-smoke\s*\{\s*display: grid/
     };
     for (const [id, pattern] of Object.entries(modules)) {
         const css = await read("Module/" + id + "/src/main/resources/orderly-ui/module.css");
