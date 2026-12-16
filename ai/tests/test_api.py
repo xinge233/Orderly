@@ -642,3 +642,78 @@ def test_model_stream_error_reports_type_without_upstream_message():
         "type": "error", "stage": "response_body", "errorType": "RemoteProtocolError",
     }
     assert "private upstream details" not in result.text
+
+
+def test_file_module_context_accepts_500k_only_on_generator_stream():
+    import importlib.util
+
+    repo = Path(__file__).resolve().parents[2]
+    source = repo / "Module/module_system_codegen/ai/codegen_agent.py"
+    spec = importlib.util.spec_from_file_location("generator_input_budget_test", source)
+    assert spec is not None and spec.loader is not None
+    agent = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(agent)
+
+    received = []
+
+    def upstream(request):
+        assert request.url.host == "example.com"
+        received.append(json.loads(request.content)["messages"][-1]["content"])
+        return httpx.Response(200, json={"choices": [
+            {"message": {"content": "offline-ok"}, "finish_reason": "stop"}
+        ]})
+
+    root = repo / "Module/module_fs"
+    resources = "src/main/resources/"
+    spi = resources + "META-INF/services/com.orderly.kernel.OrderlyModule"
+    impl = (root / spi).read_text(encoding="utf-8").strip().replace(".", "/")
+    paths = ["pom.xml", spi, resources + "orderly-modules/module_fs.json", "src/main/java/" + impl + ".java"]
+    paths.extend(resources + "orderly-ui/" + name for name in ("module.json", "module.js", "module.css"))
+    files = {key: (root / key).read_bytes().decode("utf-8") for key in paths}
+
+    def context(prompt):
+        schemas = {
+            "proposalSchema": "codegen-proposal-result.schema.json",
+            "moduleSchema": "module.schema.json",
+            "moduleUiSchema": "module-ui.schema.json",
+        }
+        return {
+            "request": {"mode": "module", "prompt": prompt, "targetModuleId": "module_fs",
+                        "motionTarget": "module", "themeId": ""},
+            "existingFiles": {}, "moduleCatalog": [],
+            **{key: json.loads((repo / "contracts" / name).read_text(encoding="utf-8"))
+               for key, name in schemas.items()},
+        }
+
+    def fit(prompt):
+        return agent._fit_user_message(context(prompt), files, "module", "module_fs", [])
+
+    prompt = "\u8c03\u6574\u6587\u4ef6\u7ba1\u7406\u5668"
+    payload = fit(prompt)
+    assert 200_000 < len(payload) < 500_000
+    assert json.loads(payload)["existingFiles"] == files
+    for ch in ("x", "\u6d4b"):
+        boundary = fit(prompt + ch * (500_000 - len(payload)))
+        assert len(boundary) == 500_000
+        with pytest.raises(agent.ProposalFailure, match="context_budget"):
+            fit(prompt + ch * (500_001 - len(payload)))
+
+    provider = OpenAICompatibleProvider(transport=httpx.MockTransport(upstream))
+    with TestClient(create_app(ipc_token=IPC_TOKEN, provider=provider)) as client:
+        settings = client.put("/v1/settings", headers=AUTH_HEADERS, json={
+            "mode": "CUSTOM", "apiKey": "test-only", "baseUrl": "https://example.com/v1", "model": "offline",
+        })
+        assert settings.status_code == 200
+        def send(endpoint, content):
+            return client.post(endpoint, headers=AUTH_HEADERS, json={
+                "systemPrompt": "offline only", "messages": [{"role": "user", "content": content}],
+            })
+        stream = "/v1/model/complete/stream"
+        for value in (payload, boundary):
+            response = send(stream, value)
+            assert response.status_code == 200
+            assert json.loads(response.text.splitlines()[-1])["content"] == "offline-ok"
+        assert received == [payload, boundary]
+        assert send(stream, boundary + "x").status_code == 400
+        assert send("/v1/model/complete", payload).status_code == 400
+        assert len(received) == 2

@@ -143,7 +143,14 @@ class ModelCompletionRequest(CamelModel):
 ModelSource = Literal["global", "module"]
 
 
+class CodegenStreamMessage(ModelMessage):
+    """Larger input for the internal generator stream only."""
+
+    content: str = Field(min_length=1, max_length=500_000)
+
+
 class ModelStreamRequest(ModelCompletionRequest):
+    messages: list[CodegenStreamMessage] = Field(min_length=1, max_length=8)
     model_source: ModelSource = "global"
     model: str | None = Field(default=None, max_length=512)
     reasoning_effort: str | None = None
