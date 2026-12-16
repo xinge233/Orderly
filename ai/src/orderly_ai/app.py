@@ -82,7 +82,7 @@ def create_app(
     app = FastAPI(
         lifespan=lifespan,
         title="Orderly AI",
-        version="0.1.0",
+        version="1.0.0",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
