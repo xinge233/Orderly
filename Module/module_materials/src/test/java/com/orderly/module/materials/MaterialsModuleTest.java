@@ -64,6 +64,25 @@ class MaterialsModuleTest {
     }
 
     @Test
+    void reportsTheStoredFileAndCategoryOnlyAfterReviewedCopy() {
+        ModuleInvocation call = invocation("materials.importFile", Map.of(
+                "rootId", "private-root", "path", "私有目录/2026 高数期末 A 卷.pdf",
+                "title", "另外起的标题", "category", "高数"
+        ));
+        when(runtime.copyReviewedOriginal(eq(call), any(), any(Path.class))).thenAnswer(request -> {
+            Files.writeString(request.<Path>getArgument(2), "%PDF-1.4");
+            return "private-copy-proof";
+        });
+
+        ModuleResult result = module.execute(call, runtime);
+        assertThat(result.message()).isEqualTo("已将《2026 高数期末 A 卷.pdf》复制导入「高数」，原件已保留。");
+        assertThat(result.output()).containsEntry("originalIdentity", "private-copy-proof")
+                .containsEntry("fileName", "2026 高数期末 A 卷.pdf").containsEntry("category", "高数");
+        assertThat(runtime.readItems(MaterialsModule.ITEMS)).singleElement()
+                .satisfies(row -> assertThat(row).containsEntry("title", "另外起的标题"));
+    }
+
+    @Test
     void createsCalendarMarkdownAndRollsBackOnlyItsOwnRecord() throws IOException {
         ModuleInvocation create = invocation("materials.createCalendarMarkdown", Map.of(
                 "title", "设计 <评审>", "category", "会议",

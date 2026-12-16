@@ -141,7 +141,7 @@ try {
             await checkFiles(["占位.txt"]);
             const completed = await confirmWithHistory();
             assert.equal(completed.status, "COMPLETED");
-            await afterReceipt("completed", "执行完成");
+            await afterReceipt("completed", "已创建目录：合成完成-" + surface);
             await checkFiles(["占位.txt", "合成完成-" + surface]);
             assert.equal(await chat.getAttribute("aria-pressed"), "true");
             assert.equal(await result.isVisible(), true);
@@ -169,8 +169,45 @@ try {
             await afterReceipt("failed", "执行失败");
             await checkFiles(["占位.txt", "合成完成-" + surface]);
             assert.equal(confirmed(), 2);
+
+            // Verify the actual result of the reviewed copy, not the preview or the model's suggested title.
+            const fromChat = surface === "dock";
+            if (fromChat) await chat.click();
+            const goal = "请将高数验收样本中的《2026 高数期末 A 卷.pdf》复制导入「高数」，保留原件，先让我确认。";
+            const readCopies = async () => {
+                const response = await fetch(new URL("/api/modules/module_materials/query/materials.list", target));
+                assert.equal(response.status, 200);
+                return (await response.json()).items;
+            };
+            const before = await readCopies();
+            const requested = page.waitForResponse(r => new URL(r.url()).pathname === "/api/ai/turns"
+                && r.request().method() === "POST");
+            await use(goal, fromChat);
+            const proposal = await (await requested).json();
+            assert.equal(proposal.kind, "PLAN", proposal.message);
+            assert.equal(proposal.plan.status, "PREVIEW");
+            assert.equal(proposal.plan.steps.length, 1);
+            assert.equal(proposal.plan.steps[0].arguments.path, "2026/2026 高数期末 A 卷.pdf");
+            await execute.waitFor({ state: "visible" });
+            assert.deepEqual(await readCopies(), before);
+            assert.equal(confirmed(), 2);
+            if (screenshotDirectory) await page.screenshot({ path: screenshotDirectory + "/" + surface + "-copy-plan.png" });
+            const copied = await confirmWithHistory();
+            assert.equal(copied.status, "COMPLETED");
+            assert.equal(copied.steps.length, 1);
+            assert.equal(copied.steps[0].actionId, "materials.importFile");
+            assert.equal(copied.steps[0].status, "COMPLETED");
+            assert.equal(copied.steps[0].output.fileName, "2026 高数期末 A 卷.pdf");
+            assert.equal(copied.steps[0].output.category, "高数");
+            assert.equal((await readCopies()).length, before.length + 1);
+            const expected = "已将《2026 高数期末 A 卷.pdf》复制导入「高数」，原件已保留。";
+            await afterReceipt("completed", expected);
+            assert.equal(await receipt.innerText(), expected);
+            assert.equal(await (fromChat ? chat : task).getAttribute("aria-pressed"), "true");
+            assert.equal(confirmed(), 3);
+            if (screenshotDirectory) await page.screenshot({ path: screenshotDirectory + "/" + surface + "-copy.png" });
             assert.equal(errors.length, 0, errors.join("\n"));
-            checked.push({ surface, queries: 1, clarification: true, cancelled: true, completed: true,
+            checked.push({ surface, queries: 3, copyReceipt: expected, clarification: true, cancelled: true, completed: true,
                 failed: failed.status, endStateUnchangedAfterFailure: true, successfulExecutionId: completed.executionId });
             const rollback = await fetch(new URL("/api/executions/" + encodeURIComponent(completed.executionId) + "/rollback", target), {
                 method: "POST"

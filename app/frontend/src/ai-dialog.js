@@ -414,19 +414,68 @@ export function executionSucceeded(execution) {
         return false;
     }
     const steps = Array.isArray(execution?.steps) ? execution.steps : [];
-    return !steps.some((step) =>
-        [
-            "failed",
-            "failed_partially_rolled_back",
-            "failed_rolled_back",
-            "partially_rolled_back",
-            "rejected",
-            "rollback_failed",
-            "rolled_back"
-        ].includes(
-            normalizeExecutionStatus(step?.status)
-        )
-    );
+    return steps.every(stepCompleted);
+}
+
+function stepCompleted(step) {
+    return ["completed", "success", "succeeded"].includes(normalizeExecutionStatus(step?.status));
+}
+
+// 仅显示模块的单行用户提示。不展开参数、快照或原始输出，也不将路径、凭据、JSON 带到输入框。
+function receiptText(value) {
+    if (typeof value !== "string") return "";
+    const text = value.trim();
+    if (text.length > 400 || /[\p{Cc}\p{Cf}\u2028\u2029{}]|^\[/u.test(text)) return "";
+    if (/\\|[a-z]:\/|(?:^|[\s"':：=「《“(（])\/|\/\/|\/(?:home|Users|private|tmp|var)\//iu.test(text)) return "";
+    if (/\b(?:api[_-]?key|token|password|authorization)\s*[:=：]|\bbearer\s+|\bsk-[\w-]{8,}|\b[a-f0-9]{64}\b/iu.test(text)) return "";
+    return text.replace(/[。；]+$/u, "");
+}
+
+function completedDetails(completed) {
+    const parts = completed.slice(0, 3).map((step) => {
+        const title = receiptText(step.title);
+        return receiptText(step.message) || (title ? `已完成「${title}」` : "");
+    }).filter(Boolean);
+    if (completed.length > 3) parts.push(`其余 ${completed.length - 3} 个动作见历史记录`);
+    return parts.length ? `${parts.join("；")}。` : "";
+}
+
+/** 已回滚的步骤仍保留原成功摘要。先核对终态，再决定哪些步骤可以显示。 */
+export function buildExecutionReceipt(record, { label = "AI 计划", error } = {}) {
+    if (error) {
+        const reason = receiptText(error) || "宿主请求异常";
+        return { status: "failed", summary: `${label}未能确认执行结果：${reason}。如已提交，可在历史中核对。` };
+    }
+    const steps = Array.isArray(record?.steps) ? record.steps : [];
+    const status = normalizeExecutionStatus(record?.status);
+    const completed = steps.filter(stepCompleted);
+    const count = steps.length ? `（${completed.length}/${steps.length} 个动作）` : "";
+    if (executionSucceeded(record)) {
+        const detail = completedDetails(completed);
+        const head = steps.length === 1 && detail ? "" : `${label}执行完成${count}。`;
+        return { status: "completed", summary: head + detail };
+    }
+
+    const rolledBack = steps.filter((step) => normalizeExecutionStatus(step?.status) === "rolled_back").length;
+    const rollbackFailed = ["failed_partially_rolled_back", "partially_rolled_back", "rollback_failed"].includes(status)
+        || steps.some((step) => normalizeExecutionStatus(step?.status) === "rollback_failed");
+    const reason = receiptText(executionFailureMessage(record, false));
+    let summary;
+    if (rollbackFailed) {
+        summary = "回滚未全部成功，请在历史记录中核对当前状态。";
+    } else if (status === "rolled_back" || rolledBack > 0) {
+        const prefix = status === "failed_rolled_back" ? "执行失败，" : "";
+        summary = `${prefix}已回滚${rolledBack ? ` ${rolledBack} 个动作` : ""}。`;
+    } else if (["cancelled", "canceled"].includes(status)) {
+        return { status: "cancelled", summary: "任务已取消。" + completedDetails(completed) };
+    } else if (status === "partial") {
+        summary = `仅部分完成${count}。` + completedDetails(completed);
+    } else if (["failed_rolled_back", "failed", "rejected"].includes(status)) {
+        summary = status === "rejected" ? "执行被拒绝。" : "执行失败。";
+    } else {
+        summary = "未能确认执行结果，请在历史记录中核对。";
+    }
+    return { status: "failed", summary: label + summary + (reason ? `原因：${reason}。` : "") };
 }
 
 /**
@@ -435,9 +484,10 @@ export function executionSucceeded(execution) {
  * 副作用：无。
  *
  * @param {object | null} execution 执行记录
+ * @param {boolean} fallback 未收到明确错误时是否使用状态说明
  * @returns {string} 可展示原因
  */
-export function executionFailureMessage(execution) {
+export function executionFailureMessage(execution, fallback = true) {
     const steps = Array.isArray(execution?.steps) ? execution.steps : [];
     const failed = steps.find((step) =>
         [
@@ -452,6 +502,7 @@ export function executionFailureMessage(execution) {
     if (failed?.message) {
         return String(failed.message);
     }
+    if (!fallback) return "";
     const labels = {
         failed: "执行失败",
         failed_partially_rolled_back: "执行失败，部分动作未能回滚",
@@ -3346,15 +3397,7 @@ export function mountAiDialog({
 
     function finishExecution(record, { label, error } = {}) {
         onClearTaskNotice();
-        const succeeded = !error && executionSucceeded(record);
-        const steps = Array.isArray(record?.steps) ? record.steps : [];
-        const count = steps.filter((step) => normalizeExecutionStatus(step?.status) === "completed").length;
-        const summary = error
-            ? `${label}未能确认执行结果：${error}。如已提交，可在历史中核对。`
-            : succeeded
-                ? `${label}执行完成${steps.length ? `（${count}/${steps.length} 个动作）` : ""}。`
-                : `${label}执行失败：${executionFailureMessage(record)}`;
-        const receipt = { status: succeeded ? "completed" : "failed", summary };
+        const receipt = buildExecutionReceipt(record, { label, error });
         const fromChat = dialog.conversationMode === "chat";
         const focus = dialog.composerOpen && nodes.plan.contains(document.activeElement)
             ? nodes.composerInput : null;
@@ -3368,7 +3411,7 @@ export function mountAiDialog({
             dialog.chatTurns = [...dialog.chatTurns, { receipt }].slice(-6);
         }
         setState({
-            mode: fromChat ? "chatting" : receipt.status,
+            mode: fromChat ? "chatting" : receipt.status === "cancelled" ? "composing" : receipt.status,
             panelOpen: false,
             focus
         });

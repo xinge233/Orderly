@@ -9,11 +9,16 @@ import re
 import subprocess
 
 from evals import workflow_host as wh
+from evals.workflow_fixtures import pdf_fixture
+
+EXAM = "2026 高数期末 A 卷.pdf"
 
 
 class FixtureProvider:
     def __init__(self):
         self.root_id = ""
+        self.exam_root = ""
+        self.copies = 0
         self.calls = []
 
     async def complete(self, config, system_prompt, messages, timeout_seconds=None):
@@ -35,6 +40,20 @@ class FixtureProvider:
             result = {"kind": "VIEW", "message": "合成查询结果", "view": {
                 "sourceQuery": 1, "layout": "text", "title": "合成查询结果",
                 "fields": [{"key": "count", "label": "条目数", "format": "number"}]}}
+        elif text.startswith("请将高数验收样本中的"):
+            result = {"kind": "QUERY", "message": "查找试卷与分类", "queries": [
+                wh.query("fs.search", rootId=self.exam_root, keyword=EXAM),
+                wh.query("materials.categories"),
+            ]}
+        elif '"queryId":"fs.search"' in text:
+            facts = json.loads(text.strip().splitlines()[-1])
+            found = wh.payload(facts, "fs.search")
+            assert found["complete"] and [item["name"] for item in found["entries"]] == [EXAM]
+            wh.payload(facts, "materials.categories")
+            self.copies += 1
+            result = wh.plan(wh.action("materials.importFile", rootId=self.exam_root,
+                                       path=found["entries"][0]["path"], category="高数",
+                                       title="复习资料" + str(self.copies)))
         elif match := re.fullmatch(r"合成(取消|写入|失败) (home|dock)", text):
             kind, surface = match.groups()
             path = {"取消": f"未执行-{surface}", "写入": f"合成完成-{surface}",
@@ -72,6 +91,12 @@ def run():
                 "confirmed": True, "path": str(workspace), "label": "合成工作区",
                 "allowWrite": True, "allowDelete": False,
             }, header="authorize-file-root")["root"]["id"]
+            fixture.exam_root = host.root("高数验收样本", False)
+            folder = host.work / "高数验收样本" / "2026"
+            folder.mkdir()
+            source = {EXAM: pdf_fixture(), "2026 高数期末 B 卷.pdf": pdf_fixture() + b"%B"}
+            for filename, content in source.items():
+                (folder / filename).write_bytes(content)
             args = ["node", str(wh.REPO / "app/frontend/tests/ai-chat-task.browser.mjs"),
                     str(host.client.base_url).removesuffix("/api/") + "/",
                     fixture.root_id, str(options.browser)]
@@ -92,7 +117,16 @@ def run():
             subprocess.run(args, env=env, cwd=wh.REPO, stdin=subprocess.DEVNULL, check=True, timeout=150)
             assert [p.name for p in workspace.iterdir()] == [sentinel.name]
             assert sentinel.read_bytes() == b"unchanged"
-            assert len(fixture.calls) == 14, len(fixture.calls)
+            assert {file.name: file.read_bytes() for file in folder.iterdir()} == source
+            originals = (host.work / "data/workspace/modules/module_materials").resolve()
+            copies = host.read("materials.list")["items"]
+            assert len(copies) == 2
+            for item in copies:
+                assert (item["fileName"], item["category"], item["status"]) == (EXAM, "高数", "ACTIVE")
+                stored = (originals / item["storagePath"]).resolve()
+                assert stored.is_relative_to(originals) and stored.read_bytes() == source[EXAM]
+            # 每个入口新增一次查询和一次基于查询结果的计划；确认后的回执不应调用模型。
+            assert len(fixture.calls) == 18, len(fixture.calls)
     finally:
         wh.create_app = original
 

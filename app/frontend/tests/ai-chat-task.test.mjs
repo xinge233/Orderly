@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { executionFailureMessage, executionSucceeded } from "../src/ai-dialog.js";
+import { buildExecutionReceipt } from "../src/ai-dialog.js";
 
 const source = await readFile(new URL("../src/ai-dialog.js", import.meta.url), "utf8");
 function section(start, end) {
@@ -44,8 +44,7 @@ function fixture(conversationMode = "chat") {
             return answers.shift();
         },
         getModules: () => [{ moduleId: "module_fs", actions: [{ id: "fs.mkdir", title: "创建目录", risk: "WRITE" }] }],
-        executionSucceeded, executionFailureMessage,
-        normalizeExecutionStatus: (value) => String(value ?? "").toLowerCase(),
+        buildExecutionReceipt,
         normalizeAiQueryResponse: () => ({ valid: true, queries: [{}], status: "OK" }),
         async confirmAiPlan(id) {
             confirmed.push({ id });
@@ -212,4 +211,62 @@ test("新对话清空任务和聊天后一定恢复可输入态，不丢失失�
         assert.equal(nodes.composerInput.value, reject ? "保留原草稿" : "");
         assert.equal(scopes.has("chat-task"), reject);
     }
+});
+
+const imported = {
+    status: "COMPLETED", title: "从授权目录导入原件",
+    message: "已将《2026 高数期末 A 卷.pdf》复制导入「高数」，原件已保留。",
+    arguments: { title: "并非文件名", path: "机密目录/原件.pdf" },
+    output: { originalIdentity: "仅供回滚", storagePath: "不要曝光" },
+    snapshot: { content: "私密正文" }
+};
+
+test("单步最终回复只用已完成动作的摘要，不从提案、原始输出或快照猜细节", () => {
+    const receipt = buildExecutionReceipt({ status: "COMPLETED", steps: [imported] });
+    assert.deepEqual(receipt, { status: "completed", summary: imported.message });
+    for (const message of ["", null, { title: "无效" }, '{"content":"私密正文"}', "故障\n另起一行",
+        "位于 D:\\private\\file", "位置：/Users/private/file", "文件位于/home/name/secret", "file:///tmp/notes", "\\private\\raw", "\\\\host\\share", "apiKey=xyz", "Bearer abc",
+        "a".repeat(401)]) {
+        const result = buildExecutionReceipt({ status: "COMPLETED", steps: [{ ...imported, message }] });
+        assert.equal(result.summary, "已完成「从授权目录导入原件」。");
+    }
+});
+
+test("多个动作按实际执行顺序说明，长计划有界；仅部分完成时不声称其余动作成功", () => {
+    const scheduled = { status: "COMPLETED", message: "已创建日程：复习" };
+    const steps = [imported, scheduled];
+    const result = buildExecutionReceipt({ status: "COMPLETED", steps });
+    assert.match(result.summary, /2\/2.*A 卷\.pdf.*高数.*保留；已创建日程：复习。$/);
+    assert.match(buildExecutionReceipt({ status: "COMPLETED", steps: [...steps, ...steps] }).summary, /其余 1 个动作见历史/);
+    const partial = buildExecutionReceipt({ status: "PARTIAL", steps: [imported, { status: "FAILED", message: "同名冲突" }] });
+    assert.equal(partial.status, "failed");
+    assert.match(partial.summary, /仅部分完成.*1\/2.*A 卷\.pdf.*同名冲突/);
+});
+
+test("已回滚、回滚失败、取消或状态矛盾时，不能把保留在执行记录里的旧消息当作成功", () => {
+    const failed = { status: "FAILED", message: "目标已被占用" };
+    const undone = { ...imported, status: "ROLLED_BACK" };
+    const results = [
+        ["FAILED_ROLLED_BACK", [undone, failed], /执行失败，已回滚 1 个动作。原因：目标已被占用/],
+        ["FAILED_PARTIALLY_ROLLED_BACK", [undone, { status: "ROLLBACK_FAILED", message: "回退冲突" }], /回滚未全部成功.*回退冲突/],
+        ["ROLLED_BACK", [undone], /已回滚/],
+        ["CANCELLED", [{ ...imported, status: "WAITING" }], /任务已取消/],
+        ["COMPLETED", [imported, { status: "RUNNING" }], /未能确认/],
+        ["COMPLETED", [imported, failed], /未能确认.*目标已被占用/],
+        ["FAILED", [failed], /执行失败.*目标已被占用/]
+    ];
+    for (const [status, steps, expected] of results) {
+        const receipt = buildExecutionReceipt({ status, steps });
+        assert.notEqual(receipt.status, "completed");
+        assert.match(receipt.summary, expected);
+        assert.doesNotMatch(receipt.summary, /原件已保留|复制导入|A 卷|执行完成/);
+    }
+});
+
+test("直接动作和确认请求异常同样只展示安全的文字，不泄露宿主诊断位置", () => {
+    const success = buildExecutionReceipt({ status: "COMPLETED", steps: [imported] }, { label: "AI 动作" });
+    assert.equal(success.summary, imported.message);
+    const failure = buildExecutionReceipt(null, { error: "拒绝访问 C:\\Users\\name\\私人文件.pdf" });
+    assert.match(failure.summary, /未能确认执行结果.*历史/);
+    assert.doesNotMatch(failure.summary, /Users|私人/);
 });

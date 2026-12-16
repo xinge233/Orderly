@@ -200,7 +200,7 @@ test("AI actions surface host failures and notify the framework after execution"
     const refresh = app.slice(refreshStart, refreshEnd + 2);
 
     const receipt = between(component, "function finishExecution", "function cancelTask");
-    assert.match(receipt, /executionFailureMessage\(record\)/);
+    assert.match(receipt, /buildExecutionReceipt\(record, \{ label, error \}\)/);
     assert.match(receipt, /panelOpen: false/);
     assert.doesNotMatch(receipt, /onNotice|popoverOpen: true/);
     assert.match(receipt, /notifyExecutionFinished\(record\)/);

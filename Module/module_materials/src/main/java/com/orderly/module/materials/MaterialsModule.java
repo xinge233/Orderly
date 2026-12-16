@@ -204,9 +204,11 @@ public final class MaterialsModule implements OrderlyModule {
                 required(invocation, "category"), "", List.of(), "",
                 target -> identity.set(runtime.copyReviewedOriginal(invocation, spec, target)), "原件已导入：");
         var row = nestedMap(result.output(), "item");
-        return new ModuleResult(result.message(), Map.of(
+        // 只在宿主逐字节复制和资料登记都完成后说明结果。显示登记的文件名，不用可改名的标题或源路径。
+        String receipt = "已将《" + row.get("fileName") + "》复制导入「" + row.get("category") + "」，原件已保留。";
+        return new ModuleResult(receipt, Map.of(
                 "id", row.get("id"), "title", row.get("title"), "category", row.get("category"),
-                "fileName", name, "sizeBytes", row.get("sizeBytes"), "updatedAt", row.get("updatedAt"),
+                "fileName", row.get("fileName"), "sizeBytes", row.get("sizeBytes"), "updatedAt", row.get("updatedAt"),
                 "originalIdentity", identity.get()));
     }
 
