@@ -78,6 +78,14 @@ namespace Orderly.Desktop
                     ),
                     "preview path restricted to application root"
                 );
+                Check(failures, NavigationPolicy.IsMainDocument(options.Url, options.Url),
+                    "desktop exit accepts main document");
+                Check(failures, !NavigationPolicy.IsMainDocument(
+                    new Uri("http://127.0.0.1:18080/module/frame"), options.Url),
+                    "desktop exit refuses module document");
+                Check(failures, !NavigationPolicy.IsMainDocument(
+                    new Uri("http://127.0.0.1:18081/"), options.Url),
+                    "desktop exit refuses preview origin");
                 Reject(failures, "https://127.0.0.1:18080/");
                 Reject(failures, "http://localhost:18080/");
                 Reject(failures, "file:///C:/Windows/win.ini");

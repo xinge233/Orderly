@@ -27,6 +27,7 @@ namespace Orderly.Desktop
         private long lastReminderSequence;
         private bool everHealthy;
         private bool closingRequested;
+        private bool schedulingStarted;
         private int healthFailures;
 
         public MainForm(LaunchOptions options, HostActivation activation)
@@ -67,11 +68,13 @@ namespace Orderly.Desktop
             {
                 WindowsScheduledNotificationService.CleanupStale(options.DataRoot);
                 await InitializeWebViewAsync();
+                if (closingRequested || allowClose || IsDisposed || Disposing) return;
                 healthTimer.Start();
                 reminderTimer.Start();
             }
             catch (Exception exception)
             {
+                if (closingRequested || allowClose || IsDisposed || Disposing) return;
                 DiagnosticLog.Write(options.DataRoot, "WebView2 initialization failed: " + exception);
                 MessageBox.Show(
                     this,
@@ -119,6 +122,15 @@ namespace Orderly.Desktop
             core.Settings.IsGeneralAutofillEnabled = false;
             core.Settings.IsPasswordAutosaveEnabled = false;
 
+            // Only an explicit exit signal is supported. No commands, URLs or arguments.
+            core.WebMessageReceived += DesktopExitRequested;
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(
+                "(function(){if(window!==window.top || location.origin!=='"
+                + options.Url.GetLeftPart(UriPartial.Authority)
+                + "' || !['/','/index.html'].includes(location.pathname))return;"
+                + "Object.defineProperty(window,'orderlyRequestDesktopExit',{value:()=>"
+                + "window.chrome.webview.postMessage('orderly:desktop-exit:v1')});})();"
+            );
             core.NavigationStarting += NavigationStarting;
             core.NewWindowRequested += NewWindowRequested;
             core.PermissionRequested += PermissionRequested;
@@ -126,6 +138,21 @@ namespace Orderly.Desktop
             core.ProcessFailed += ProcessFailed;
             core.Navigate(options.Url.AbsoluteUri);
             everHealthy = true;
+        }
+
+        private void DesktopExitRequested(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            Uri source;
+            Uri current;
+            if (!closingRequested && !allowClose
+                && e.WebMessageAsJson == "\"orderly:desktop-exit:v1\""
+                && Uri.TryCreate(e.Source, UriKind.Absolute, out source)
+                && Uri.TryCreate(webView.CoreWebView2.Source, UriKind.Absolute, out current)
+                && NavigationPolicy.IsMainDocument(source, options.Url)
+                && NavigationPolicy.IsMainDocument(current, options.Url))
+            {
+                BeginInvoke(new Action(Close));
+            }
         }
 
         private void NavigationStarting(
@@ -202,7 +229,7 @@ namespace Orderly.Desktop
             }
         }
 
-        private async void MainFormClosing(object sender, FormClosingEventArgs e)
+        private void MainFormClosing(object sender, FormClosingEventArgs e)
         {
             if (allowClose)
             {
@@ -215,11 +242,46 @@ namespace Orderly.Desktop
             }
 
             closingRequested = true;
+            healthTimer.Stop();
             reminderTimer.Stop();
+            BeginInvoke(new Action(FinishClose));
+        }
+
+        private async void FinishClose()
+        {
+            try
+            {
+                await FinishCloseAsync();
+            }
+            catch (Exception exception)
+            {
+                DiagnosticLog.Write(options.DataRoot, "Shutdown failed: " + exception);
+                CancelClose("归序未能安全退出。请稍后重试。");
+            }
+        }
+
+        private async Task FinishCloseAsync()
+        {
+            ShutdownRequestResult readiness = await ShutdownClient.CheckReadinessAsync(options.Url);
+            // A refused loopback connection means there is no HTTP listener to shut down.
+            // Do not strand the shell; timeouts and explicit 409 responses do NOT take this path.
+            if (readiness == ShutdownRequestResult.NoListener)
+            {
+                allowClose = true;
+                Close();
+                return;
+            }
+            if (readiness != ShutdownRequestResult.Accepted)
+            {
+                CancelClose(ShutdownClient.UserMessage(readiness));
+                return;
+            }
+            Hide();
             WindowsScheduledNotificationService scheduledNotifications =
                 new WindowsScheduledNotificationService();
             try
             {
+                schedulingStarted = true;
                 ScheduleResult schedule = await scheduledNotifications.SchedulePendingAsync(
                     options.Url,
                     options.DataRoot,
@@ -227,6 +289,7 @@ namespace Orderly.Desktop
                 );
                 if (schedule.TotalCount > schedule.ScheduledCount)
                 {
+                    ShowForCloseDialog();
                     MessageBox.Show(
                         this,
                         "Reminder count exceeds the current 30-day/100-item close schedule limit. "
@@ -236,6 +299,7 @@ namespace Orderly.Desktop
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Warning
                     );
+                    Hide();
                 }
             }
             catch (Exception exception)
@@ -244,6 +308,7 @@ namespace Orderly.Desktop
                     options.DataRoot,
                     "Scheduled reminder registration failed: " + exception
                 );
+                ShowForCloseDialog();
                 DialogResult cancelClose = MessageBox.Show(
                     this,
                     "Orderly could not register reminders for the closed state.\r\n\r\n"
@@ -256,40 +321,61 @@ namespace Orderly.Desktop
                 );
                 if (cancelClose == DialogResult.Yes)
                 {
-                    WindowsScheduledNotificationService.CleanupStale(options.DataRoot);
-                    reminderTimer.Start();
-                    closingRequested = false;
+                    CancelClose(null);
                     return;
                 }
+                Hide();
             }
 
             ShutdownRequestResult result = await ShutdownClient.RequestAsync(options.Url);
-            if (result == ShutdownRequestResult.Accepted
-                || result == ShutdownRequestResult.Unavailable)
+            if (result == ShutdownRequestResult.Accepted || result == ShutdownRequestResult.NoListener)
             {
                 allowClose = true;
                 Close();
                 return;
             }
 
-            WindowsScheduledNotificationService.CleanupStale(options.DataRoot);
-            reminderTimer.Start();
-            closingRequested = false;
-            string message = result == ShutdownRequestResult.ExecutionInProgress
-                ? "A task is still running. Wait for it to finish before closing Orderly."
-                : "Orderly could not confirm a safe shutdown.";
-            MessageBox.Show(
-                this,
-                message,
-                "Orderly",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Warning
-            );
+            CancelClose(ShutdownClient.UserMessage(result));
+        }
+
+        private void CancelClose(string message)
+        {
+            if (IsDisposed || Disposing) return;
+            ShowForCloseDialog();
+            try
+            {
+                if (schedulingStarted) WindowsScheduledNotificationService.CleanupStale(options.DataRoot);
+            }
+            catch (Exception exception)
+            {
+                DiagnosticLog.Write(options.DataRoot, "Reminder cleanup failed: " + exception);
+            }
+            try
+            {
+                if (!String.IsNullOrEmpty(message))
+                    MessageBox.Show(this, message, "归序", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            finally
+            {
+                healthFailures = 0;
+                schedulingStarted = false;
+                closingRequested = false;
+                healthTimer.Start();
+                reminderTimer.Start();
+            }
+        }
+
+        private void ShowForCloseDialog()
+        {
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Show();
+            Activate();
         }
 
         private async void HealthTimerTick(object sender, EventArgs e)
         {
             bool alive = await ShutdownClient.IsAliveAsync(options.Url);
+            if (closingRequested || allowClose || IsDisposed || Disposing) return;
             if (alive)
             {
                 everHealthy = true;
@@ -432,6 +518,7 @@ namespace Orderly.Desktop
 
         private void RestoreWindow()
         {
+            if (closingRequested || allowClose || IsDisposed || Disposing) return;
             if (WindowState == FormWindowState.Minimized)
             {
                 WindowState = FormWindowState.Normal;

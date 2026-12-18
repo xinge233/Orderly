@@ -102,17 +102,28 @@ public class ModuleControlCoordinator {
             if (shutdownRequested) {
                 return false;
             }
-            if (activeExecutions > 0) {
-                throw new ApiException(
-                        HttpStatus.CONFLICT,
-                        "HOST_EXECUTION_IN_PROGRESS",
-                        "当前仍有 Action 或计划正在执行，完成或失败后再退出"
-                );
-            }
+            requireIdleForShutdown();
             shutdownRequested = true;
             return true;
         } finally {
             lifecycleLock.unlock();
+        }
+    }
+
+    /** 只做预检，不冻结任何执行；真正申请退出时仍在锁内重新检查。 */
+    public void checkShutdownReadiness() {
+        lifecycleLock.lock();
+        try {
+            requireIdleForShutdown();
+        } finally {
+            lifecycleLock.unlock();
+        }
+    }
+
+    private void requireIdleForShutdown() {
+        if (activeExecutions > 0) {
+            throw new ApiException(HttpStatus.CONFLICT, "HOST_EXECUTION_IN_PROGRESS",
+                    "当前仍有 Action 或计划正在执行，完成或失败后再退出");
         }
     }
 

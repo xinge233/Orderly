@@ -17,6 +17,14 @@ namespace Orderly.Desktop
                 && candidate.Port == origin.Port;
         }
 
+        // Only the main application document may request a native window close.
+        public static bool IsMainDocument(Uri candidate, Uri origin)
+        {
+            return Allows(candidate, origin)
+                && String.IsNullOrEmpty(candidate.UserInfo)
+                && (candidate.AbsolutePath == "/" || candidate.AbsolutePath == "/index.html");
+        }
+
         public static bool IsHttpExternal(Uri candidate, Uri origin)
         {
             return candidate != null

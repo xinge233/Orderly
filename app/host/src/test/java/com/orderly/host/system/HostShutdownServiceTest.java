@@ -22,6 +22,28 @@ import static org.mockito.Mockito.when;
 class HostShutdownServiceTest {
 
     @Test
+    void readinessIsReadOnlyAndFinalShutdownRechecksExecution() {
+        ExecutionJournal journal = mock(ExecutionJournal.class);
+        ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
+        ModuleControlCoordinator coordinator = new ModuleControlCoordinator();
+        HostShutdownService service = new HostShutdownService(mock(ApplicationContext.class),
+                coordinator, journal, scheduler, true);
+        service.checkReadiness();
+        try (var permit = coordinator.beginExecution()) {
+            assertThatThrownBy(service::checkReadiness).isInstanceOf(ApiException.class)
+                    .extracting(e -> ((ApiException) e).code()).isEqualTo("HOST_EXECUTION_IN_PROGRESS");
+            assertThatThrownBy(service::requestShutdown).isInstanceOf(ApiException.class)
+                    .extracting(e -> ((ApiException) e).code()).isEqualTo("HOST_EXECUTION_IN_PROGRESS");
+        }
+        service.checkReadiness();
+        org.mockito.Mockito.verifyNoInteractions(journal, scheduler);
+        var disabled = new HostShutdownService(mock(ApplicationContext.class),
+                coordinator, journal, scheduler, false);
+        assertThatThrownBy(disabled::checkReadiness).isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).code()).isEqualTo("HOST_SHUTDOWN_DISABLED");
+    }
+
+    @Test
     void acceptedShutdownIsAuditedScheduledAndIdempotent() {
         ApplicationContext context = mock(ApplicationContext.class);
         ExecutionJournal journal = mock(ExecutionJournal.class);

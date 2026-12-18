@@ -70,6 +70,17 @@ public class HostShutdownService {
      * 请求关闭宿主；重复请求保持幂等，已有执行或禁用时返回明确冲突。
      */
     public ShutdownAccepted requestShutdown() {
+        requireEnabled();
+        return scheduleShutdown();
+    }
+
+    /** 仅供窗口隐藏前确认可退出，不保留执行许可，也不触发停服。 */
+    public void checkReadiness() {
+        requireEnabled();
+        coordinator.checkShutdownReadiness();
+    }
+
+    private void requireEnabled() {
         if (!enabled) {
             throw new ApiException(
                     HttpStatus.CONFLICT,
@@ -77,6 +88,9 @@ public class HostShutdownService {
                     "当前宿主配置不允许通过界面退出"
             );
         }
+    }
+
+    private ShutdownAccepted scheduleShutdown() {
         if (!coordinator.beginShutdown()) {
             return accepted(false);
         }

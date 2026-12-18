@@ -2231,6 +2231,12 @@ async function requestHostShutdown() {
         return;
     }
 
+    // 只有正式窗口在受信任主文档注入此单一能力；浏览器保持原 HTTP 退出。
+    // 原生端负责去重及确认失败后的恢复，不把页面永久置于 stopping。
+    if (typeof window.orderlyRequestDesktopExit === "function") {
+        window.orderlyRequestDesktopExit();
+        return;
+    }
     state.shutdownRequested = true;
     syncExitTrigger();
     document.querySelector(".app-shell")?.setAttribute("data-host-state", "stopping");

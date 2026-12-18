@@ -231,6 +231,13 @@ public class OrderlyController {
         return buildSettings.setMaxParallel(request.maxParallel());
     }
 
+    /** 桌面退出预检。204 表示检查时可退出；最终的 POST 仍须独立确认。 */
+    @GetMapping("/system/shutdown/readiness")
+    public ResponseEntity<Void> shutdownReadiness() {
+        hostShutdown.checkReadiness();
+        return ResponseEntity.noContent().cacheControl(org.springframework.http.CacheControl.noStore()).build();
+    }
+
     /**
      * 请求安全退出本地宿主。自定义请求头使浏览器跨站表单无法直接触发该操作。
      */
